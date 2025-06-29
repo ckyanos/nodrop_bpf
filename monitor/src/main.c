@@ -122,6 +122,7 @@ void nod_monitor_init(int argc, char *argv[], char *env[]) {
 }
 
 int nod_monitor_main(char *buffer, struct nod_buffer_info *buffer_info) {
+    // printf("nod_monitor_main\n");
     char *ptr, *buffer_end;
     struct nod_event_hdr *hdr;
     FILE *file;

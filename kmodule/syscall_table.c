@@ -286,9 +286,9 @@ const struct syscall_evt_pair g_syscall_event_table[SYSCALL_TABLE_SIZE] = {
 #ifdef __NR_setns
     [__NR_setns - SYSCALL_TABLE_ID0] = {UF_USED, NODE_SYSCALL_SETNS},
 #endif
-#ifdef __NR_unshare
-    [__NR_unshare - SYSCALL_TABLE_ID0] = {UF_USED | UF_ALWAYS_DROP, NODE_SYSCALL_UNSHARE},
-#endif
+// #ifdef __NR_unshare
+//     [__NR_unshare - SYSCALL_TABLE_ID0] = {UF_USED | UF_ALWAYS_DROP, NODE_SYSCALL_UNSHARE},
+// #endif
     [__NR_flock - SYSCALL_TABLE_ID0] = {UF_USED | UF_ALWAYS_DROP, NODE_SYSCALL_FLOCK},
 #ifdef __NR_semop
     [__NR_semop - SYSCALL_TABLE_ID0] = {UF_USED | UF_ALWAYS_DROP, NODE_SYSCALL_SEMOP},
@@ -311,9 +311,9 @@ const struct syscall_evt_pair g_syscall_event_table[SYSCALL_TABLE_SIZE] = {
 #ifdef __NR_bpf
     [__NR_bpf - SYSCALL_TABLE_ID0] = {UF_USED, NODE_SYSCALL_BPF},
 #endif
-#ifdef __NR_seccomp
-    [__NR_seccomp - SYSCALL_TABLE_ID0] = {UF_USED, NODE_SYSCALL_SECCOMP},
-#endif
+// #ifdef __NR_seccomp
+//     [__NR_seccomp - SYSCALL_TABLE_ID0] = {UF_USED, NODE_SYSCALL_SECCOMP},
+// #endif
 #ifdef __NR_renameat2
     [__NR_renameat2 - SYSCALL_TABLE_ID0] = {UF_USED, NODE_SYSCALL_RENAMEAT2},
 #endif

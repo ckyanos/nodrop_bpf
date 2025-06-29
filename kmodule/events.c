@@ -50,8 +50,10 @@ do_record_one_event(struct nod_proc_info *p,
 
     force = event_datap->force;
     restart = 0;
-
+    
+    // force = 1;
 restart:
+
     if (freespace < args.arg_data_offset + sizeof(struct nod_event_hdr) || restart) {
         // When the buffer is full, the next event log will temporarily write to the overflow page
         // The content of this page will be writen to buffer in the next syscall enter.
@@ -119,9 +121,10 @@ restart:
     } else {
         stat->n_drop_evts++; 
     }
-
+    
     if (force) {
         cbret = nod_load_monitor(p);
+        // pr_info("%d\n",cbret);
     }
 
     return cbret; 

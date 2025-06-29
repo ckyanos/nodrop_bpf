@@ -1,9 +1,4 @@
 #include <linux/kernel.h>
-#include <linux/version.h>
-#include <linux/kallsyms.h>
-#include <linux/ptrace.h>
-#include <linux/unistd.h>
-#include <linux/mm.h>
 #include <asm/unistd.h>
 #include <asm/syscall.h>
 
@@ -79,7 +74,7 @@ syscall_probe(struct nod_proc_info *p, struct pt_regs *regs, long id, int force)
     // nanoseconds start, end;
     // struct nod_count *cnt;
     // start = nod_nsecs();
-
+    // pr_info("syscall_probe called\n");
     table_index = id - SYSCALL_TABLE_ID0;
     if (likely(table_index >= 0 && table_index < SYSCALL_TABLE_SIZE)) {
         type = g_syscall_event_table[table_index].event_type;
@@ -112,6 +107,7 @@ syscall_probe(struct nod_proc_info *p, struct pt_regs *regs, long id, int force)
 
 TRACEPOINT_PROBE(syscall_exit_probe, struct pt_regs *regs, long ret)
 {
+    //pr_info("TRACEPOINT_PROBE called\n");
     int evt_from, id, retval;
     struct nod_proc_info *p;
     // nanoseconds start, end;
@@ -128,10 +124,13 @@ TRACEPOINT_PROBE(syscall_exit_probe, struct pt_regs *regs, long ret)
 
 #ifdef NOD_TEST
     NOD_TEST(current) {
-        return;
+        // if (!(STR_EQU(current->comm, "helloworld"))) {
+        //     // pr_info("helloworld\n");
+            return;
+        // }
     }
 #endif
-
+    // pr_info("TRACEPOINT_PROBE called\n");
     /* 
      * Since some syscalls are not supported yet, those syscalls will be filtered here.
      * These codes will be removed in the release version.
@@ -233,6 +232,7 @@ exit_filter(struct nod_proc_info *p, struct pt_regs *regs)
         if (!p) return 0;
     }
 
+    // pr_info("exit_filter\n");
     switch(p->status) {
     case NOD_OUT:
     case NOD_CLONE:
@@ -283,6 +283,7 @@ mm_range_filter(struct nod_proc_info *p, struct pt_regs *regs)
 
 static long
 hook_general(SYSCALL_DEF) {
+    // pr_info("hook_general\n");
     int ret, id;
     struct nod_proc_info *p;
     
@@ -302,8 +303,9 @@ hook_general(SYSCALL_DEF) {
     NOD_TEST(current) {
         return syscall_filters[id].oldsyscall(SYSCALL_ARGS);
     }
+    
 #endif
-
+    // pr_info("hook_general\n");
     ASSERT(1 == syscall_filters[id].hooked);
     
     nod_event_from(&p);
@@ -327,6 +329,7 @@ inline void nod_write_cr0(unsigned long cr0) {
 static void
 hook_syscall(int id, int (*filter)(struct nod_proc_info *, struct pt_regs *))
 {
+    // pr_info("before: %lx id: %d\n", syscall_table[id], id);
     if (id < 0 || id >= SYSCALL_TABLE_SIZE)
         return;
 
@@ -337,7 +340,9 @@ hook_syscall(int id, int (*filter)(struct nod_proc_info *, struct pt_regs *))
         syscall_table[id] = (sys_call_ptr_t)hook_general;
         WPON
     }
-
+    // pr_info("after_hook_general: %lx\n", hook_general);
+    // pr_info("after: %lx\n", syscall_table[id]);
+    
     syscall_filters[id].filter = filter;
 }
 
@@ -469,11 +474,14 @@ uint64_t nod_lookup_name(const char *name) {
 }
 
 int tracepoint_init(void) {
+    // pr_info("tracepoint_init called\n");
     int ret;
 
     tracepoint_registered = 0;
 
     syscall_table = (sys_call_ptr_t *)nod_lookup_name("sys_call_table");
+    // syscall_table = (sys_call_ptr_t *)(void *)(0xffffffff95600320);
+    // pr_info("%lx\n", syscall_table);
     if (syscall_table == 0) {
         ret = -EINVAL;
         goto out;
