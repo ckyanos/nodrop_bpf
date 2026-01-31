@@ -59,3 +59,11 @@ cmake .. -DPATH_FORMAT=/dev/pts/1
 NoDrop utilizes Intel Protection Key (PKEY) to protect its memory. If your machine does not support pkey, you must disable it otherwise a SIGILL will triggered due to the illegel instruction used by pkey.
 
 This option is enabled on default. To disable the pkey, you can instruct CMake with `-DPKEY_SUPPORT=off`.
+
+
+### How to build eBPF
+```
+cd bpf
+mkdir build
+make test
+```
