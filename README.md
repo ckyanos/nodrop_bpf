@@ -64,6 +64,7 @@ This option is enabled on default. To disable the pkey, you can instruct CMake w
 ### How to build eBPF
 ```
 cd bpf
-mkdir build
+mkdir build && cd build
+cmake ..
 make test
 ```
