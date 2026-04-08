@@ -1,0 +1,552 @@
+#ifndef NODROP_BPF_FILLERS_FS_H_
+#define NODROP_BPF_FILLERS_FS_H_
+
+#include "common.h"
+
+#define NOD_BPF_O_RDONLY 00000000
+#define NOD_BPF_O_WRONLY 00000001
+#define NOD_BPF_O_RDWR 00000002
+#define NOD_BPF_O_ACCMODE 00000003
+#define NOD_BPF_O_CREAT 00000100
+#define NOD_BPF_O_EXCL 00000200
+#define NOD_BPF_O_TRUNC 00001000
+#define NOD_BPF_O_APPEND 00002000
+#define NOD_BPF_O_NONBLOCK 00004000
+#define NOD_BPF_O_DSYNC 00010000
+#define NOD_BPF_O_DIRECT 00040000
+#define NOD_BPF_O_LARGEFILE 00100000
+#define NOD_BPF_O_DIRECTORY 00200000
+#define NOD_BPF_O_CLOEXEC 02000000
+#define NOD_BPF___O_TMPFILE 020000000
+#define NOD_BPF_O_TMPFILE (NOD_BPF___O_TMPFILE | NOD_BPF_O_DIRECTORY)
+#define NOD_BPF_O_SYNC 04010000
+#define NOD_BPF_AT_FDCWD -100
+
+#define NOD_BPF_S_IRUSR 00400
+#define NOD_BPF_S_IWUSR 00200
+#define NOD_BPF_S_IXUSR 00100
+#define NOD_BPF_S_IRGRP 00040
+#define NOD_BPF_S_IWGRP 00020
+#define NOD_BPF_S_IXGRP 00010
+#define NOD_BPF_S_IROTH 00004
+#define NOD_BPF_S_IWOTH 00002
+#define NOD_BPF_S_IXOTH 00001
+#define NOD_BPF_S_ISUID 04000
+#define NOD_BPF_S_ISGID 02000
+#define NOD_BPF_S_ISVTX 01000
+
+#define NOD_BPF_RESOLVE_NO_XDEV 0x01
+#define NOD_BPF_RESOLVE_NO_MAGICLINKS 0x02
+#define NOD_BPF_RESOLVE_NO_SYMLINKS 0x04
+#define NOD_BPF_RESOLVE_BENEATH 0x08
+#define NOD_BPF_RESOLVE_IN_ROOT 0x10
+#define NOD_BPF_RESOLVE_CACHED 0x20
+
+struct nod_bpf_open_how {
+	unsigned long long flags;
+	unsigned long long mode;
+	unsigned long long resolve;
+};
+
+static __always_inline int nod_bpf_normalize_dirfd(long dirfd)
+{
+	return dirfd == NOD_BPF_AT_FDCWD ? NOD_AT_FDCWD : (int)dirfd;
+}
+
+static __always_inline unsigned int nod_bpf_open_flags_to_nod(unsigned long long flags)
+{
+	unsigned int res = 0;
+
+	switch(flags & NOD_BPF_O_ACCMODE) {
+	case NOD_BPF_O_WRONLY:
+		res |= NOD_O_WRONLY;
+		break;
+	case NOD_BPF_O_RDWR:
+		res |= NOD_O_RDWR;
+		break;
+	default:
+		res |= NOD_O_RDONLY;
+		break;
+	}
+
+	if(flags & NOD_BPF_O_CREAT) {
+		res |= NOD_O_CREAT;
+	}
+	if(flags & NOD_BPF_O_TMPFILE) {
+		res |= NOD_O_TMPFILE;
+	}
+	if(flags & NOD_BPF_O_APPEND) {
+		res |= NOD_O_APPEND;
+	}
+	if(flags & NOD_BPF_O_DSYNC) {
+		res |= NOD_O_DSYNC;
+	}
+	if(flags & NOD_BPF_O_EXCL) {
+		res |= NOD_O_EXCL;
+	}
+	if(flags & NOD_BPF_O_NONBLOCK) {
+		res |= NOD_O_NONBLOCK;
+	}
+	if(flags & NOD_BPF_O_SYNC) {
+		res |= NOD_O_SYNC;
+	}
+	if(flags & NOD_BPF_O_TRUNC) {
+		res |= NOD_O_TRUNC;
+	}
+	if(flags & NOD_BPF_O_DIRECT) {
+		res |= NOD_O_DIRECT;
+	}
+	if(flags & NOD_BPF_O_DIRECTORY) {
+		res |= NOD_O_DIRECTORY;
+	}
+	if(flags & NOD_BPF_O_LARGEFILE) {
+		res |= NOD_O_LARGEFILE;
+	}
+	if(flags & NOD_BPF_O_CLOEXEC) {
+		res |= NOD_O_CLOEXEC;
+	}
+
+	return res;
+}
+
+static __always_inline unsigned int nod_bpf_open_mode_to_nod(unsigned long long flags,
+							     unsigned long long mode)
+{
+	unsigned long long flags_mask = NOD_BPF_O_CREAT | NOD_BPF_O_TMPFILE;
+	unsigned int res = 0;
+
+	if((flags & flags_mask) == 0) {
+		return 0;
+	}
+
+	if(mode & NOD_BPF_S_IRUSR) {
+		res |= NOD_S_IRUSR;
+	}
+	if(mode & NOD_BPF_S_IWUSR) {
+		res |= NOD_S_IWUSR;
+	}
+	if(mode & NOD_BPF_S_IXUSR) {
+		res |= NOD_S_IXUSR;
+	}
+	if(mode & NOD_BPF_S_IRGRP) {
+		res |= NOD_S_IRGRP;
+	}
+	if(mode & NOD_BPF_S_IWGRP) {
+		res |= NOD_S_IWGRP;
+	}
+	if(mode & NOD_BPF_S_IXGRP) {
+		res |= NOD_S_IXGRP;
+	}
+	if(mode & NOD_BPF_S_IROTH) {
+		res |= NOD_S_IROTH;
+	}
+	if(mode & NOD_BPF_S_IWOTH) {
+		res |= NOD_S_IWOTH;
+	}
+	if(mode & NOD_BPF_S_IXOTH) {
+		res |= NOD_S_IXOTH;
+	}
+	if(mode & NOD_BPF_S_ISUID) {
+		res |= NOD_S_ISUID;
+	}
+	if(mode & NOD_BPF_S_ISGID) {
+		res |= NOD_S_ISGID;
+	}
+	if(mode & NOD_BPF_S_ISVTX) {
+		res |= NOD_S_ISVTX;
+	}
+
+	return res;
+}
+
+static __always_inline unsigned int nod_bpf_openat2_resolve_to_nod(unsigned long long resolve)
+{
+	unsigned int res = 0;
+
+	if(resolve & NOD_BPF_RESOLVE_BENEATH) {
+		res |= NOD_RESOLVE_BENEATH;
+	}
+	if(resolve & NOD_BPF_RESOLVE_IN_ROOT) {
+		res |= NOD_RESOLVE_IN_ROOT;
+	}
+	if(resolve & NOD_BPF_RESOLVE_NO_MAGICLINKS) {
+		res |= NOD_RESOLVE_NO_MAGICLINKS;
+	}
+	if(resolve & NOD_BPF_RESOLVE_NO_SYMLINKS) {
+		res |= NOD_RESOLVE_NO_SYMLINKS;
+	}
+	if(resolve & NOD_BPF_RESOLVE_NO_XDEV) {
+		res |= NOD_RESOLVE_NO_XDEV;
+	}
+	if(resolve & NOD_BPF_RESOLVE_CACHED) {
+		res |= NOD_RESOLVE_CACHED;
+	}
+	return res;
+}
+
+static __always_inline struct file *nod_bpf_fget(int fd)
+{
+	struct task_struct *task;
+	struct files_struct *files;
+	struct fdtable *fdt;
+	struct file **fds;
+	struct file *file = NULL;
+
+	task = (struct task_struct *)bpf_get_current_task_btf();
+	if(!task) {
+		return NULL;
+	}
+
+	files = BPF_CORE_READ(task, files);
+	if(!files) {
+		return NULL;
+	}
+
+	fdt = BPF_CORE_READ(files, fdt);
+	if(!fdt) {
+		return NULL;
+	}
+
+	if(fd < 0 || fd >= BPF_CORE_READ(fdt, max_fds)) {
+		return NULL;
+	}
+
+	fds = BPF_CORE_READ(fdt, fd);
+	if(!fds) {
+		return NULL;
+	}
+
+	bpf_probe_read_kernel(&file, sizeof(file), &fds[fd]);
+	return file;
+}
+
+static __always_inline unsigned int nod_bpf_get_fd_dev(int fd)
+{
+	struct file *file;
+	struct inode *inode;
+	struct super_block *sb;
+	dev_t dev;
+
+	file = nod_bpf_fget(fd);
+	if(!file) {
+		return 0;
+	}
+
+	inode = BPF_CORE_READ(file, f_inode);
+	if(!inode) {
+		return 0;
+	}
+
+	sb = BPF_CORE_READ(inode, i_sb);
+	if(!sb) {
+		return 0;
+	}
+
+	dev = BPF_CORE_READ(sb, s_dev);
+	return (unsigned int)dev;
+}
+
+static __always_inline int nod_bpf_store_open_args(unsigned short event_type,
+						   struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_open_args args = {};
+	uint32_t tid = nod_bpf_tid();
+
+	args.event_type = event_type;
+	args.dirfd = nod_bpf_normalize_dirfd((long)ctx->args[0]);
+	args.pathname_ptr = (unsigned long long)ctx->args[1];
+
+	if(event_type == NODE_SYSCALL_OPENAT_2) {
+		args.flags = nod_bpf_open_flags_to_nod(ctx->args[2]);
+		args.mode = nod_bpf_open_mode_to_nod(ctx->args[2], ctx->args[3]);
+	} else if(event_type == NODE_SYSCALL_OPENAT2) {
+		struct nod_bpf_open_how how = {};
+
+		if(bpf_probe_read_user(&how, sizeof(how), (const void *)ctx->args[2]) < 0) {
+			return -1;
+		}
+
+		args.flags = nod_bpf_open_flags_to_nod(how.flags);
+		args.mode = nod_bpf_open_mode_to_nod(how.flags, how.mode);
+		args.resolve = nod_bpf_openat2_resolve_to_nod(how.resolve);
+	} else {
+		return -1;
+	}
+
+	return bpf_map_update_elem(&inflight_open, &tid, &args, BPF_ANY);
+}
+
+static __always_inline int nod_bpf_emit_open_event(long ret)
+{
+	struct nod_bpf_open_args *args;
+	struct nod_bpf_scratch *scratch;
+	struct nod_event_hdr *hdr;
+	unsigned short *lengths;
+	unsigned char *payload;
+	uint32_t tid = nod_bpf_tid();
+	unsigned int path_len;
+	unsigned int off = 0;
+	unsigned int nargs = 6;
+	unsigned int event_size;
+	unsigned int dev_or_resolve;
+	int rc = -1;
+
+	args = bpf_map_lookup_elem(&inflight_open, &tid);
+	if(!args) {
+		return -1;
+	}
+
+	scratch = nod_bpf_get_scratch();
+	if(!scratch) {
+		nod_bpf_count_dropped();
+		goto out;
+	}
+
+	hdr = (struct nod_event_hdr *)scratch->data;
+	lengths = (unsigned short *)(scratch->data + sizeof(*hdr));
+	payload = scratch->data + sizeof(*hdr) + nargs * sizeof(*lengths);
+
+	nod_bpf_fill_header(hdr, args->event_type);
+	hdr->nargs = nargs;
+
+#pragma unroll
+	for(int i = 0; i < 6; ++i) {
+		lengths[i] = 0;
+	}
+
+	*(long long *)(payload + off) = ret;
+	lengths[0] = sizeof(long long);
+	off += sizeof(long long);
+
+	*(long long *)(payload + off) = args->dirfd;
+	lengths[1] = sizeof(long long);
+	off += sizeof(long long);
+
+	path_len = bpf_probe_read_user_str(payload + off, NOD_BPF_MAX_PATH, (const char *)args->pathname_ptr);
+	if((int)path_len < 0) {
+		static const char invalid[] = "(INVAL)";
+
+#pragma unroll
+		for(int i = 0; i < (int)sizeof(invalid); ++i) {
+			payload[off + i] = invalid[i];
+		}
+		path_len = sizeof(invalid);
+	}
+	lengths[2] = (unsigned short)path_len;
+	off += path_len;
+
+	*(unsigned int *)(payload + off) = args->flags;
+	lengths[3] = sizeof(unsigned int);
+	off += sizeof(unsigned int);
+
+	*(unsigned int *)(payload + off) = args->mode;
+	lengths[4] = sizeof(unsigned int);
+	off += sizeof(unsigned int);
+
+	if(args->event_type == NODE_SYSCALL_OPENAT_2) {
+		dev_or_resolve = nod_bpf_get_fd_dev((int)ret);
+	} else {
+		dev_or_resolve = args->resolve;
+	}
+	*(unsigned int *)(payload + off) = dev_or_resolve;
+	lengths[5] = sizeof(unsigned int);
+	off += sizeof(unsigned int);
+
+	event_size = sizeof(*hdr) + nargs * sizeof(*lengths) + off;
+	hdr->len = event_size;
+	if(bpf_ringbuf_output(&events, scratch->data, event_size, 0) < 0) {
+		nod_bpf_count_dropped();
+		goto out;
+	}
+
+	nod_bpf_count_emitted();
+	rc = 0;
+
+out:
+	bpf_map_delete_elem(&inflight_open, &tid);
+	return rc;
+}
+
+static __always_inline int nod_bpf_store_rw_args(unsigned short event_type,
+						 struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_rw_args args = {};
+	uint32_t tid = nod_bpf_tid();
+
+	args.event_type = event_type;
+	args.fd = (int)ctx->args[0];
+	args.buf_ptr = (unsigned long long)ctx->args[1];
+	args.size = (unsigned int)ctx->args[2];
+	args.pos = 0;
+
+	if(event_type == NODE_SYSCALL_PREAD || event_type == NODE_SYSCALL_PWRITE) {
+		args.pos = (unsigned long long)ctx->args[3];
+	}
+
+	return bpf_map_update_elem(&inflight_rw, &tid, &args, BPF_ANY);
+}
+
+static __always_inline unsigned int nod_bpf_rw_copy_len(const struct nod_bpf_rw_args *args, long ret)
+{
+	unsigned int len = 0;
+
+	switch(args->event_type) {
+	case NODE_SYSCALL_READ:
+	case NODE_SYSCALL_PREAD:
+		if(ret > 0) {
+			len = (unsigned int)ret;
+		}
+		break;
+	case NODE_SYSCALL_WRITE:
+	case NODE_SYSCALL_PWRITE:
+		len = args->size;
+		if(ret > 0 && (unsigned long)ret < len) {
+			len = (unsigned int)ret;
+		}
+		break;
+	default:
+		break;
+	}
+
+	if(len > NOD_BPF_MAX_DATA_SNAPLEN) {
+		len = NOD_BPF_MAX_DATA_SNAPLEN;
+	}
+	return len;
+}
+
+static __always_inline int nod_bpf_emit_rw_event(long ret)
+{
+	struct nod_bpf_rw_args *args;
+	struct nod_bpf_scratch *scratch;
+	struct nod_event_hdr *hdr;
+	unsigned short *lengths;
+	unsigned char *payload;
+	uint32_t tid = nod_bpf_tid();
+	unsigned int nargs;
+	unsigned int data_len;
+	unsigned int req_len = 0;
+	unsigned int copy_len = 0;
+	unsigned int off = 0;
+	unsigned int event_size;
+	unsigned int fixed_data_off;
+	int rc = -1;
+
+	args = bpf_map_lookup_elem(&inflight_rw, &tid);
+	if(!args) {
+		return -1;
+	}
+
+	scratch = nod_bpf_get_scratch();
+	if(!scratch) {
+		nod_bpf_count_dropped();
+		goto out;
+	}
+
+	nargs = args->event_type == NODE_SYSCALL_PREAD || args->event_type == NODE_SYSCALL_PWRITE ? 5 : 4;
+	hdr = (struct nod_event_hdr *)scratch->data;
+	lengths = (unsigned short *)(scratch->data + sizeof(*hdr));
+	payload = scratch->data + sizeof(*hdr) + nargs * sizeof(*lengths);
+
+	nod_bpf_fill_header(hdr, args->event_type);
+	hdr->nargs = nargs;
+
+#pragma unroll
+	for(int i = 0; i < 5; ++i) {
+		lengths[i] = 0;
+	}
+
+	switch(args->event_type) {
+	case NODE_SYSCALL_READ:
+	case NODE_SYSCALL_WRITE:
+		*(long long *)(payload + off) = args->fd;
+		lengths[0] = sizeof(long long);
+		off += sizeof(long long);
+
+		*(unsigned int *)(payload + off) = args->size;
+		lengths[1] = sizeof(unsigned int);
+		off += sizeof(unsigned int);
+
+		*(long long *)(payload + off) = ret;
+		lengths[2] = sizeof(long long);
+		off += sizeof(long long);
+		fixed_data_off = off;
+		break;
+	case NODE_SYSCALL_PREAD:
+	case NODE_SYSCALL_PWRITE:
+		*(long long *)(payload + off) = args->fd;
+		lengths[0] = sizeof(long long);
+		off += sizeof(long long);
+
+		*(unsigned int *)(payload + off) = args->size;
+		lengths[1] = sizeof(unsigned int);
+		off += sizeof(unsigned int);
+
+		*(unsigned long long *)(payload + off) = args->pos;
+		lengths[2] = sizeof(unsigned long long);
+		off += sizeof(unsigned long long);
+
+		*(long long *)(payload + off) = ret;
+		lengths[3] = sizeof(long long);
+		off += sizeof(long long);
+		fixed_data_off = off;
+		break;
+	default:
+		goto out;
+	}
+
+	switch(args->event_type) {
+	case NODE_SYSCALL_READ:
+	case NODE_SYSCALL_PREAD:
+		if(ret > 0) {
+			req_len = (unsigned int)ret;
+		}
+		break;
+	case NODE_SYSCALL_WRITE:
+	case NODE_SYSCALL_PWRITE:
+		req_len = args->size;
+		if(ret > 0 && (unsigned long long)ret < req_len) {
+			req_len = (unsigned int)ret;
+		}
+		break;
+	default:
+		req_len = 0;
+		break;
+	}
+
+	if(req_len > NOD_BPF_MAX_DATA_SNAPLEN) {
+		copy_len = NOD_BPF_MAX_DATA_SNAPLEN;
+	} else {
+		copy_len = req_len;
+	}
+	data_len = copy_len;
+
+	lengths[nargs - 1] = (unsigned short)data_len;
+
+#pragma unroll
+	for(int i = 0; i < NOD_BPF_MAX_DATA_SNAPLEN; ++i) {
+		unsigned char byte = 0;
+
+		if((unsigned int)i < copy_len &&
+		   bpf_probe_read_user(&byte, sizeof(byte), (const void *)(args->buf_ptr + i)) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		payload[fixed_data_off + i] = byte;
+	}
+
+	event_size = sizeof(*hdr) + nargs * sizeof(*lengths) + fixed_data_off + NOD_BPF_MAX_DATA_SNAPLEN;
+	hdr->len = event_size;
+	if(bpf_ringbuf_output(&events, scratch->data, event_size, 0) < 0) {
+		nod_bpf_count_dropped();
+		goto out;
+	}
+
+	nod_bpf_count_emitted();
+	rc = 0;
+
+out:
+	bpf_map_delete_elem(&inflight_rw, &tid);
+	return rc;
+}
+
+#endif
