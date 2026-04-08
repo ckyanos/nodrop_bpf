@@ -258,3 +258,92 @@ cmake --build bpf/build --target nodrop -j2
   - 怎么验证
   - 哪些仍是妥协
   - 下一步是什么
+
+## 15. Monitor 线重建（2026-04-08）
+
+背景:
+- 工作区曾被恢复到较早状态，本节记录重新完成后的 monitor 可用能力。
+
+本次已完成:
+- `bpf/nodrop.c` 重建为可用版运行入口，支持:
+  - `--live`
+  - `--self` / `--pid` / `--uid`
+  - `--duration-sec`
+  - `--stats-interval-sec`
+  - `--format text|jsonl`
+  - `--output <FILE>`
+- 默认日志行为（不传 `--output`）:
+  - 自动创建目录 `/tmp/nodrop_bpf`
+  - 文件名使用 `<tid>-<timestamp_us>.buf`
+- `monitor_compat` 文本输出恢复为 NoDrop 风格:
+  - `<timestamp_ns> <tid> (<cpu>): event(param=..., ...)`
+  - 未匹配事件兜底: `syscall(ID=...)`
+- 新增/恢复扩展接口:
+  - `nod_monitor_compat_print_event_ex(..., format)`（text/jsonl）
+- 恢复离线自测目标:
+  - CMake target `monitor_compat_selftest`
+
+## 16. 验证结果（2026-04-08）
+
+离线验证:
+```bash
+cc -std=c11 -O2 -Wall -Wextra -I/root/bpf2/nodrop_bpf/bpf \
+  /root/bpf2/nodrop_bpf/bpf/monitor_compat.c \
+  /root/bpf2/nodrop_bpf/bpf/monitor_compat_selftest.c \
+  -o /tmp/monitor_compat_selftest
+/tmp/monitor_compat_selftest
+```
+
+构建验证:
+```bash
+cmake -S /root/bpf2/nodrop_bpf/bpf -B /tmp/nodrop_bpf_live_build -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/nodrop_bpf_live_build --target nodrop monitor_compat_selftest -j2
+```
+
+live（text）验证:
+```bash
+timeout 8s /tmp/nodrop_bpf_live_build/nodrop --live --self --duration-sec 2 --format text
+```
+- 实测输出路径示例:
+  - `/tmp/nodrop_bpf/40865-1775671895355961.buf`
+- 实测日志样式示例:
+  - `12299298739549 40865 (2): openat(fd=58, dirfd=-100, name=..., flags=0x1001, mode=00, dev=0xc)`
+
+live（jsonl）验证:
+```bash
+timeout 8s /tmp/nodrop_bpf_live_build/nodrop --live --self --duration-sec 2 --format jsonl --output /tmp/nodrop_jsonl.log
+sed -n '1,3p' /tmp/nodrop_jsonl.log
+```
+
+当前边界:
+- `jsonl` 目前稳定输出事件头字段 + `event` 文本字段，事件参数尚未逐项拆分为结构化键值。
+
+## 17. Monitor jsonl v2（结构化字段）（2026-04-08）
+
+本次目标:
+- 把 `--format jsonl` 从“文本包裹”升级为可直接消费的结构化字段输出。
+
+已完成:
+- `monitor_compat.c` 的 `jsonl` 输出新增结构化字段（已实装）:
+  - `openat/openat2`: `name/fd/dirfd/path/flags/mode/dev|resolve`
+  - `read/write`: `name/fd/size/res/data`
+  - `sendto/recvfrom`: `name/fd/size/res/data/addr`
+- 其它未结构化事件保留 `event` 文本兜底（兼容旧处理逻辑）。
+
+示例:
+```json
+{"type":137,"pid":41294,"cpu":2,"nargs":6,"len":135,"magic":3405691582,"name":"openat","fd":58,"dirfd":-100,"path":"/sys/kernel/debug/tracing/events/syscalls/sys_enter_openat2/id","flags":4097,"mode":0,"dev":12}
+{"type":3,"pid":41294,"cpu":2,"nargs":4,"len":140,"magic":3405691582,"name":"read","fd":66,"size":4096,"res":5,"data":"1445\n"}
+```
+
+验证命令:
+```bash
+cmake --build /tmp/nodrop_bpf_live_build --target nodrop -j2
+timeout 8s /tmp/nodrop_bpf_live_build/nodrop \
+  --live --self --duration-sec 2 --format jsonl --output /tmp/nodrop_jsonl.log
+sed -n '1,8p' /tmp/nodrop_jsonl.log
+```
+
+当前边界:
+- `openat` 相关 type=137 在当前实现按 `openat` 名称输出（与旧事件号语义兼容）。
+- 更细粒度字段拆分（如 `exec/clone` 全字段 JSON 化）可在下一步继续扩展。

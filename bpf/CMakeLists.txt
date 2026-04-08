@@ -98,3 +98,6 @@ foreach(app ${apps})
       ${CMAKE_CURRENT_SOURCE_DIR}/../blazesym/target/release/libblazesym_c.a -lpthread -lrt -ldl)
   endif()
 endforeach()
+
+add_executable(monitor_compat_selftest monitor_compat.c monitor_compat_selftest.c)
+target_include_directories(monitor_compat_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
