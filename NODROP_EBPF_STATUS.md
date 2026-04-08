@@ -347,3 +347,34 @@ sed -n '1,8p' /tmp/nodrop_jsonl.log
 当前边界:
 - `openat` 相关 type=137 在当前实现按 `openat` 名称输出（与旧事件号语义兼容）。
 - 更细粒度字段拆分（如 `exec/clone` 全字段 JSON 化）可在下一步继续扩展。
+
+## 18. 一键运行入口（简化版）（2026-04-08）
+
+目标:
+- 从仓库根目录直接使用:
+  - `make bpf`
+  - `make bpf_load`
+
+已完成:
+- 新增根目录 `/root/bpf2/nodrop_bpf/Makefile`，封装 CMake 构建与运行:
+  - `make bpf` -> 自动 `cmake -S . -B build` 后构建 `bpf` 目标
+  - `make bpf_load` -> 自动配置后执行 `load_bpf`（`nodrop --live --self --duration-sec 10 --format text`）
+- 顶层 `CMakeLists.txt` 保留:
+  - `bpf`（构建 `nodrop + monitor_compat_selftest`）
+  - `load_bpf`（短时 live 自检）
+
+注意事项:
+- 工程内已有 kmodule 线的 `load` 目标；根目录 `Makefile` 不再定义 `load`，避免影响原有流程。
+- 默认构建目录为 `build/`，可通过 `BUILD_DIR=<dir>` 覆盖。
+
+实测结果:
+```bash
+cd /root/bpf2/nodrop_bpf
+make bpf
+make bpf_load
+```
+- 两条命令均已通过。
+- `make bpf_load` 实测输出示例:
+  - `event output: /tmp/nodrop_bpf/50894-1775673025831853.buf`
+  - `duration reached (10 sec), stopping`
+  - `nodrop-final stats seen=111 emitted=111 dropped=0`

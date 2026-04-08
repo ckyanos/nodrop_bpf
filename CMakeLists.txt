@@ -68,3 +68,19 @@ message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 add_subdirectory(kmodule ${PROJECT_BINARY_DIR}/kmodule)
 add_subdirectory(monitor ${PROJECT_BINARY_DIR}/monitor)
 add_subdirectory(scripts ${PROJECT_BINARY_DIR}/scripts)
+add_subdirectory(bpf ${PROJECT_BINARY_DIR}/bpf_framework)
+
+# Convenience targets for eBPF workflow.
+# Usage (from build dir):
+#   make bpf        -> build nodrop + monitor_compat_selftest
+#   make load_bpf   -> run nodrop in short self-tracing mode
+add_custom_target(bpf
+        DEPENDS nodrop monitor_compat_selftest
+)
+
+add_custom_target(load_bpf
+        COMMAND $<TARGET_FILE:nodrop> --live --self --duration-sec 10 --format text
+        DEPENDS nodrop
+        WORKING_DIRECTORY ${PROJECT_BINARY_DIR}/bpf_framework
+        USES_TERMINAL
+        VERBATIM)
