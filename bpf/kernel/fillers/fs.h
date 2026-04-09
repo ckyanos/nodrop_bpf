@@ -293,7 +293,12 @@ static __always_inline int nod_bpf_emit_open_event(long ret)
 
 	args = bpf_map_lookup_elem(&inflight_open, &tid);
 	if(!args) {
+		nod_bpf_count_skipped();
 		return -1;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
 	}
 
 	scratch = nod_bpf_get_scratch();
@@ -354,12 +359,9 @@ static __always_inline int nod_bpf_emit_open_event(long ret)
 
 	event_size = sizeof(*hdr) + nargs * sizeof(*lengths) + off;
 	hdr->len = event_size;
-	if(bpf_ringbuf_output(&events, scratch->data, event_size, 0) < 0) {
-		nod_bpf_count_dropped();
+	if(nod_bpf_emit_event_data(scratch->data, event_size) != NOD_BPF_EMIT_OK) {
 		goto out;
 	}
-
-	nod_bpf_count_emitted();
 	rc = 0;
 
 out:
@@ -389,6 +391,7 @@ static __always_inline int nod_bpf_store_rw_args(unsigned short event_type,
 static __always_inline unsigned int nod_bpf_rw_copy_len(const struct nod_bpf_rw_args *args, long ret)
 {
 	unsigned int len = 0;
+	unsigned int slot_len = nod_bpf_data_slot_len();
 
 	switch(args->event_type) {
 	case NODE_SYSCALL_READ:
@@ -408,8 +411,8 @@ static __always_inline unsigned int nod_bpf_rw_copy_len(const struct nod_bpf_rw_
 		break;
 	}
 
-	if(len > NOD_BPF_MAX_DATA_SNAPLEN) {
-		len = NOD_BPF_MAX_DATA_SNAPLEN;
+	if(len > slot_len) {
+		len = slot_len;
 	}
 	return len;
 }
@@ -429,11 +432,17 @@ static __always_inline int nod_bpf_emit_rw_event(long ret)
 	unsigned int off = 0;
 	unsigned int event_size;
 	unsigned int fixed_data_off;
+	unsigned int slot_len;
 	int rc = -1;
 
 	args = bpf_map_lookup_elem(&inflight_rw, &tid);
 	if(!args) {
+		nod_bpf_count_skipped();
 		return -1;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
 	}
 
 	scratch = nod_bpf_get_scratch();
@@ -443,6 +452,7 @@ static __always_inline int nod_bpf_emit_rw_event(long ret)
 	}
 
 	nargs = args->event_type == NODE_SYSCALL_PREAD || args->event_type == NODE_SYSCALL_PWRITE ? 5 : 4;
+	slot_len = nod_bpf_data_slot_len();
 	hdr = (struct nod_event_hdr *)scratch->data;
 	lengths = (unsigned short *)(scratch->data + sizeof(*hdr));
 	payload = scratch->data + sizeof(*hdr) + nargs * sizeof(*lengths);
@@ -513,10 +523,13 @@ static __always_inline int nod_bpf_emit_rw_event(long ret)
 		break;
 	}
 
-	if(req_len > NOD_BPF_MAX_DATA_SNAPLEN) {
-		copy_len = NOD_BPF_MAX_DATA_SNAPLEN;
+	if(req_len > slot_len) {
+		copy_len = slot_len;
 	} else {
 		copy_len = req_len;
+	}
+	if(nod_bpf_prefer_integrity()) {
+		copy_len = 0;
 	}
 	data_len = copy_len;
 
@@ -531,17 +544,16 @@ static __always_inline int nod_bpf_emit_rw_event(long ret)
 			nod_bpf_count_dropped();
 			goto out;
 		}
-		payload[fixed_data_off + i] = byte;
+		if((unsigned int)i < slot_len) {
+			payload[fixed_data_off + i] = byte;
+		}
 	}
 
-	event_size = sizeof(*hdr) + nargs * sizeof(*lengths) + fixed_data_off + NOD_BPF_MAX_DATA_SNAPLEN;
+	event_size = sizeof(*hdr) + nargs * sizeof(*lengths) + fixed_data_off + slot_len;
 	hdr->len = event_size;
-	if(bpf_ringbuf_output(&events, scratch->data, event_size, 0) < 0) {
-		nod_bpf_count_dropped();
+	if(nod_bpf_emit_event_data(scratch->data, event_size) != NOD_BPF_EMIT_OK) {
 		goto out;
 	}
-
-	nod_bpf_count_emitted();
 	rc = 0;
 
 out:

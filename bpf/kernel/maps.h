@@ -2,17 +2,66 @@
 #define NODROP_BPF_MAPS_H_
 
 #include <bpf/bpf_helpers.h>
-#include "shared_defs.h"
+#include "../common/shared_defs.h"
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);
 	__uint(max_entries, 1 << 24);
 } events SEC(".maps");
 
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 24);
+} events_1 SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 24);
+} events_2 SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 24);
+} events_3 SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 24);
+} events_4 SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 24);
+} events_5 SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 24);
+} events_6 SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 1 << 24);
+} events_7 SEC(".maps");
+
+struct nod_bpf_thread_ring_inner {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, NOD_BPF_THREAD_RINGBUF_BYTES);
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH_OF_MAPS);
+	__uint(max_entries, NOD_BPF_MAX_THREAD_RING_MAPS);
+	__type(key, uint32_t);
+	__array(values, struct nod_bpf_thread_ring_inner);
+} thread_rings SEC(".maps");
+
 struct nod_bpf_stats {
 	uint64_t seen;
 	uint64_t emitted;
 	uint64_t dropped;
+	uint64_t skipped;
+	uint64_t isolated;
 };
 
 struct nod_bpf_scratch {
@@ -63,6 +112,18 @@ struct nod_bpf_net_args {
 	unsigned long long addrlen_ptr;
 };
 
+struct nod_bpf_thread_budget {
+	uint64_t window_start_ns;
+	uint32_t used_normal;
+	uint32_t used_critical;
+	uint32_t reserved;
+};
+
+struct nod_bpf_bucket_budget {
+	uint64_t window_start_ns;
+	uint32_t used;
+};
+
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
 	__uint(max_entries, 1);
@@ -111,5 +172,33 @@ struct {
 	__type(key, uint32_t);
 	__type(value, struct nod_bpf_net_args);
 } inflight_net SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 131072);
+	__type(key, uint32_t);
+	__type(value, struct nod_bpf_thread_budget);
+} thread_budget SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, NOD_BPF_MAX_THREAD_BUCKETS);
+	__type(key, uint32_t);
+	__type(value, struct nod_bpf_bucket_budget);
+} bucket_budget SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, NOD_BPF_PROTECTED_SET_MAX);
+	__type(key, uint32_t);
+	__type(value, uint8_t);
+} protected_tid_set SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, NOD_BPF_PROTECTED_SET_MAX);
+	__type(key, uint32_t);
+	__type(value, uint8_t);
+} protected_pid_set SEC(".maps");
 
 #endif

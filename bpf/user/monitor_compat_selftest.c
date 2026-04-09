@@ -6,7 +6,7 @@
 #include <arpa/inet.h>
 
 #include "monitor_compat.h"
-#include "shared_defs.h"
+#include "../common/shared_defs.h"
 
 static size_t write_u32(unsigned char *buf, size_t off, unsigned int v)
 {

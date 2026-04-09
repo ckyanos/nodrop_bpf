@@ -358,7 +358,12 @@ static __always_inline int nod_bpf_emit_exec_event(long ret)
 
 	args = bpf_map_lookup_elem(&inflight_exec, &tid);
 	if(!args) {
+		nod_bpf_count_skipped();
 		return -1;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
 	}
 
 	scratch = nod_bpf_get_scratch();
@@ -482,12 +487,9 @@ static __always_inline int nod_bpf_emit_exec_event(long ret)
 	}
 
 	hdr->len = event_size;
-	if(bpf_ringbuf_output(&events, scratch->data, event_size, 0) < 0) {
-		nod_bpf_count_dropped();
+	if(nod_bpf_emit_event_data(scratch->data, event_size) != NOD_BPF_EMIT_OK) {
 		goto out;
 	}
-
-	nod_bpf_count_emitted();
 	rc = 0;
 
 out:
@@ -502,11 +504,16 @@ static __always_inline int nod_bpf_emit_exit_event(unsigned short event_type, lo
 	unsigned short *lengths;
 	unsigned char *payload;
 	unsigned int event_size;
+	int rc = -1;
 
 	scratch = nod_bpf_get_scratch();
 	if(!scratch) {
 		nod_bpf_count_dropped();
-		return -1;
+		goto out;
+	}
+	if(!nod_bpf_thread_budget_allow_event(event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
 	}
 
 	hdr = (struct nod_event_hdr *)scratch->data;
@@ -520,13 +527,14 @@ static __always_inline int nod_bpf_emit_exit_event(unsigned short event_type, lo
 
 	event_size = sizeof(*hdr) + sizeof(*lengths) + sizeof(int32_t);
 	hdr->len = event_size;
-	if(bpf_ringbuf_output(&events, scratch->data, event_size, 0) < 0) {
-		nod_bpf_count_dropped();
-		return -1;
+	if(nod_bpf_emit_event_data(scratch->data, event_size) != NOD_BPF_EMIT_OK) {
+		goto out;
 	}
+	rc = 0;
 
-	nod_bpf_count_emitted();
-	return 0;
+out:
+	nod_bpf_cleanup_current_tid_state();
+	return rc;
 }
 
 static __always_inline int nod_bpf_emit_clone_event(long ret)
@@ -562,7 +570,12 @@ static __always_inline int nod_bpf_emit_clone_event(long ret)
 
 	args = bpf_map_lookup_elem(&inflight_clone, &tid);
 	if(!args) {
+		nod_bpf_count_skipped();
 		return -1;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
 	}
 
 	scratch = nod_bpf_get_scratch();
@@ -638,12 +651,9 @@ static __always_inline int nod_bpf_emit_clone_event(long ret)
 
 	event_size = sizeof(*hdr) + 20 * sizeof(*lengths) + NOD_BPF_CLONE_PAYLOAD_SIZE;
 	hdr->len = event_size;
-	if(bpf_ringbuf_output(&events, scratch->data, event_size, 0) < 0) {
-		nod_bpf_count_dropped();
+	if(nod_bpf_emit_event_data(scratch->data, event_size) != NOD_BPF_EMIT_OK) {
 		goto out;
 	}
-
-	nod_bpf_count_emitted();
 	bpf_map_delete_elem(&inflight_clone, &tid);
 	return 0;
 

@@ -1,7 +1,7 @@
 #ifndef NODROP_BPF_TYPES_H_
 #define NODROP_BPF_TYPES_H_
 
-#include "shared_defs.h"
+#include "../common/shared_defs.h"
 
 struct nod_bpf_sys_enter_args {
 	unsigned long long unused;

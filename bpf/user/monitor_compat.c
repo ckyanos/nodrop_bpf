@@ -10,7 +10,7 @@
 #include <string.h>
 #include <sys/socket.h>
 
-#include "shared_defs.h"
+#include "../common/shared_defs.h"
 
 #define NOD_USER_EXECVE_RES_OFF NOD_BPF_MAX_PATH
 #define NOD_USER_EXEC_EXE_MAX 128

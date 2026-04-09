@@ -3,7 +3,7 @@
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
-#include "shared_defs.h"
+#include "../common/shared_defs.h"
 #include "event_abi.h"
 #include "types.h"
 #include "maps.h"
@@ -15,7 +15,21 @@
 #include "fillers/process.h"
 
 const volatile uint32_t target_pid = NOD_BPF_BOOTSTRAP_PID_UNSET;
+const volatile uint32_t target_tid = NOD_BPF_BOOTSTRAP_PID_UNSET;
 const volatile uint32_t target_uid = NOD_BPF_BOOTSTRAP_UID_UNSET;
+const volatile uint32_t protected_pid = NOD_BPF_BOOTSTRAP_PID_UNSET;
+const volatile uint32_t protected_tid = NOD_BPF_BOOTSTRAP_PID_UNSET;
+const volatile uint32_t data_snaplen = NOD_BPF_DEFAULT_DATA_SNAPLEN;
+const volatile uint32_t drop_policy = NOD_BPF_DROP_POLICY_PREFER_DETAIL;
+const volatile uint32_t thread_isolation_enable = NOD_BPF_DEFAULT_THREAD_ISOLATION_ENABLE;
+const volatile uint32_t thread_budget_events = NOD_BPF_DEFAULT_THREAD_BUDGET_EVENTS;
+const volatile uint32_t thread_reserved_events = NOD_BPF_DEFAULT_THREAD_RESERVED_EVENTS;
+const volatile uint32_t thread_bucket_count = NOD_BPF_DEFAULT_THREAD_BUCKET_COUNT;
+const volatile uint32_t thread_bucket_budget_events =
+	NOD_BPF_DEFAULT_THREAD_BUCKET_BUDGET_EVENTS;
+const volatile uint32_t isolation_channels = NOD_BPF_DEFAULT_ISOLATION_CHANNELS;
+const volatile uint32_t strict_thread_isolation_enable = 0;
+const volatile uint64_t thread_window_ns = NOD_BPF_DEFAULT_THREAD_WINDOW_NS;
 
 SEC("tp/syscalls/sys_enter_openat")
 int handle_sys_enter_openat(struct nod_bpf_sys_enter_args *ctx)

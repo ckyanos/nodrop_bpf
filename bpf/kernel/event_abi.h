@@ -1,7 +1,7 @@
 #ifndef NODROP_BPF_EVENT_ABI_H_
 #define NODROP_BPF_EVENT_ABI_H_
 
-#include "shared_defs.h"
+#include "../common/shared_defs.h"
 
 static __always_inline unsigned int nod_bpf_event_nparams(unsigned short event_type)
 {

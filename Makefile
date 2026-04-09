@@ -3,12 +3,17 @@ SHELL := /bin/bash
 BUILD_DIR ?= build
 CMAKE ?= cmake
 
-.PHONY: bpf bpf_load load_bpf configure clean help
+.PHONY: bpf bpf_load bpf_verify bpf_bench bpf_coop_verify bpf_threadiso_poc bpf_threadiso_poc_run load_bpf configure clean help
 
 help:
 	@echo "Targets:"
 	@echo "  make bpf       - configure (if needed) and build eBPF binaries"
 	@echo "  make bpf_load  - run nodrop in short --live self mode"
+	@echo "  make bpf_verify - build + live smoke + log generation check"
+	@echo "  make bpf_bench - run super-producer benchmark matrix"
+	@echo "  make bpf_coop_verify - run cooperative self-consume smoke"
+	@echo "  make bpf_threadiso_poc - build strict-thread-isolation capability PoC"
+	@echo "  make bpf_threadiso_poc_run - run strict-thread-isolation capability PoC"
 	@echo "  make clean     - remove build directory"
 
 configure:
@@ -19,6 +24,21 @@ bpf: configure
 
 bpf_load: configure
 	@$(CMAKE) --build $(BUILD_DIR) --target load_bpf
+
+bpf_verify:
+	@BUILD_DIR=$(BUILD_DIR) /root/bpf2/nodrop_bpf/scripts/tests/bpf_runtime_smoke.sh
+
+bpf_bench:
+	@BUILD_DIR=$(BUILD_DIR) /root/bpf2/nodrop_bpf/scripts/tests/bpf_drop_policy_bench.sh
+
+bpf_coop_verify:
+	@BUILD_DIR=$(BUILD_DIR) /root/bpf2/nodrop_bpf/scripts/tests/bpf_coop_self_consume_smoke.sh
+
+bpf_threadiso_poc: configure
+	@$(CMAKE) --build $(BUILD_DIR) --target threadiso_poc -j2
+
+bpf_threadiso_poc_run: bpf_threadiso_poc
+	@timeout 10s $(BUILD_DIR)/bpf_framework/threadiso_poc --duration-sec 3
 
 load_bpf: configure
 	@$(CMAKE) --build $(BUILD_DIR) --target load_bpf

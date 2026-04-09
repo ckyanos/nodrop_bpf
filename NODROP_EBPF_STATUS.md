@@ -1,6 +1,6 @@
 # NODROP eBPF 迁移状态文档
 
-更新时间: 2026-04-08  
+更新时间: 2026-04-09  
 项目路径: `/root/bpf2/nodrop_bpf`
 
 ## 1. 目标与当前思路
@@ -378,3 +378,1656 @@ make bpf_load
   - `event output: /tmp/nodrop_bpf/50894-1775673025831853.buf`
   - `duration reached (10 sec), stopping`
   - `nodrop-final stats seen=111 emitted=111 dropped=0`
+
+## 19. eBPF 对齐 kmodule 的迁移清单（MVP -> 论文能力）
+
+目标:
+- 在不牺牲当前稳定性的前提下，逐步把 eBPF 线从“可跑采集器”推进到“接近 NoDrop 论文能力”。
+
+### 19.1 P0（先做，1-2 周内可见收益）
+
+1) 事件覆盖补齐第一批（高频网络/文件）
+- 目标事件: `sendmsg/recvmsg`, `close`, `listen`, `readv/writev`
+- 验收: `monitor_compat` 可稳定输出对应事件，字段顺序与 NoDrop 风格一致
+
+2) 线程隔离能力（不是仅进程隔离）
+- 新增 `--tid` 与 `target_tid` 过滤路径
+- 验收: 同进程多线程场景下，仅目标 TID 产生日志
+
+3) 输出与 ABI 基础对齐
+- 明确并统一头字段语义（`tid/pid`）并保持兼容解析
+- 验收: text 输出仍与现有日志样式兼容；jsonl 保持可消费
+
+### 19.2 P1（中期，提升“语义完整度”）
+
+1) 进程画像字段回补
+- `cwd/cgroups/tty/pgid/loginuid`
+- `vm_rss/vm_swap` 采用 verifier 友好读取方案
+- 验收: `execve/execveat/clone*` 字段从占位值变为真实值（失败时有显式降级语义）
+
+2) 网络语义回补
+- `accept/accept4` 的 `queuepct/queuelen/queuemax` 由占位 `0` 改为真实值或可解释近似值
+- AF_UNIX 地址路径增强
+- 验收: 与 kmodule 同场景输出差异缩小到“可解释差异”
+
+### 19.3 P2（后期，接近论文核心能力）
+
+1) 抗丢策略增强
+- 当前 ringbuf 满时仅 `dropped++`，补充背压/分流/降级策略
+- 验收: 压测下 `dropped` 显著降低，且行为可观测
+
+2) 资源隔离机制评估与实现路径
+- 评估 eBPF 线如何承接“谁产生日志谁承担成本”的隔离思想
+- 给出可落地方案（即使实现形态不同于 kmodule threadlet）
+- 验收: 在 super-producer 压测下，其他目标进程日志完整性明显提升
+
+### 19.4 建议执行顺序（下一步）
+
+按以下顺序推进:
+1. `sendmsg/recvmsg`（P0-1）
+2. `--tid` 线程隔离（P0-2）
+3. `close/listen/readv/writev`（P0-1）
+4. 进程画像回补（P1-1）
+5. 抗丢策略实验（P2-1）
+
+当前推荐立即开工项:
+- `sendmsg/recvmsg` 第一版（允许 data 先做固定 snaplen）
+
+## 20. 优先级调整（先功能可用，后覆盖全面）
+
+更新时间: 2026-04-08
+
+策略调整:
+- 先实现“功能可用且稳定”的主链路能力，不以事件覆盖面为当前主目标。
+- 事件覆盖全面（对齐 kmodule 大表）放到后期统一补齐。
+
+当前阶段聚焦:
+1. 稳定性与可运维性（默认安全、短时 live、可回退、日志可消费）
+2. 关键功能闭环（过滤、输出、基础画像、核心网络/文件链路）
+3. 抗丢能力与隔离能力先做“够用版”（优先避免明显丢失/串扰）
+
+延后事项:
+- 大规模 syscall 事件补齐
+- 低频事件与长尾参数完全对齐
+
+执行原则:
+- 每次迭代先保证“能跑 + 可验证 + 可回滚”
+- 先做最小可用实现，再逐步补语义细节
+
+## 21. 论文核心能力对照与重规划（2026-04-08）
+
+说明:
+- 本节作为当前主计划，覆盖 19.x 的执行顺序。
+- 目标从“事件覆盖优先”调整为“论文核心能力优先”。
+
+### 21.1 论文核心能力 -> 当前 eBPF 状态
+
+1) 资源隔离审计架构  
+- 论文目标: 不同生产者数据隔离，避免集中式 collector 被单点拖垮。  
+- 当前状态: 部分具备（`pid/uid` 过滤），尚无强隔离模型。
+
+2) Self-consuming / threadlet（谁产生日志谁承担处理成本）  
+- 论文目标: 借助运行线程执行消费逻辑。  
+- 当前状态: 未实现（当前为 ringbuf + 用户态消费者）。
+
+3) 抗 Super Producer（PDoS/PADoS）  
+- 论文目标: 高压下仍保持完整性并避免系统被审计链路拖垮。  
+- 当前状态: 有 `seen/emitted/dropped` 统计，但高压时仍会丢。
+
+4) 近零丢失数据完整性  
+- 论文目标: 攻击或高负载下仍尽量 no-drop。  
+- 当前状态: 未达成（缺乏论文级隔离与消费机制）。
+
+5) 安全执行与内存保护（MPK/PKEY）  
+- 论文目标: 监控执行链路 + 关键内存保护。  
+- 当前状态: 该能力在 kmodule 线，eBPF 线未承接。
+
+6) 可接受性能开销  
+- 论文目标: 在完整性与开销间取得可部署平衡。  
+- 当前状态: 尚无统一压测基线与结论。
+
+### 21.2 新执行顺序（按论文能力优先）
+
+Phase A（先做，功能闭环）
+1. 隔离最小闭环:
+- 增加 `--tid` 与内核 `target_tid` 过滤，完成线程隔离“够用版”。
+2. 抗丢最小闭环:
+- 在现有 ringbuf 上补策略开关（采样/限速/降级），先把 `dropped` 压下来并可观测。
+3. 可观测闭环:
+- 固化统计输出与压测脚本（至少包含 super-producer 基本场景）。
+
+Phase B（中期，接近论文行为）
+1. 生产者隔离增强:
+- 评估并实现 eBPF 路径下的“生产者配额/分流”机制（不要求复刻 threadlet 形态）。
+2. 安全边界增强:
+- 明确用户态消费者内存与权限边界，给出替代 MPK 的防护策略（若 MPK 不复用）。
+3. 性能基线:
+- 形成固定对比口径（vanilla / 当前 eBPF / 旧 kmodule 关键路径）。
+
+Phase C（后做，覆盖与细节）
+1. 事件覆盖扩展（系统性补齐长尾 syscall）。
+2. 参数语义细节与 kmodule 对齐（低频字段、复杂动态参数）。
+
+### 21.3 立刻执行项（下一步）
+
+- 第一步: `--tid` 线程隔离（CLI + rodata + BPF 过滤 + 验证脚本）。
+- 第二步: ringbuf 抗丢最小策略（先做可开关，不改默认行为）。
+- 第三步: super-producer 基础压测脚本与结果记录模板。
+
+## 28. 优先级再调整（严格按论文核心能力）（2026-04-08）
+
+本次决策:
+- 从现在开始，开发主线严格聚焦论文核心能力。
+- `sendmsg/recvmsg` 等事件扩展暂缓，除非直接服务论文能力验证。
+
+最高优先级（立即执行）:
+1. 资源隔离能力增强（从 `pid/uid/tid` 过滤走向更强隔离）
+2. 抗 super-producer 的稳定策略（降低高压下事件丢失风险）
+3. 完整性评估闭环（可复现压测 + 结果记录）
+
+中优先级:
+1. 安全边界与执行路径加固（向论文安全目标靠拢）
+2. 性能与完整性平衡评估（固定测试口径）
+
+最低优先级（后置）:
+1. 事件覆盖面扩展
+2. 长尾字段精细对齐
+
+执行约束:
+- 每次改动后必须执行 `make bpf_verify`，确保可运行与日志生成。
+- 每个阶段结束至少执行一次 `make bpf_bench` 并回填结果。
+
+## 29. 论文主线实现：线程隔离 v1（tid 预算窗口）（2026-04-08）
+
+定位:
+- 本实现按论文“线程隔离”方向落地，优先做线程粒度资源隔离（`tid`）。
+- 这是 v1 工程实现，不是 threadlet 机制的完整等价复刻。
+
+实现内容:
+1. BPF 侧新增线程预算 map（`thread_budget`，LRU hash）  
+2. 新增 rodata 参数:
+- `thread_isolation_enable`
+- `thread_budget_events`
+- `thread_window_ns`
+3. 在事件发射路径接入预算检查:
+- 超预算则标记为隔离跳过（计入 `skipped`），避免单线程持续占用事件通道
+4. 用户态 CLI 新增:
+- `--thread-isolation-enable 0|1`
+- `--thread-budget-events N`
+- `--thread-window-ms N`
+- 并支持对应环境变量:
+  - `NODROP_THREAD_ISOLATION_ENABLE`
+  - `NODROP_THREAD_BUDGET_EVENTS`
+  - `NODROP_THREAD_WINDOW_MS`
+
+关键文件:
+- `bpf/shared_defs.h`
+- `bpf/maps.h`
+- `bpf/helpers.h`
+- `bpf/filler_helpers.h`
+- `bpf/fillers/fs.h`
+- `bpf/fillers/net.h`
+- `bpf/fillers/process.h`
+- `bpf/nodrop.bpf.c`
+- `bpf/nodrop.c`
+- `scripts/tests/bpf_drop_policy_bench.sh`
+
+验证（按流程）:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf_verify
+```
+- 通过，生成新日志:
+  - `/tmp/nodrop_bpf/117744-1775675899852870.buf`
+
+压测对比（6s, workers=8, block=16384x4）:
+
+基线（隔离关闭）:
+```bash
+DURATION_SEC=6 PRODUCER_WORKERS=8 PRODUCER_BLOCK_SIZE=16384 PRODUCER_BLOCK_COUNT=4 \
+  THREAD_ISOLATION_ENABLE=0 make -C /root/bpf2/nodrop_bpf bpf_bench
+```
+- `prefer-detail,80`: seen=94801 emitted=92914 dropped=0 skipped=1887
+- `prefer-detail,16`: seen=106649 emitted=104684 dropped=0 skipped=1964
+- `prefer-integrity,16`: seen=111867 emitted=109646 dropped=0 skipped=2220
+
+隔离开启（budget=200 / window=1000ms）:
+```bash
+DURATION_SEC=6 PRODUCER_WORKERS=8 PRODUCER_BLOCK_SIZE=16384 PRODUCER_BLOCK_COUNT=4 \
+  THREAD_ISOLATION_ENABLE=1 THREAD_BUDGET_EVENTS=200 THREAD_WINDOW_MS=1000 \
+  make -C /root/bpf2/nodrop_bpf bpf_bench
+```
+- `prefer-detail,80`: seen=93181 emitted=80906 dropped=0 skipped=12275
+- `prefer-detail,16`: seen=100015 emitted=83200 dropped=0 skipped=16815
+- `prefer-integrity,16`: seen=102998 emitted=85383 dropped=0 skipped=17615
+
+初步结论:
+- 开启线程预算后，`skipped` 明显上升，说明隔离策略已生效（对高频线程进行限流/隔离）。
+- 当前结果体现了“线程级配额”能力，后续可继续做“受保护线程/进程优先级”策略以更贴近论文场景。
+
+## 30. 论文主线实现：受保护对象优先级 v1（2026-04-08）
+
+目标:
+- 在线程预算隔离开启时，给关键对象“保底通道”，避免其被 super-producer 挤压。
+
+实现:
+- 新增 rodata:
+  - `protected_pid`
+  - `protected_tid`
+- 预算判定逻辑:
+  - 若当前事件来自 `protected_pid` 或 `protected_tid`，则直接绕过线程预算限制
+- 新增 CLI:
+  - `--protected-pid N`
+  - `--protected-tid N`
+- 新增环境变量:
+  - `NODROP_PROTECTED_PID`
+  - `NODROP_PROTECTED_TID`
+
+关键文件:
+- `bpf/shared_defs.h`
+- `bpf/helpers.h`
+- `bpf/nodrop.bpf.c`
+- `bpf/nodrop.c`
+
+运行验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf_verify
+/root/bpf2/nodrop_bpf/build/bpf_framework/nodrop --help
+```
+- 通过，日志正常生成:
+  - `/tmp/nodrop_bpf/118381-1775676185057805.buf`
+
+基准验证（隔离开启）:
+```bash
+DURATION_SEC=4 PRODUCER_WORKERS=6 PRODUCER_BLOCK_SIZE=8192 PRODUCER_BLOCK_COUNT=2 \
+  THREAD_ISOLATION_ENABLE=1 THREAD_BUDGET_EVENTS=200 THREAD_WINDOW_MS=1000 \
+  make -C /root/bpf2/nodrop_bpf bpf_bench
+```
+
+结果:
+
+| policy | snaplen | isolation | budget | window_ms | workers | block_size | block_count | seen | emitted | dropped | skipped | log_bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| prefer-detail | 80 | 1 | 200 | 1000 | 6 | 8192 | 2 | 67918 | 55197 | 0 | 12721 | 6299399 |
+| prefer-detail | 16 | 1 | 200 | 1000 | 6 | 8192 | 2 | 63423 | 52356 | 0 | 11066 | 5710298 |
+| prefer-integrity | 16 | 1 | 200 | 1000 | 6 | 8192 | 2 | 65480 | 58689 | 0 | 6791 | 6434644 |
+
+备注:
+- 当前基准主要证明“优先级能力已接入且系统稳定可运行”。
+- 下一步需专门设计“保护对象 + 攻击对象”双工作负载场景，量化保护收益。
+
+## 31. 论文主线实现：分桶隔离 v1（关键事件保留配额）（2026-04-08）
+
+目标:
+- 按论文“线程隔离”思路继续推进，把单一线程预算升级为“分桶预算”：
+  - 普通事件桶（normal）
+  - 关键事件桶（critical reserve）
+- 普通事件不能占用关键保留配额，压力下优先保关键语义。
+
+实现内容:
+1. 新增配置:
+- `thread_reserved_events`（每线程每窗口关键事件保留额度）
+- 默认值: 200（总预算默认 1000）
+
+2. 预算模型从单计数升级为双计数:
+- `used_normal`
+- `used_critical`
+- 仍按 `tid` + 时间窗口生效
+
+3. 关键事件分类（v1）:
+- `execve/execveat`
+- `clone/fork/vfork/clone3`
+- `exit/exit_group`
+- `openat/openat2`
+
+4. 预算决策规则:
+- 关键事件: 先消费 `reserve`，reserve 用尽后可继续占用剩余总预算
+- 普通事件: 仅能消费 `budget - reserve`
+- 保护对象（`protected_pid/tid`）继续可绕过预算
+
+5. 新增 CLI 参数:
+- `--thread-reserved-events N`
+- 环境变量:
+  - `NODROP_THREAD_RESERVED_EVENTS`
+
+关键文件:
+- `bpf/shared_defs.h`
+- `bpf/maps.h`
+- `bpf/helpers.h`
+- `bpf/fillers/fs.h`
+- `bpf/fillers/net.h`
+- `bpf/fillers/process.h`
+- `bpf/nodrop.bpf.c`
+- `bpf/nodrop.c`
+- `scripts/tests/bpf_drop_policy_bench.sh`
+
+运行检查:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf_verify
+```
+- 通过，日志正常生成:
+  - `/tmp/nodrop_bpf/123301-1775676507027610.buf`
+
+说明:
+- 本节以“论文功能实现优先”为目标，先完成机制落地。
+- 有效性对比压测可在后续阶段统一执行与复盘。
+
+## 22. Phase A-1 完成：`--tid` 线程隔离（2026-04-08）
+
+本次目标:
+- 完成 eBPF 路径的线程级过滤最小闭环。
+
+已完成:
+- BPF rodata 新增 `target_tid`:
+  - `bpf/shared_defs.h`
+  - `bpf/nodrop.bpf.c`
+- 过滤逻辑新增 `tid` 判断（与 `pid/uid` 为 AND 语义）:
+  - `bpf/helpers.h`
+- 用户态 CLI 新增:
+  - `--tid N`
+  - 环境变量 `NODROP_TARGET_TID`
+  - 运行时打印新增 `tid filter=...`
+  - 文件: `bpf/nodrop.c`
+
+用法示例:
+```bash
+cd /root/bpf2/nodrop_bpf
+make bpf
+./build/bpf_framework/nodrop --live --tid <TID> --duration-sec 5
+```
+
+验证结果:
+- 编译通过:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 帮助信息已包含 `--tid`:
+```bash
+/root/bpf2/nodrop_bpf/build/bpf_framework/nodrop --help
+```
+
+备注:
+- `--self` 仅设置 `pid` 过滤；若同时给 `--tid`，需同时满足 `pid` 与 `tid`。
+
+## 23. Phase A-2 完成：抗丢最小策略开关（过渡方案）（2026-04-08）
+
+重要说明（强调）:
+- 本节实现是**过渡方案**，用于当前 eBPF 线先降丢包风险与快速上线。
+- 这**不是** NoDrop 论文中的最终架构能力（非 threadlet/self-consuming 资源隔离）。
+- 后续将按 21 节计划替换/升级为更接近论文思想的隔离与消费机制。
+
+本次目标:
+- 在不改变默认行为的前提下，提供可开关的“抗丢档位”。
+
+已完成:
+- 新增 CLI 开关:
+  - `--drop-policy prefer-detail|prefer-integrity`
+  - `--data-snaplen N`（0..80）
+- 新增环境变量:
+  - `NODROP_DROP_POLICY`
+  - `NODROP_DATA_SNAPLEN`
+- BPF rodata 新增:
+  - `data_snaplen`
+  - `drop_policy`
+- 生效机制:
+  - `data_snaplen` 控制 data 参数槽位大小（直接减小事件体积）
+  - `prefer-integrity` 下，`read/write/pread/pwrite/sendto/recvfrom` 的 data 内容降级为空，优先保留事件骨架与关键字段
+
+默认语义:
+- 默认仍是 `prefer-detail` + `snaplen=80`，与原行为一致。
+- 不主动开启开关，不影响现有流程。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+/root/bpf2/nodrop_bpf/build/bpf_framework/nodrop --help
+timeout 8s /root/bpf2/nodrop_bpf/build/bpf_framework/nodrop \
+  --live --self --duration-sec 2 \
+  --drop-policy prefer-integrity --data-snaplen 16
+```
+
+实测结果:
+- 编译通过、参数可识别、live 可运行。
+- 运行日志显示:
+  - `snaplen=16 drop-policy=prefer-integrity`
+
+## 24. 开发验证规范更新（2026-04-08）
+
+要求（后续默认执行）:
+- 每次代码改动后，不仅做编译检查，还必须做运行与日志生成验证。
+- 最低验收标准:
+  1) 程序可正常 `--live` 运行并按时退出
+  2) `/tmp/nodrop_bpf` 产生新的 `.buf` 文件
+  3) 新日志文件非空
+
+已落地:
+- 新增运行冒烟脚本:
+  - `/root/bpf2/nodrop_bpf/scripts/tests/bpf_runtime_smoke.sh`
+- 新增便捷命令:
+  - `make bpf_verify`
+  - 含义: build + live smoke + 日志文件生成/非空检查
+
+本次实测:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf_verify
+```
+- 通过，生成新日志:
+  - `/tmp/nodrop_bpf/53983-1775674627223395.buf`
+
+## 25. Phase A-3 完成：super-producer 基础压测闭环（2026-04-08）
+
+本次目标:
+- 对过渡抗丢开关做可复现的三档对比，并自动记录统计。
+
+已完成:
+- 新增 super-producer 负载脚本:
+  - `/root/bpf2/nodrop_bpf/scripts/tests/bpf_super_producer.sh`
+- 新增基准对比脚本:
+  - `/root/bpf2/nodrop_bpf/scripts/tests/bpf_drop_policy_bench.sh`
+- 新增便捷命令:
+  - `make bpf_bench`
+- 对比矩阵固定为:
+  1) `prefer-detail, snaplen=80`
+  2) `prefer-detail, snaplen=16`
+  3) `prefer-integrity, snaplen=16`
+- 输出产物:
+  - `/tmp/nodrop_bpf/bench/drop_policy_results.tsv`
+  - 每组对应 `.stdout.log/.stderr.log/.buf`
+
+执行记录:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf_verify
+make -C /root/bpf2/nodrop_bpf bpf_bench
+```
+
+本机实测结果:
+
+| policy | snaplen | seen | emitted | dropped | log_bytes |
+|---|---:|---:|---:|---:|---:|
+| prefer-detail | 80 | 111 | 111 | 0 | 10539 |
+| prefer-detail | 16 | 111 | 111 | 0 | 10411 |
+| prefer-integrity | 16 | 111 | 111 | 0 | 10229 |
+
+结论（当前机器）:
+- 三组均未出现 drop（`dropped=0`）。
+- `prefer-integrity` + 小 snaplen 可进一步减小日志体积（本次约降低到 10229B）。
+- 该结果说明当前机器压力下已具备“开关可用性”，但尚不足以代表论文级极限场景，后续仍需更高压测。
+
+## 26. 高压复测（修正后）（2026-04-08）
+
+修正说明:
+- 之前基准脚本误用了 `--self`，只追踪到 nodrop 自身，未充分覆盖 super-producer 流量。
+- 已修正 `bpf_drop_policy_bench.sh`：基准场景使用 `--live`（不带 `--self`）。
+
+本次命令:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf_verify
+DURATION_SEC=8 PRODUCER_WORKERS=8 PRODUCER_BLOCK_SIZE=16384 PRODUCER_BLOCK_COUNT=4 \
+  make -C /root/bpf2/nodrop_bpf bpf_bench
+```
+
+本机高压结果:
+
+| policy | snaplen | workers | block_size | block_count | seen | emitted | dropped | log_bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| prefer-detail | 80 | 8 | 16384 | 4 | 154202 | 151254 | 0 | 16766345 |
+| prefer-detail | 16 | 8 | 16384 | 4 | 153015 | 149983 | 0 | 15558314 |
+| prefer-integrity | 16 | 8 | 16384 | 4 | 152249 | 149512 | 0 | 14669499 |
+
+观察:
+- 在本轮高压下，三组 `dropped` 仍为 `0`。
+- 降低 `snaplen` 与启用 `prefer-integrity` 可明显减小日志体积（约 16.77MB -> 14.67MB）。
+- `seen` 与 `emitted` 有少量差异，后续需进一步定位其来源（过滤/事件族覆盖/统计口径）。
+
+## 27. 统计口径深化与异常记录（2026-04-08）
+
+本次改动:
+- 基准脚本 `bpf_drop_policy_bench.sh` 增加 `skipped` 字段解析与输出。
+
+执行:
+```bash
+DURATION_SEC=6 PRODUCER_WORKERS=8 PRODUCER_BLOCK_SIZE=16384 PRODUCER_BLOCK_COUNT=4 \
+  make -C /root/bpf2/nodrop_bpf bpf_bench
+make -C /root/bpf2/nodrop_bpf bpf_verify
+```
+
+结果:
+
+| policy | snaplen | workers | block_size | block_count | seen | emitted | dropped | skipped | log_bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| prefer-detail | 80 | 8 | 16384 | 4 | 51151 | 50837 | 51816 | 52008 | 11235060 |
+| prefer-detail | 16 | 8 | 16384 | 4 | 58995 | 52640 | 49179 | 55429 | 11217898 |
+| prefer-integrity | 16 | 8 | 16384 | 4 | 55552 | 50990 | 50364 | 55073 | 10429708 |
+
+结论:
+- 当前 `seen/emitted/dropped/skipped` 统计口径**存在异常**（非互斥口径，数值不可直接加和解释）。
+- 这说明当前计数实现更适合作为“趋势信号”，不适合直接作为“严格守恒统计”。
+- 下一步需要实现“单事件单结果”的 outcome 计数模型（例如 emitted/dropped/skipped 互斥）以支持论文口径评估。
+
+## 28. 线程隔离完整化（第一版完成，2026-04-08）
+
+目标:
+- 把线程隔离从“单 protected pid/tid”升级为“protected 集合”，形成完整闭环（用户态参数 -> 内核 map -> budget 决策）。
+
+本次完成:
+- `bpf/maps.h`:
+  - 新增 `protected_pid_set`、`protected_tid_set` 两个 HASH map（上限 `NOD_BPF_PROTECTED_SET_MAX`）。
+- `bpf/helpers.h`:
+  - `nod_bpf_is_protected_current()` 增加动态集合判断（命中 protected set 则直接绕过线程预算）。
+- `bpf/nodrop.c`:
+  - `--protected-pid N`、`--protected-tid N` 改为可重复参数。
+  - 用户态支持去重与上限校验（超过上限报错）。
+  - 在 `nodrop_bpf__load()` 后、`attach()` 前批量写入 protected set map。
+  - 启动日志增加 `protected-pid-count/protected-tid-count`，可直观看到生效集合规模。
+- `bpf/shared_defs.h`:
+  - 新增 `NOD_BPF_PROTECTED_SET_MAX` 统一常量。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+make -C /root/bpf2/nodrop_bpf bpf_verify
+timeout 8s /root/bpf2/nodrop_bpf/build/bpf_framework/nodrop \
+  --live --self --duration-sec 1 \
+  --protected-pid 1 --protected-pid 2 \
+  --protected-tid 3 --protected-tid 4
+```
+
+结果:
+- `bpf_verify` 通过，日志文件正常生成于 `/tmp/nodrop_bpf/*.buf`。
+- 重复 protected 参数可正常运行，启动日志显示:
+  - `protected-pid-count=2`
+  - `protected-tid-count=2`
+
+备注:
+- 这版属于“论文目标对齐”的功能优先实现；后续再做统计口径严格化与极限压测校准。
+
+## 29. 线程隔离增强（桶分流 + 生命周期回收）（2026-04-08）
+
+目标:
+- 在已有“按线程预算隔离”基础上，补齐两项关键能力:
+  1) 桶分流预算（防止热点线程组压垮单线程预算模型）  
+  2) 线程退出时的状态回收（避免 inflight/budget 脏状态滞留）
+
+本次改动:
+- `bpf/shared_defs.h`:
+  - 新增默认与上限常量:
+    - `NOD_BPF_DEFAULT_THREAD_BUCKET_COUNT=64`
+    - `NOD_BPF_DEFAULT_THREAD_BUCKET_BUDGET_EVENTS=4000`
+    - `NOD_BPF_MAX_THREAD_BUCKETS=1024`
+  - rodata 新增:
+    - `thread_bucket_count`
+    - `thread_bucket_budget_events`
+- `bpf/maps.h`:
+  - 新增 `bucket_budget` map（key=`bucket_id`，value=`window_start_ns + used`）
+- `bpf/helpers.h`:
+  - 新增 `nod_bpf_bucket_budget_allow_event()`，预算判断顺序变为:
+    - 保护集豁免 -> 桶预算 -> 线程预算（normal/reserved）
+  - 新增 `nod_bpf_cleanup_current_tid_state()`，统一清理:
+    - `inflight_open/rw/exec/clone/net`
+    - `thread_budget`
+- `bpf/fillers/process.h`:
+  - `nod_bpf_emit_exit_event()` 在退出路径统一调用状态清理（成功或失败都清理）
+- `bpf/nodrop.bpf.c`:
+  - rodata 默认值挂接 `thread_bucket_count/thread_bucket_budget_events`
+- `bpf/nodrop.c`:
+  - 新增参数:
+    - `--thread-bucket-count N`
+    - `--thread-bucket-budget-events N`
+  - 新增校验:
+    - `bucket-count` 需在 `1..1024`
+    - `bucket-budget-events >= 1`
+  - 启动日志打印 bucket 配置
+  - 统计新增 `isolated` 字段（用于观察被线程隔离丢弃的事件数）
+- `scripts/tests/bpf_drop_policy_bench.sh`:
+  - 基准支持 bucket 参数注入
+  - 结果表新增 `bucket_count/bucket_budget/isolated` 列
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf_verify
+timeout 10s /root/bpf2/nodrop_bpf/build/bpf_framework/nodrop \
+  --live --self --duration-sec 2 \
+  --thread-isolation-enable 1 \
+  --thread-budget-events 64 \
+  --thread-reserved-events 8 \
+  --thread-bucket-count 16 \
+  --thread-bucket-budget-events 256
+DURATION_SEC=2 make -C /root/bpf2/nodrop_bpf bpf_bench
+```
+
+结果:
+- `bpf_verify` 通过，日志正常生成到 `/tmp/nodrop_bpf/*.buf`
+- thread isolation 实测可见隔离统计:
+  - `nodrop-final stats ... skipped=27 isolated=27`
+- `bpf_bench` 通过，产物:
+  - `/tmp/nodrop_bpf/bench/drop_policy_results.tsv`
+
+当前线程隔离状态（功能维度）:
+- 已完成:
+  - 线程预算隔离
+  - protected 集合豁免
+  - 桶分流预算
+  - 线程退出状态回收
+  - 可观测隔离统计（isolated）
+- 未完成（后续）:
+  - 论文级“独立输出通道/独立缓冲队列”形态（当前仍是单 ringbuf 通道）
+
+## 30. 线程隔离完成（eBPF 目标版，含多通道输出）（2026-04-08）
+
+目标:
+- 补齐最后一块“隔离出口”，把单 ringbuf 输出升级为按桶映射的多 ringbuf 通道，形成:
+  - 线程预算隔离 + 桶预算隔离 + 输出通道隔离
+
+本次改动:
+- `bpf/maps.h`:
+  - 保留 `events` 并新增 `events_1..events_7`（总计最多 8 个 ringbuf 通道）
+- `bpf/shared_defs.h`:
+  - 新增:
+    - `NOD_BPF_MAX_ISOLATION_CHANNELS=8`
+    - `NOD_BPF_DEFAULT_ISOLATION_CHANNELS=1`
+  - rodata 新增 `isolation_channels`
+- `bpf/helpers.h`:
+  - 新增 `nod_bpf_output_channel_for_tid()`:
+    - 在 `thread_isolation_enable=1` 且 `channels>1` 时，
+      按 `bucket(tid) % channels` 选择输出通道
+- `bpf/filler_helpers.h`:
+  - `nod_bpf_builder_emit()` 改为按通道 `switch` 发往 `events/events_1..events_7`
+- `bpf/nodrop.bpf.c`:
+  - rodata 默认值挂接 `isolation_channels`
+- `bpf/nodrop.c`:
+  - 新增参数 `--isolation-channels N`（环境变量 `NODROP_ISOLATION_CHANNELS`）
+  - 参数校验范围 `1..8`
+  - 用户态 ringbuf 消费升级:
+    - 先 `ring_buffer__new(events)`
+    - 再对 `events_1..events_N` 执行 `ring_buffer__add()`
+  - 启动日志新增 `channels=...`
+- `scripts/tests/bpf_drop_policy_bench.sh`:
+  - 新增 `ISOLATION_CHANNELS` 控制项与结果列 `channels`
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf_verify
+timeout 10s /root/bpf2/nodrop_bpf/build/bpf_framework/nodrop \
+  --live --self --duration-sec 2 \
+  --thread-isolation-enable 1 \
+  --thread-bucket-count 16 \
+  --thread-bucket-budget-events 256 \
+  --isolation-channels 4
+DURATION_SEC=2 THREAD_ISOLATION_ENABLE=1 THREAD_BUCKET_COUNT=16 \
+THREAD_BUCKET_BUDGET_EVENTS=256 ISOLATION_CHANNELS=4 \
+  make -C /root/bpf2/nodrop_bpf bpf_bench
+```
+
+结果:
+- `bpf_verify` 通过，日志正常生成
+- `--isolation-channels 4` live 运行通过，启动日志显示 `channels=4`
+- `bpf_bench` 通过，结果文件:
+  - `/tmp/nodrop_bpf/bench/drop_policy_results.tsv`
+  - 已带 `channels` 和 `isolated` 列
+
+结论:
+- 线程隔离在 eBPF 路线下已形成完整闭环:
+  - 线程级预算 -> 桶预算 -> 多 ringbuf 输出通道 -> 用户态多通道消费
+
+## 31. 与原版源码差异标注（重要）
+
+说明:
+- 以下差异是“eBPF 实现”相对 `kmodule + monitor(threadlet)` 原版机制的对照结论。
+
+### 31.1 已对齐（思想层）
+- 资源隔离目标: 已对齐
+  - 都是让高产线程优先消耗其自身配额，降低对全局采集链路的冲击。
+- 线程维度隔离: 已对齐
+  - 已实现 per-thread 预算（含 critical reserve）。
+- 分流隔离: 已对齐（实现方式不同）
+  - 已实现桶分流 + 多 ringbuf 输出通道。
+- 生命周期回收: 已对齐
+  - 已实现线程退出路径上的 inflight/budget 状态清理。
+
+### 31.2 未 1:1 对齐（机制层）
+- threadlet 注入机制: 未对齐（本路线不实现）
+  - 原版: 内核改写线程上下文，跳转到 monitor，在线程自身上下文中处理后再恢复。
+  - eBPF版: 事件经 ringbuf 输出到用户态消费者处理，不进行寄存器/执行流注入。
+- 安全/上下文切换链路: 未对齐
+  - 原版有 `prepare/restore security + context` 的完整切换流程（含 seccomp/cap/FS-GS/pkey 等）。
+  - eBPF版不包含该注入式切换链路。
+- 缓冲模型: 不同
+  - 原版是每线程私有 kernel buffer + overflow 页 + force load monitor。
+  - eBPF版是多 ringbuf 通道 + 用户态轮询消费。
+
+### 31.3 当前结论（口径）
+- 若以“eBPF 路线目标”衡量: 线程隔离能力已接近完成（约 90%-95%）。
+- 若以“论文原版机制 1:1”衡量: 当前不是 100%，主要差在 threadlet 注入与上下文切换机制。
+
+## 32. 论文目标导向重构调研（2026-04-09）
+
+背景:
+- 本节基于三类证据重整后续路线:
+  1) NoDrop 论文（USENIX Security 2023）  
+  2) 本仓 `kmodule + monitor` 原始实现  
+  3) 相关项目（Falco/Tetragon/Tracee）与 Linux ringbuf 文档
+
+### 32.1 论文目标（作为唯一优先级）
+- G1 Zero Data Lost：抗 PDoS，尽量不丢关键审计事件。
+- G2 Performance Isolation：super producer 主要消耗自己的配额，不拖垮全局。
+- G3 Low Overhead：在满足前两者同时保持可接受开销。
+
+论文与源码关键机制（原版）:
+- `kmodule/events.c`：buffer 满或退出时触发 `force`，进入 monitor 处理。
+- `kmodule/loader.c` + `kmodule/privil.c`：`nod_load_monitor()` 注入 monitor 并执行
+  `prepare_security + prepare_context`。
+- `kmodule/trace.c`：`NOD_RESTORE_CONTEXT / NOD_RESTORE_SECURITY` 状态机恢复。
+- `monitor/src/startup.c`：mmap 线程 buffer，处理后通过 `NOD_IOCTL_RESTORE_CONTEXT` 返回。
+
+结论:
+- 原版是“线程内注入式消费”（threadlet），不是普通“内核生产 + 独立用户态消费者”。
+- eBPF 路线不做 threadlet 注入，但可以对齐论文目标（G1/G2/G3）的“结果语义”。
+
+### 32.2 当前 eBPF 现状与差距
+
+已具备:
+- 线程预算 + reserved critical + 桶预算 + protected 集合 + 多 ringbuf map + 用户态多 ring 消费。
+
+主要缺口（按论文目标视角）:
+- 输出通道尚未完全统一:
+  - 仍有多处直接 `bpf_ringbuf_output(&events, ...)`（未走按桶/通道选择）。
+- 缺少显式“背压反馈”闭环:
+  - ringbuf 满时直接 drop，尚无“用户态压力 -> 内核降载策略”动态反馈。
+- 结果统计口径未完全守恒:
+  - 目前 `seen/emitted/dropped/skipped/isolated` 主要是趋势信号，不是严格单事件单结果。
+- 事件覆盖仍是“核心子集”:
+  - eBPF 当前约 40 个 syscall tracepoint，低于原版 syscall 覆盖规模。
+
+### 32.3 重构架构（论文目标优先，eBPF 可实现）
+
+核心原则:
+- 不追求 threadlet 机制 1:1；追求 G1/G2/G3 的结果对齐。
+
+架构分层:
+1) Kernel eBPF Data Plane  
+- 统一发射入口（所有 fillers 走同一 emit 路径）。  
+- 线程 -> bucket -> channel 映射稳定化（已具雏形，需全事件覆盖）。  
+- 事件 outcome 互斥计数（emitted/dropped/isolated/skipped 单选）。
+
+2) Kernel/User Control Plane  
+- 增加 per-channel 压力指标 map（backlog/watermark）。  
+- 用户态周期写回压力信号，内核按压力动态切换降载级别：
+  - level0: 全细节
+  - level1: 降 snaplen
+  - level2: 非关键事件降采样/丢弃
+  - level3: 仅保关键事件
+
+3) User Consume Plane  
+- 多 channel 并行消费 + 有界缓存。  
+- 日志落盘与统计解耦（避免慢 I/O 直接放大丢包）。
+
+### 32.4 实施顺序（新的优先级）
+
+P0（先做）:
+- 全量统一 emit 通道选择（去掉“部分事件固定写 `events`”路径）。
+- 引入 `event_seq` + `event_outcome` 口径，保证统计可校验。
+
+P1:
+- 建立背压反馈 map + 动态降载等级切换（G1/G2 关键）。
+
+P2:
+- 关键事件硬保留策略固化（exec/clone/exit/open/socket 等）并与 budget 规则联动。
+
+P3（后置）:
+- 扩展事件覆盖面（不是当前第一优先）。
+
+### 32.5 相关项目可借鉴点（仅采纳与目标相关部分）
+- Falco: 事件模型与大规模 syscall 生态可复用（事件定义/兼容层思路）。
+- Tetragon: 控制面限流/策略化思想可借鉴（将“隔离策略”变成显式策略对象）。
+- Tracee: 用户态缓存作为突发吸收层，缓解短时生产消费失配。
+- Linux ringbuf 文档: 支持 map-in-map 拓扑与 MPSC 语义，适合做分片/分流结构。
+
+### 32.6 口径说明（重要）
+- 本路线是“论文目标对齐（G1/G2/G3）”而非“threadlet 机制复刻”。
+- 后续文档中若提“对齐论文”，均指目标语义对齐；机制差异保持明确标注。
+
+## 33. eBPF 分布式消费者可行性调研（2026-04-09）
+
+问题:
+- 是否可以从“集中式消费者”演进到“分布式消费者”（不仅是单进程内分桶）。
+
+### 33.1 能否做：结论
+- 可以做，且建议做两层分布:
+  1) 节点内分布消费（多消费者进程/线程）  
+  2) 节点间分布汇聚（Relay 或消息队列）
+- 但有一个关键约束:
+  - **同一个 ringbuf 只能有一个有效消费位点**（consumer counter 语义），因此不能把“同一 ring”并行喂给多个消费者进程。
+
+### 33.2 依据（内核与生态）
+- Linux BPF ringbuf 是 MPSC 语义，文档描述了单 consumer counter / producer counter。
+- ringbuf 支持 map-in-map 拓扑（`ARRAY_OF_MAPS` / `HASH_OF_MAPS`），可做多 ring 分片。
+- libbpf `ring_buffer__new` 是“ring manager”，可管理多个 ring 并统一 epoll。
+- Cilium Hubble 的实践是“每节点本地采集 + Relay 聚合多节点”。
+- Tetragon 的实践是按 cgroup 速率节流并输出 throttle 事件（动态降载思路）。
+- Tracee 明确采用用户态缓存吸收突发，减轻内核到用户态失配。
+
+### 33.3 对当前仓库的适配判断
+- 当前已具备多 ring 通道基础:
+  - `bpf/maps.h` 有 `events/events_1..events_7`
+  - `bpf/nodrop.c` 用 `ring_buffer__add()` 把多 ring 加到同一 manager
+- 现状仍是“单进程集中消费多 ring”。
+- 要变为分布式消费者，不需要先改 eBPF 事件模型，可先改消费拓扑。
+
+### 33.4 推荐架构（不是集中式）
+
+L1 节点内分布消费:
+- 每个 channel 分配给独立 consumer worker（进程或线程池中的独占线程）。
+- 约束: 一个 ring channel 只给一个 worker 消费，避免消费位点冲突。
+- 映射策略:
+  - `bucket(tid/tgid/cgroup) -> channel -> worker`
+  - 保证同 key 有序（key 维度内有序，跨 key 不强求全局序）。
+
+L2 节点间分布汇聚:
+- 每节点 local collector 把已消费事件写入 broker（Kafka/NATS/Pulsar 任一）。
+- topic/partition 继续按 key 分区（tid/tgid/cgroup/container）保证局部有序。
+- 下游多 consumer group 并行处理（检测/存储/告警分离）。
+
+### 33.5 为什么“分布式”优于“单进程分桶”
+- 单进程分桶仍受单进程 GC、I/O、锁竞争和调度抖动影响。
+- 节点内多 worker 能把解析/格式化/落盘压力拆分。
+- 跨节点 Relay/Broker 能把计算与存储横向扩展，降低单点瓶颈。
+
+### 33.6 风险与控制点
+- 顺序语义:
+  - 只承诺分区 key 内顺序，不承诺全局顺序。
+- 回压:
+  - 必须引入“消费者压力 -> 内核降载级别”的反馈（后续 P1）。
+- at-least-once/去重:
+  - broker 路径建议加 `event_seq` 与 `(node_id, channel, seq)` 去重键。
+- 资源隔离:
+  - worker 建议固定 CPU/NUMA，避免抢占主业务核。
+
+### 33.7 落地优先级（面向本项目）
+- Step A（最快）:
+  - 保持当前 8 ring，改为“多 worker 独占消费 channel”，先在单机实现分布式消费。
+- Step B:
+  - 增加本地 durable queue / broker producer，做到节点级解耦。
+- Step C:
+  - 引入 relay/aggregator 服务，形成集群级分布式消费与统一查询面。
+
+结论:
+- eBPF 完全可以做“分布式消费者”，但正确姿势不是“同一 ring 多消费者”，而是“多 ring 分片 + 每 ring 独占消费者 + 上层 relay/broker 分布式汇聚”。
+
+## 34. 分布式消费者设计（按当前思路落地，2026-04-09）
+
+目标:
+- 从“单进程集中消费多 ring”升级为“节点内分布消费 + 节点间分布汇聚”。
+- 保持论文目标优先级:
+  - G1：关键事件尽量不丢
+  - G2：高产线程主要消耗自身通道与配额
+  - G3：整体开销可控
+
+### 34.1 总体架构
+
+节点内（Local Data Plane）:
+- eBPF 继续按 `bucket -> channel` 输出到 `events/events_1..events_7`。
+- 每个 channel 由一个独占 consumer worker 消费（线程或进程均可）。
+- 每个 worker 只负责:
+  - 读取 ring
+  - 解码/格式化
+  - 写入本地 WAL 或转发队列
+
+节点间（Distributed Consume Plane）:
+- 每节点一个 `relay-producer` 把本地事件发往 broker（Kafka/NATS/Pulsar 任一）。
+- 下游以 `consumer group` 做并行消费（检测、存储、告警解耦）。
+- 聚合查询由 `relay/aggregator` 提供统一视图（类 Hubble Relay 模式）。
+
+### 34.2 顺序与一致性语义
+
+顺序:
+- 保证 `partition key` 内顺序（建议 key：`channel + tid_bucket` 或 `channel + tgid`）。
+- 不保证全局总顺序（这是分布式模式的可接受语义）。
+
+投递:
+- 节点内采用 at-least-once。
+- 节点间 broker 采用 at-least-once，靠去重键消重。
+
+去重键建议:
+- `(node_id, channel_id, event_seq)`。
+
+### 34.3 事件封装（新增统一 envelope）
+
+在现有 `nod_event_hdr + payload` 外层增加传输 envelope:
+- `node_id`
+- `boot_id`（或启动 epoch）
+- `channel_id`
+- `event_seq`（每 channel 单调递增）
+- `ingest_ts_ns`
+- `raw_len`
+- `raw_event_bytes`
+
+说明:
+- `raw_event_bytes` 保留原 ABI，兼容当前 `monitor_compat` 解析链路。
+- 先“包一层”再跨节点传输，避免早期大改 ABI。
+
+### 34.4 控制面设计（Backpressure & Degrade）
+
+新增控制面 map（内核可读，用户态可写）:
+- `channel_pressure_map[channel_id]`:
+  - `level`（0..3）
+  - `queue_depth`
+  - `last_update_ns`
+
+降载等级:
+- `L0`：全量细节
+- `L1`：降低 `snaplen`
+- `L2`：非关键事件 payload 置空（保元数据）
+- `L3`：仅关键事件（exec/clone/exit/open/socket）
+
+触发逻辑:
+- worker 队列深度或发送延迟超过高水位 -> 提升 level
+- 连续稳定低于低水位 -> 逐级恢复
+
+### 34.5 与当前代码的对应改造点
+
+`bpf/`:
+- `maps.h`:
+  - 增 `channel_pressure_map`
+  - 预留 `channel_seq_map`（可在用户态生成 seq，二选一）
+- `helpers.h`:
+  - 增 `nod_bpf_channel_level(channel)`
+  - 增 `nod_bpf_effective_snaplen(level)`
+  - 关键事件判断与 level 联动
+- `fillers/*.h`:
+  - 统一通过 `nod_bpf_builder_emit()` 发射（清理固定写 `events` 的路径）
+  - 按 level 调整 payload 采集与丢弃策略
+
+`bpf/nodrop.c`:
+- 把当前“单 ring manager + 单回调”改为“多 worker 独占 channel”。
+- 新增本地队列与 relay producer 模块挂点。
+- 新增参数:
+  - `--dist-enable`
+  - `--worker-per-channel`
+  - `--broker-url`
+  - `--node-id`
+  - `--pressure-high-watermark`
+  - `--pressure-low-watermark`
+
+### 34.6 分阶段实施（避免一次性大改）
+
+Phase A（先落地）:
+- 节点内分布消费（每 channel 独占 worker）。
+- 保留本地文件输出，先不接 broker。
+- 完成后即可摆脱“单进程集中解析”瓶颈。
+
+Phase B:
+- 增 envelope 与本地 WAL（可回放）。
+- 引入 broker producer（异步批量发送）。
+
+Phase C:
+- 引入 relay/aggregator 服务，提供跨节点统一订阅与查询。
+- 增消费组扩缩容与重平衡策略。
+
+Phase D:
+- 控制面闭环（pressure map + 动态降载 L0~L3）全链路启用。
+
+### 34.7 第一实现切片（下一步就做）
+
+先做 Phase A 的最小可用版:
+- 不改 eBPF 程序语义，仅改用户态运行时拓扑:
+  - `channel -> dedicated worker`
+  - 每 worker 独占一个 ring fd
+  - 输出仍写 `/tmp/nodrop_bpf/*.buf`
+- 验收标准:
+  - 单 worker 异常不拖垮全部通道
+  - 各 channel 独立统计可见
+  - 日志持续可产出，且格式保持现有兼容
+
+## 35. 路线对照后重排步骤（2026-04-09）
+
+目的:
+- 对照“调研路线(32/33)”与“设计路线(34)”，重新压实为一条执行主线。
+- 口径固定为: **本项目是 NoDrop 的 eBPF 版本**，优先完成论文目标等价，不先追求工程扩展完整度。
+
+### 35.1 调研路线 vs 设计路线（差异）
+
+调研路线强调:
+- 先确认机制边界（threadlet 与 eBPF 的不可等价点）
+- 再抽象目标语义（G1/G2/G3）
+- 再看业界分布式消费可行性
+
+设计路线强调:
+- 直接给出“分布式消费者”蓝图（节点内 + 节点间）
+- 同时引入 envelope/WAL/broker/控制面
+
+问题:
+- 设计跨度偏大，容易在“核心目标尚未闭环”时过早进入系统扩展层。
+
+重排原则:
+- **先闭环 NoDrop-eBPF 核心语义，再分布式扩展。**
+
+### 35.2 新的执行步骤（主线）
+
+Step 0：定义 NoDrop-eBPF 等价判据（先立标准）
+- 必须满足:
+  - 线程/桶/通道隔离链路完整
+  - 关键事件保留策略明确
+  - 统计口径可审计（单事件单 outcome）
+- 产出:
+  - `EQUIVALENCE_CHECKLIST`（写入本文件）
+
+Step 1：补齐当前内核数据面缺口（先做）
+- 任务:
+  - 清理所有固定写主通道路径，统一走通道选择 emit
+  - outcome 计数改为互斥（emitted/dropped/isolated/skipped）
+  - 关键事件硬保留与预算规则联动
+- 完成判据:
+  - 同负载下可解释统计守恒（按新口径）
+  - 所有事件发射路径可追踪到 channel 选择器
+
+Step 2：节点内分布消费（第二步）
+- 任务:
+  - `channel -> 独占 worker`（每 ring 一个消费位点）
+  - 从“单 manager 回调”改为“多 worker 独立消费”
+- 完成判据:
+  - 单 worker 故障不阻塞其他 channel
+  - 各 channel 独立吞吐/延迟统计可见
+
+Step 3：背压控制面闭环（第三步）
+- 任务:
+  - 加 `channel_pressure_map`
+  - 实现 L0~L3 动态降载（由用户态压力驱动）
+- 完成判据:
+  - 压力升高时自动降级，恢复后自动回升
+  - 关键事件在高压下仍优先保留
+
+Step 4：节点间 relay/broker（第四步）
+- 任务:
+  - 加 envelope（`node_id/channel_id/event_seq/...`）
+  - 对接 broker（先单一后端）
+- 完成判据:
+  - 多节点事件可汇聚
+  - 去重键可工作（at-least-once 可控）
+
+Step 5：覆盖面扩展与优化（最后）
+- 任务:
+  - 扩 syscall/event 覆盖
+  - 做性能优化与治理工具
+- 说明:
+  - 这是“增强项”，不先于核心语义闭环
+
+### 35.3 当前立即执行点（唯一）
+
+下一步只做 **Step 1**（不并行推进 broker/relay）:
+- 先把 NoDrop-eBPF 核心语义打实；
+- 完成后再进入 Step 2 分布式消费改造。
+
+## 36. 严格线程隔离重设计（非模拟，论文/源码对照，2026-04-09）
+
+你的要求（明确口径）:
+- 不是“逼近”，不是“模拟”。
+- 要按 NoDrop 论文与原始源码的核心思想，实现 **严格线程隔离** 的 eBPF 版本。
+
+论文/源码对照锚点:
+- 论文表述: `Per-thread threadlet + Per-threadlet buffer + synchronous`.
+- 原始源码: 每线程 `procinfo + buffer`，缓冲满/线程退出触发 monitor，处理后恢复上下文。
+
+### 36.1 设计结论（更新）
+
+主方案改为:
+- **每线程独立通道（Thread-Dedicated Channel）**，不共享事件 ring。
+- **每线程独占消费者（Thread-Dedicated Worker）**，不共享消费位点。
+
+桶策略降级为:
+- 仅作为“兼容/降级路径”，默认关闭，不再作为主数据面。
+
+### 36.2 eBPF 严格线程隔离架构
+
+内核数据面（严格隔离）:
+1) `thread_channel_map`（outer map，`HASH_OF_MAPS`）  
+- key: `tid`  
+- value: 该 tid 对应的 inner ringbuf map 指针（独立通道）
+
+2) `thread_budget_map`（每线程预算）  
+- 保留并强化关键事件保留规则
+
+3) `thread_pending_storage`（注册窗口缓冲）  
+- 使用 `TASK_STORAGE` 保存短暂待发数据/元信息，覆盖“线程创建到通道绑定完成”窗口
+
+用户态控制面:
+1) `isolationd`（线程通道管理器）  
+- 监听线程生命周期（启动、clone、exit）  
+- 创建/回收每线程 ringbuf  
+- 更新 `thread_channel_map`
+
+2) `thread worker`  
+- 每线程通道一个独占 worker 消费  
+- 写本地日志或后续 relay
+
+### 36.3 与“桶分流”本质区别
+
+旧路径（桶）:
+- 多线程可落到同一 channel，存在通道级共享资源竞争。
+
+新路径（严格线程）:
+- 一个 tid 对应一个 channel + 一个 worker（1:1），无通道共享竞争。
+
+### 36.4 分阶段实施（重排后）
+
+S0 能力校验（先做，必须）:
+- 在当前内核（5.15）完成 PoC:
+  - `HASH_OF_MAPS(inner=RINGBUF)` lookup
+  - 按 tid 选择 inner ring 并 `bpf_ringbuf_output`
+- 校验通过才进入 S1。
+
+S1 线程通道注册链路:
+- 实现 `isolationd`：
+  - attach 前扫描目标进程现有线程并预绑定通道
+  - 运行时处理 clone/exit 的增删映射
+
+S2 内核发射路径切换:
+- 所有事件发射统一改为:
+  - `lookup thread_channel_map(tid) -> emit to dedicated ring`
+- 缺失映射时写 `thread_pending_storage` + 发送 control 事件请求绑定
+
+S3 独占消费者运行时:
+- `1 tid : 1 worker`（可线程池承载，但消费位点必须独占）
+- 输出保持现有日志格式兼容
+
+S4 等价验收（论文目标）:
+- 验证“每线程独占通道与消费者（1 tid : 1 channel : 1 worker），主路径无共享通道”
+- 验证关键事件保留与统计守恒口径
+
+### 36.5 验收标准（严格线程隔离）
+
+必须同时满足:
+- 任意时刻不存在“两个 tid 共享同一主通道或同一消费位点”的主路径行为。
+- 每个 tid 都有独立 channel 与独占 consumer，不依赖与其他线程竞争获得处理机会。
+- 关键事件在高压场景可稳定保留（按策略定义）。
+
+备注:
+- 这版是 NoDrop-eBPF 的主目标路线。
+- 桶分流保留为 fallback，不再作为“完成线程隔离”的判据。
+
+## 37. 严格线程隔离版执行步骤（本次重排后，2026-04-09）
+
+目标:
+- 按“1 tid : 1 channel : 1 worker”主路径推进，实现 NoDrop-eBPF 的严格线程隔离闭环。
+
+执行总原则:
+- 先做能力闸门，再做主路径，不并行做 broker/relay。
+- 每一步都要求“可运行 + 可观测 + 可回退”。
+
+### 37.1 Step A：能力闸门 PoC（必须先过）
+
+要做什么:
+- 新建最小 PoC 程序，验证两件事:
+  1) `HASH_OF_MAPS(inner=RINGBUF)` 可被 eBPF 程序按 tid 查到 inner map  
+  2) `bpf_ringbuf_output` 可对查到的 inner ring 成功发射
+
+涉及文件:
+- `bpf/` 下新增 PoC 文件（不改主程序路径）
+- `bpf/CMakeLists.txt` 增加可独立编译目标
+
+完成判据:
+- PoC 可编译、可 load、可消费到事件。
+- 任一能力不支持时，输出明确失败原因并停止后续主路径改造。
+
+### 37.2 Step B：线程通道注册器（isolationd）
+
+要做什么:
+- 在用户态实现 `isolationd` 最小版本:
+  - attach 前扫描目标进程线程集合并创建专属 ring
+  - 运行时监听 clone/exit，增删 `thread_channel_map`
+  - 回收退出线程对应 ring 与 worker
+
+涉及文件:
+- `bpf/nodrop.c`（先以内嵌 manager 形式实现）
+- 视复杂度拆分 `bpf/isolationd.*`
+
+完成判据:
+- 新线程创建后可在短时间内完成绑定。
+- 线程退出后资源可回收，无明显泄漏。
+
+### 37.3 Step C：内核发射主路径切换
+
+要做什么:
+- 将现有事件发射主路径切到:
+  - `tid -> thread_channel_map -> dedicated ring`
+- 为“未绑定窗口”提供暂存与补偿:
+  - `thread_pending_storage` + control 事件请求绑定
+
+涉及文件:
+- `bpf/maps.h`：新增 `thread_channel_map` 与 pending 相关 map
+- `bpf/helpers.h`：新增按 tid 查通道 helper
+- `bpf/fillers/*.h`：统一发射入口改造
+
+完成判据:
+- 主路径无共享通道发射。
+- 缺失映射时事件不会静默消失（可观测到 pending/控制事件）。
+
+### 37.4 Step D：独占消费者运行时
+
+要做什么:
+- 实现 `1 tid : 1 worker` 的消费模型:
+  - 每个 dedicated ring 绑定一个独占消费位点
+  - 输出仍保持当前日志格式兼容
+
+涉及文件:
+- `bpf/nodrop.c`（消费循环重构）
+- 必要时拆分 `bpf/worker_runtime.*`
+
+完成判据:
+- 任意时刻不存在两个 tid 共享同一消费位点。
+- 单线程 worker 异常不影响其他线程 worker 持续消费。
+
+### 37.5 Step E：关键事件保留与口径守恒
+
+要做什么:
+- 将统计统一为互斥 outcome:
+  - `emitted` / `dropped` / `isolated` / `pending`
+- 关键事件保留规则与线程预算联动固化
+
+涉及文件:
+- `bpf/helpers.h`
+- `bpf/filler_helpers.h`
+- `bpf/nodrop.c`（统计读取与打印）
+
+完成判据:
+- 单事件单 outcome，可解释守恒。
+- 高压下关键事件保留策略可被观测验证。
+
+### 37.6 Step F：验收与回归
+
+要做什么:
+- 跑最小回归场景:
+  - 多线程普通负载
+  - 单热点线程 + 多普通线程
+  - 高频 clone/exit 抖动场景
+
+验收硬标准:
+- 主路径满足 `1 tid : 1 channel : 1 worker`。
+- 普通线程不需要与热点线程竞争通道/消费机会。
+- 日志持续可产出且格式与当前兼容。
+
+### 37.7 当前立即开始项
+
+从 Step A 开始:
+- 先落 `HASH_OF_MAPS(inner=RINGBUF)` 的可运行 PoC；
+- PoC 通过后再进入 Step B。
+
+## 38. Step A 完成：严格线程隔离能力闸门 PoC（2026-04-09）
+
+目标:
+- 验证严格线程隔离主路径的关键能力是否成立:
+  - `tid -> HASH_OF_MAPS(inner=RINGBUF) -> bpf_ringbuf_output(inner)`
+
+本次实现:
+- 新增 PoC 文件:
+  - `bpf/threadiso_poc.bpf.c`
+  - `bpf/threadiso_poc.c`
+  - `bpf/threadiso_poc_defs.h`
+- 新增 Make 快捷目标:
+  - `make bpf_threadiso_poc`
+  - `make bpf_threadiso_poc_run`
+
+实现说明:
+- eBPF 侧:
+  - 在 `sys_enter_getpid` tracepoint 中按 `tid` 查 `thread_rings`（`HASH_OF_MAPS`）。
+  - 命中后将事件写入该 `tid` 对应的 inner ringbuf。
+- 用户态侧:
+  - 动态创建 inner ringbuf map。
+  - 把当前 `tid -> inner_ring_fd` 写入 outer map。
+  - 轮询该 inner ring 并校验 event 中 `tid` 一致性。
+
+执行:
+```bash
+cmake -S /root/bpf2/nodrop_bpf -B /root/bpf2/nodrop_bpf/build -DCMAKE_BUILD_TYPE=Release
+cmake --build /root/bpf2/nodrop_bpf/build --target threadiso_poc -j2
+timeout 10s /root/bpf2/nodrop_bpf/build/bpf_framework/threadiso_poc --duration-sec 3
+```
+
+结果:
+- 编译通过，PoC 可 load/attach。
+- 运行时连续收到 inner ring 事件，且 `event.tid == 当前线程 tid`。
+- 输出示例结尾:
+  - `threadiso_poc success: received 60 events from dedicated inner ring`
+
+结论:
+- Step A 能力闸门通过。
+- 说明“每线程独立 ring 通道（通过 map-of-maps 动态绑定）”在当前环境可行。
+- 下一步进入 Step B：线程通道注册器（`isolationd`）与生命周期绑定链路。
+
+## 39. Step B/C/D 合并完成：主路径严格线程隔离落地（2026-04-09）
+
+目标:
+- 把 PoC 能力接入 `nodrop` 主路径，实现真正的 `1 tid : 1 channel : 1 worker`（外部目标进程）。
+
+本次已完成:
+1) BPF 数据面接入 strict 通道
+- 新增 `thread_rings`（`HASH_OF_MAPS(inner=RINGBUF)`）到主 maps:
+  - `bpf/maps.h`
+- 新增 rodata 开关:
+  - `strict_thread_isolation_enable`
+  - `bpf/shared_defs.h`
+  - `bpf/nodrop.bpf.c`
+  - `bpf/helpers.h`
+- 统一发射入口:
+  - `bpf/filler_helpers.h` 增加 `nod_bpf_emit_event_data()`
+  - strict=1 时按当前 `tid` 查 `thread_rings` 并发到专属 inner ring
+  - strict=0 时回退既有桶/通道路径
+- 直接写 `events` 的分支已并入统一入口:
+  - `bpf/fillers/fs.h`
+  - `bpf/fillers/net.h`
+  - `bpf/fillers/process.h`
+
+2) 用户态控制面与消费者落地
+- `bpf/nodrop.c` 新增严格线程隔离运行时:
+  - 按 `/proc/<pid>/task` 枚举线程
+  - 为每个 tid 动态创建 inner ring 并写入 `thread_rings`
+  - 每个 tid 启动独占 worker（`ring_buffer__poll`）
+  - 周期同步线程生命周期（新建/退出自动增删通道）
+- 新增 CLI / ENV:
+  - `--strict-thread-isolation-enable 0|1`
+  - `NODROP_STRICT_THREAD_ISOLATION_ENABLE`
+- 默认行为:
+  - 仅在 `thread_isolation_enable=1` 且目标为外部 `--pid` 时启用 strict；
+  - `--self` 场景自动禁用 strict，避免 worker 自追踪递归。
+
+3) 线程安全输出
+- `nod_event_sink` 增加 `pthread_mutex`，多 worker 并发写日志时串行化输出。
+
+4) 构建链路修正
+- `bpf/CMakeLists.txt` 给 `nodrop` 链接 `pthread`。
+
+运行验证:
+```bash
+cmake --build /root/bpf2/nodrop_bpf/build --target nodrop -j2
+make -C /root/bpf2/nodrop_bpf bpf_verify
+```
+- 结果: 通过，生成日志:
+  - `/tmp/nodrop_bpf/8565-1775747391445299.buf`
+
+严格隔离 live 验证（外部多线程目标 pid）:
+```bash
+timeout 12s /root/bpf2/nodrop_bpf/build/bpf_framework/nodrop \
+  --live --pid <TARGET_PID> \
+  --thread-isolation-enable 1 \
+  --strict-thread-isolation-enable 1 \
+  --duration-sec 3 --format text
+```
+- 实测输出关键行:
+  - `strict thread isolation enabled for pid=8629 (5 thread channels)`
+  - `thread-isolation=1 ... strict=1 managed-thread-channels=5`
+  - `duration reached (3 sec), stopping`
+- 生成日志:
+  - `/tmp/nodrop_bpf/8631-1775747404235187.buf`
+- 日志样式仍与现有 nodrop text 风格兼容。
+
+当前结论:
+- 主路径已具备真正线程隔离形态（外部目标进程）:
+  - 每个线程独占 inner ring
+  - 每个 inner ring 独占 worker 消费
+  - 生命周期动态绑定
+- 尚未完成的是 Step E（统计口径互斥守恒与 pending 明确化），不影响“线程独占通道/消费者”主目标达成。
+
+## 40. Threadlet 可行性调研结论（2026-04-09）
+
+问题:
+- 当前 eBPF 版本能否实现论文/源码中的 threadlet（同机制）？
+
+结论（明确）:
+- **纯 eBPF 不能 1:1 实现论文 threadlet 机制。**
+- 原因不是“实现复杂度”而是“能力边界”:
+  - 论文 threadlet 要求把 consumer 动态插入到 host thread 地址空间，并在触发点把控制权切到 consumer，再恢复原线程上下文。
+  - 该机制在源码中由内核模块显式完成（加载 ELF、保存/恢复寄存器与安全上下文、ioctl 恢复控制流）。
+  - eBPF 程序受 helper 白名单与程序类型限制，无法直接替代这条“线程执行流注入+恢复”链路。
+
+论文证据（threadlet 定义）:
+- 论文将 threadlet 定义为“存在于 host thread 内存空间的自包含代码”，并描述了:
+  - 运行线程内插入 consumer
+  - buffer 满/线程退出时切换到 consumer
+  - 消费完成后返回原线程
+
+源码证据（本仓 kmodule/monitor）:
+- `kmodule/loader.c`:
+  - `nod_load_monitor()` 执行 monitor 装载、`nod_prepare_security()`、`nod_prepare_context()`。
+- `kmodule/privil.c`:
+  - `nod_prepare_security()` / `nod_prepare_context()` 实现安全与寄存器上下文准备。
+- `kmodule/trace.c`:
+  - `NOD_RESTORE_CONTEXT` 分支恢复安全与寄存器上下文。
+- `monitor/src/startup.c`:
+  - `NOD_IOCTL_RESTORE_CONTEXT` 回到原线程执行。
+
+为什么 eBPF-only 不行（调研口径）:
+- eBPF helper 是白名单模型，程序类型只能调用其子集 helper。
+- ringbuf + map-in-map 能做“通道拓扑”和分片，不等于“线程执行流注入”。
+- `bpf_override_return` 仅用于特定 kprobe/error-injection 场景，且受内核配置与函数标记限制，不是通用 threadlet 注入能力。
+
+可执行路线:
+1) eBPF-only 路线（当前）:
+- 继续做“结果语义对齐”（线程独占通道/消费者、预算隔离、关键事件保留），不追求 threadlet 同机制。
+
+2) 论文同机制路线（hybrid）:
+- 保留/重用 kmodule threadlet 注入与恢复链路；
+- eBPF 负责事件采集与控制面增强；
+- 用户态 monitor 沿用 threadlet 消费模型。
+
+本项目建议:
+- 若目标是“论文机制 1:1”，必须走 **hybrid（含 kmodule）**。
+- 若目标是“eBPF 化 + 论文目标语义对齐（G1/G2/G3）”，继续当前 eBPF 路线。
+
+## 41. 协作式自消费（eBPF 极简 1:1 方案）已落地（2026-04-09）
+
+目标:
+- 保留 `1:1` 线程隔离语义，同时避免复杂控制面开销。
+- 采用协作式自消费：目标进程线程主动消费自己的专属 ring。
+
+实现原则（极简）:
+1. `nodrop` 仅做控制面:
+- load/attach eBPF
+- 将 `thread_rings` pin 到 bpffs
+- 不再创建 `1 tid : 1 worker` 外部消费者
+
+2. 目标进程线程做数据面消费:
+- 每线程创建/注册自己的 inner ring（`tid -> ring_fd`）
+- 每线程在安全点调用 poll，消费自己的事件
+
+本次新增:
+- `nodrop` 新参数:
+  - `--coop-self-consume-enable 0|1`
+  - `--coop-thread-rings-pin PATH`
+- 新环境变量:
+  - `NODROP_COOP_SELF_CONSUME_ENABLE`
+  - `NODROP_COOP_THREAD_RINGS_PIN`
+- 新协作式运行时:
+  - `bpf/coop_self_consume.h`
+  - `bpf/coop_self_consume.c`
+- 新 demo（目标进程内协作消费）:
+  - `bpf/coop_self_consume_demo.c`
+- 新构建目标:
+  - `coop_self_consume_demo`
+- 新一键验证:
+  - `make bpf_coop_verify`
+  - 脚本: `scripts/tests/bpf_coop_self_consume_smoke.sh`
+
+关键行为:
+- 开启 `coop` 时:
+  - eBPF 仍走 strict thread ring 输出（`tid -> thread_rings`）
+  - `nodrop` pin `thread_rings` 后进入轻量控制循环
+  - 目标进程线程通过 pin path 打开 outer map，注册并消费自己的 ring
+
+验证命令:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf_verify
+make -C /root/bpf2/nodrop_bpf bpf_coop_verify
+```
+
+本机实测结果:
+- `bpf_verify` 通过，日志生成:
+  - `/tmp/nodrop_bpf/10822-1775748917631503.buf`
+- `bpf_coop_verify` 通过:
+  - `PASS: cooperative self-consume smoke verified`
+  - pin path: `/sys/fs/bpf/nodrop_thread_rings`
+- 协作 demo 输出样例（已消费事件）:
+  - `openat(...)`
+  - `read(...)`
+  - 文件: `/tmp/nodrop_bpf/coop_demo.stdout.log`
+
+当前状态结论:
+- 已形成“eBPF 路线下的协作式自消费”可运行版本:
+  - 保留 `1:1` 线程隔离语义
+  - 去掉重控制面策略平台化复杂度
+- 与论文 threadlet 的差别仍明确:
+  - 本方案是“协作式”，不是“内核注入式 threadlet”。
+
+## 42. 线程退出触发一次 monitor drain（已实现并验证，2026-04-09）
+
+目标:
+- 对齐 NoDrop 源码行为之一: 在线程结束时再触发一次 monitor 消费，尽量把尾部事件带走。
+
+实现:
+- `bpf/nodrop.c` 新增 `final_drain_thread_channel()`:
+  - 在线程通道 worker `join` 后，做有限轮次 `ring_buffer__poll(..., 0)` 尾部排空。
+- `remove_thread_channel_at()` 中接入该 drain:
+  - 若本次 drain 到事件，打印:
+    - `thread-exit final monitor drain tid=<tid> events=<n>`
+
+关键代码位置:
+- `bpf/nodrop.c`:
+  - `#define NOD_THREAD_FINAL_DRAIN_MAX_ROUNDS 64`
+  - `final_drain_thread_channel(...)`
+  - `remove_thread_channel_at(...)` 中的线程退出 drain 调用
+
+验证 1（极短命、无延迟 hello）:
+```bash
+/usr/bin/time -f 'hello_runtime_sec=%e' /tmp/hello_nodelay_tiny
+```
+- 实测: `hello_runtime_sec=0.00`
+- 在 strict thread isolation 下采集该进程，日志成功产出:
+  - `/tmp/nodrop_bpf/hello_tiny_capture.log`
+  - `13` 行（含 `openat/write(data=hello_tiny...)`）
+
+验证 2（无延迟短命高频进程，验证退出 drain 生效）:
+```bash
+/usr/bin/time -f 'short_runtime_sec=%e' /tmp/helloworld_nodelay_short 150000
+```
+- 实测: `short_runtime_sec=0.25`
+- strict thread isolation 采集结果:
+  - `/tmp/nodrop_bpf/hello_short_capture.log`
+  - `581841` 行
+- `nodrop` stderr 关键行:
+  - `strict thread isolation enabled for pid=... (1 thread channels)`
+  - `nodrop-final stats seen=436144 emitted=435375 dropped=768 skipped=0 isolated=0`
+  - `thread-exit final monitor drain tid=... events=41`
+
+结论:
+- “线程退出时触发一次 monitor drain”已接入主路径并观察到实际 drain 事件。
+- “极短命、无延迟 hello”可被采集（非空日志，含目标 write 事件）。
+
+## 43. 极短命 one-op 进程采集验证（2026-04-09）
+
+问题:
+- 进程如果只有一个或几个操作（几乎瞬时退出），是否还能采到？
+
+测试样本:
+1. `oneop_write`：只执行一次 `write(1, "x\\n", 2)` 然后退出  
+2. `oneop_getpid`：只执行一次 `getpid` 然后退出  
+3. 两个样本本机运行时均为:
+```bash
+oneop_*_runtime_sec=0.00
+```
+
+测试方式 A（先绑定再放行）:
+- 启动目标进程后先 `SIGSTOP`，等待 `strict thread isolation enabled` 出现，再 `SIGCONT` 放行。
+
+结果:
+- `oneop_write`:
+  - 目标 PID 命中事件 `12` 条
+  - 含 `write(fd=1, size=2, res=2, data=x...)`
+  - 含 `exit_group(code=0)`
+- `oneop_getpid`:
+  - 目标 PID 命中事件 `11` 条
+  - 含 `execve/openat/read/pread64/exit_group`
+  - 未看到 `getpid` 专门事件（当前覆盖未提供该事件输出）
+
+测试方式 B（不挂起，直接抓瞬时 PID）:
+- 连续 10 次竞态测试（直接启动 one-op 进程，再启动 nodrop strict）。
+
+结果:
+- `success=0, fail=10`
+- 典型 stderr:
+  - `target pid=... exited before isolation setup`
+  - `failed to setup strict thread isolation: -1`
+
+结论:
+- 可以采到“极短命、少操作”进程事件，但前提是采集侧先完成 strict 通道绑定。
+- 对纯竞态的瞬时进程，当前 strict 按 PID 临时接入模式命中率接近 0，需要更早接入方式（例如预先接入或由监控器拉起目标进程）。
+
+## 44. 当前采集能力结论（2026-04-09）
+
+截至当前版本，eBPF 线稳定可采集的事件范围为:
+- 文件与 I/O:
+  - `openat/openat2/read/write/pread64/pwrite64`
+- 网络:
+  - `socket/bind/connect/accept/accept4/sendto/recvfrom`
+- 进程:
+  - `execve/execveat/clone/fork/vfork/clone3/exit/exit_group`
+
+关于“极短命进程（仅一个 getpid）”:
+- 全局持续模式（`--live`，不指定 `--pid`）可以检测到该进程的生命周期事件（如 `execve/exit_group`）。
+- 当前不会输出单独 `getpid` 事件，因为尚未实现 `getpid` 的 tracepoint + ABI + monitor 解析链路。
+
+一句话结论:
+- 现在是“可检测短命进程生命周期”，但不是“已覆盖 getpid 事件本体”。
+
+## 45. 日志命名规则收敛（2026-04-09）
+
+目标:
+- 统一后续生成日志的命名，强制符合 NoDrop 规则:
+  - `<tid>-<timestamp_us>.buf`
+
+本次改动:
+- `bpf/nodrop.c`:
+  - 事件日志输出统一走规范命名生成器，不再直接按 `--output` 字面文件名写入。
+  - `--output` 现在作为“目录提示”使用，文件名仍强制为 `<tid>-<timestamp_us>.buf`。
+  - 启动时会打印:
+    - `event output: <actual_path>`
+    - 并提示已强制命名规则。
+- `scripts/tests/bpf_drop_policy_bench.sh`:
+  - 不再手写 `policy_snap*.buf` 作为事件日志名。
+  - 改为让 `nodrop` 自动生成规范文件名，并从 stderr 解析实际路径。
+  - 增加校验：若文件名不匹配规则则直接失败。
+- `scripts/tests/bpf_runtime_smoke.sh` / `scripts/tests/bpf_coop_self_consume_smoke.sh`:
+  - 脚本自身 stdout/stderr 调试日志迁移到 `/tmp/nodrop_bpf_meta/...`，
+    避免混入 `/tmp/nodrop_bpf` 的事件日志目录造成命名混淆。
+
+结果口径:
+- `/tmp/nodrop_bpf` 目录下的事件日志默认收敛为 NoDrop 规则命名。
+
+## 46. bpf 目录分层重构（内核态/用户态分离，2026-04-09）
+
+目标:
+- 将原先混放在 `bpf/` 根目录的内核态与用户态代码拆分到独立目录，降低耦合并提升可维护性。
+
+新目录结构:
+- 内核态:
+  - `bpf/kernel/`
+  - 主要包含: `*.bpf.c`、`helpers/maps/fillers/event_abi/types`
+- 用户态:
+  - `bpf/user/`
+  - 主要包含: `nodrop.c`、`monitor_compat.*`、`coop_*`、`threadiso_poc.c`、`test.c`
+- 共用头:
+  - `bpf/common/`
+  - 目前包含: `shared_defs.h`、`threadiso_poc_defs.h`
+
+构建系统同步:
+- `bpf/CMakeLists.txt` 已改为:
+  - 从 `bpf/kernel/*.bpf.c` 枚举 BPF 程序
+  - 从 `bpf/user/<app>.c` 生成对应用户态可执行
+  - 统一注入 `bpf/user`、`bpf/kernel`、`bpf/common` 头文件路径
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf_verify
+```
+- 通过，运行冒烟成功并生成日志:
+  - `/tmp/nodrop_bpf/17059-1775751980242059.buf`
+
+说明:
+- 本次仅做目录分层与构建路径重定向，不改变事件语义与运行参数行为。

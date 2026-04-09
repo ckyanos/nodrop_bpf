@@ -73,23 +73,32 @@ set(LIBBPF_INCLUDE_DIRS ${CMAKE_CURRENT_BINARY_DIR}/libbpf)
 set(LIBBPF_LIBRARIES ${CMAKE_CURRENT_BINARY_DIR}/libbpf/libbpf.a)
 find_package(BpfObject REQUIRED)
 
+set(BPF_KERNEL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/kernel)
+set(BPF_USER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/user)
+set(BPF_COMMON_DIR ${CMAKE_CURRENT_SOURCE_DIR}/common)
+
 # Create an executable for each application
-file(GLOB apps *.bpf.c)
+file(GLOB apps RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} kernel/*.bpf.c)
 if(NOT CARGO_EXISTS)
-  list(REMOVE_ITEM apps ${CMAKE_CURRENT_SOURCE_DIR}/profile.bpf.c)
+  list(REMOVE_ITEM apps kernel/profile.bpf.c)
 endif()
 foreach(app ${apps})
   get_filename_component(app_stem ${app} NAME_WE)
 
   # Build object skeleton and depend skeleton on libbpf build
-  bpf_object(${app_stem} ${app_stem}.bpf.c)
+  bpf_object(${app_stem} ${app})
   add_dependencies(${app_stem}_skel libbpf-build bpftool-build)
 
-  add_executable(${app_stem} ${app_stem}.c)
+  add_executable(${app_stem} ${BPF_USER_DIR}/${app_stem}.c)
   if(${app_stem} STREQUAL nodrop)
-    target_sources(${app_stem} PRIVATE monitor_compat.c)
+    target_sources(${app_stem} PRIVATE ${BPF_USER_DIR}/monitor_compat.c)
+    target_link_libraries(${app_stem} pthread)
   endif()
-  target_include_directories(${app_stem} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_include_directories(${app_stem} PRIVATE
+    ${BPF_USER_DIR}
+    ${BPF_KERNEL_DIR}
+    ${BPF_COMMON_DIR}
+  )
   target_link_libraries(${app_stem} ${app_stem}_skel)
   if(${app_stem} STREQUAL profile)
     target_include_directories(${app_stem} PRIVATE
@@ -99,5 +108,29 @@ foreach(app ${apps})
   endif()
 endforeach()
 
-add_executable(monitor_compat_selftest monitor_compat.c monitor_compat_selftest.c)
-target_include_directories(monitor_compat_selftest PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_executable(monitor_compat_selftest
+  ${BPF_USER_DIR}/monitor_compat.c
+  ${BPF_USER_DIR}/monitor_compat_selftest.c
+)
+target_include_directories(monitor_compat_selftest PRIVATE
+  ${BPF_USER_DIR}
+  ${BPF_COMMON_DIR}
+)
+
+add_executable(coop_self_consume_demo
+  ${BPF_USER_DIR}/coop_self_consume_demo.c
+  ${BPF_USER_DIR}/coop_self_consume.c
+  ${BPF_USER_DIR}/monitor_compat.c
+)
+add_dependencies(coop_self_consume_demo libbpf-build)
+target_include_directories(coop_self_consume_demo PRIVATE
+  ${BPF_USER_DIR}
+  ${BPF_COMMON_DIR}
+  ${LIBBPF_INCLUDE_DIRS}
+)
+target_link_libraries(coop_self_consume_demo
+  ${LIBBPF_LIBRARIES}
+  elf
+  z
+  pthread
+)

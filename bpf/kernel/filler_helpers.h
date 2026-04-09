@@ -271,6 +271,25 @@ static __always_inline void nod_bpf_count_dropped(void)
 	}
 }
 
+static __always_inline void nod_bpf_count_skipped(void)
+{
+	struct nod_bpf_stats *stats = nod_bpf_get_stats();
+
+	if(stats) {
+		__sync_fetch_and_add(&stats->skipped, 1);
+	}
+}
+
+static __always_inline void nod_bpf_count_isolated(void)
+{
+	struct nod_bpf_stats *stats = nod_bpf_get_stats();
+
+	if(stats) {
+		__sync_fetch_and_add(&stats->isolated, 1);
+	}
+	nod_bpf_count_skipped();
+}
+
 static __always_inline unsigned int nod_bpf_builder_finalize(struct nod_bpf_event_builder *builder)
 {
 	unsigned int total = sizeof(struct nod_event_hdr) +
@@ -282,15 +301,75 @@ static __always_inline unsigned int nod_bpf_builder_finalize(struct nod_bpf_even
 	return total;
 }
 
+enum nod_bpf_emit_result {
+	NOD_BPF_EMIT_OK = 0,
+	NOD_BPF_EMIT_DROPPED = 1,
+	NOD_BPF_EMIT_ISOLATED = 2,
+};
+
+static __always_inline long nod_bpf_emit_on_bucket_channel(uint32_t channel,
+							   void *data,
+							   unsigned int event_size)
+{
+	switch(channel) {
+	case 0:
+		return bpf_ringbuf_output(&events, data, event_size, 0);
+	case 1:
+		return bpf_ringbuf_output(&events_1, data, event_size, 0);
+	case 2:
+		return bpf_ringbuf_output(&events_2, data, event_size, 0);
+	case 3:
+		return bpf_ringbuf_output(&events_3, data, event_size, 0);
+	case 4:
+		return bpf_ringbuf_output(&events_4, data, event_size, 0);
+	case 5:
+		return bpf_ringbuf_output(&events_5, data, event_size, 0);
+	case 6:
+		return bpf_ringbuf_output(&events_6, data, event_size, 0);
+	case 7:
+		return bpf_ringbuf_output(&events_7, data, event_size, 0);
+	default:
+		return bpf_ringbuf_output(&events, data, event_size, 0);
+	}
+}
+
+static __always_inline enum nod_bpf_emit_result nod_bpf_emit_event_data(void *data,
+								 unsigned int event_size)
+{
+	uint32_t tid = nod_bpf_tid();
+	long rc;
+
+	if(nod_bpf_strict_thread_isolation_enabled()) {
+		void *thread_ring = bpf_map_lookup_elem(&thread_rings, &tid);
+
+		if(!thread_ring) {
+			nod_bpf_count_isolated();
+			return NOD_BPF_EMIT_ISOLATED;
+		}
+		rc = bpf_ringbuf_output(thread_ring, data, event_size, 0);
+	} else {
+		uint32_t channel = nod_bpf_output_channel_for_tid(tid);
+
+		rc = nod_bpf_emit_on_bucket_channel(channel, data, event_size);
+	}
+
+	if(rc < 0) {
+		nod_bpf_count_dropped();
+		return NOD_BPF_EMIT_DROPPED;
+	}
+	nod_bpf_count_emitted();
+	return NOD_BPF_EMIT_OK;
+}
+
 static __always_inline int nod_bpf_builder_emit(struct nod_bpf_event_builder *builder)
 {
 	unsigned int event_size = nod_bpf_builder_finalize(builder);
+	enum nod_bpf_emit_result emit_rc;
 
-	if(bpf_ringbuf_output(&events, builder->hdr, event_size, 0) < 0) {
-		nod_bpf_count_dropped();
+	emit_rc = nod_bpf_emit_event_data(builder->hdr, event_size);
+	if(emit_rc != NOD_BPF_EMIT_OK) {
 		return -1;
 	}
-	nod_bpf_count_emitted();
 	return 0;
 }
 
