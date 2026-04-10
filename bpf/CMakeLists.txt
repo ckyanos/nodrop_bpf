@@ -91,7 +91,10 @@ foreach(app ${apps})
 
   add_executable(${app_stem} ${BPF_USER_DIR}/${app_stem}.c)
   if(${app_stem} STREQUAL nodrop)
-    target_sources(${app_stem} PRIVATE ${BPF_USER_DIR}/monitor_compat.c)
+    target_sources(${app_stem} PRIVATE
+      ${BPF_USER_DIR}/monitor_compat.c
+      ${BPF_USER_DIR}/event_table.c
+    )
     target_link_libraries(${app_stem} pthread)
   endif()
   target_include_directories(${app_stem} PRIVATE
@@ -110,6 +113,7 @@ endforeach()
 
 add_executable(monitor_compat_selftest
   ${BPF_USER_DIR}/monitor_compat.c
+  ${BPF_USER_DIR}/event_table.c
   ${BPF_USER_DIR}/monitor_compat_selftest.c
 )
 target_include_directories(monitor_compat_selftest PRIVATE
@@ -121,6 +125,7 @@ add_executable(coop_self_consume_demo
   ${BPF_USER_DIR}/coop_self_consume_demo.c
   ${BPF_USER_DIR}/coop_self_consume.c
   ${BPF_USER_DIR}/monitor_compat.c
+  ${BPF_USER_DIR}/event_table.c
 )
 add_dependencies(coop_self_consume_demo libbpf-build)
 target_include_directories(coop_self_consume_demo PRIVATE

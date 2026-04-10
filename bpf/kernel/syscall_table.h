@@ -421,7 +421,7 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 #endif
 #ifdef __NR_clone
 	case __NR_clone:
-		out->event_type = NODE_SYSCALL_CLONE_11;
+		out->event_type = NODE_SYSCALL_CLONE_20;
 		out->enter_action = NOD_BPF_ENTER_CLONE;
 		out->exit_action = NOD_BPF_EXIT_CLONE;
 		return true;
@@ -512,14 +512,14 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 #endif
 #ifdef __NR_unlink
 	case __NR_unlink:
-		out->event_type = NODE_SYSCALL_UNLINK;
+		out->event_type = NODE_SYSCALL_UNLINK_2;
 		out->enter_action = NOD_BPF_ENTER_UNLINK;
 		out->exit_action = NOD_BPF_EXIT_UNLINK;
 		return true;
 #endif
 #ifdef __NR_unlinkat
 	case __NR_unlinkat:
-		out->event_type = NODE_SYSCALL_UNLINKAT;
+		out->event_type = NODE_SYSCALL_UNLINKAT_2;
 		out->enter_action = NOD_BPF_ENTER_UNLINK;
 		out->exit_action = NOD_BPF_EXIT_UNLINK;
 		return true;
@@ -1359,7 +1359,7 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 #endif
 #ifdef __NR_umount2
 	case __NR_umount2:
-		out->event_type = NODE_SYSCALL_UMOUNT2;
+		out->event_type = NODE_SYSCALL_UMOUNT;
 		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
 		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
 		return true;

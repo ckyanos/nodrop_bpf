@@ -4070,3 +4070,329 @@ make -C /root/bpf2/nodrop_bpf bpf
 当前统计:
 - `syscall_table.h` 已映射唯一事件数：`186`。
 - `kmodule - eBPF` 剩余缺口：`18` 个 syscall。
+
+## 91. 对照 kmodule/sysdig 语义复核修正（2026-04-10）
+
+背景:
+- 对上一轮补充代码进行复核，重点核对 `kmodule/syscall_table.c`、`kmodule/fillers_table.c`、`kmodule/tables/events_table.c` 的定义口径，纠偏与 kmodule 不一致的语义。
+
+修正项:
+- `clone` 映射回归:
+  - `__NR_clone -> NODE_SYSCALL_CLONE_20`（与 `kmodule/syscall_table.c` 一致）。
+- `umount2` 事件号回归:
+  - `__NR_umount2 -> NODE_SYSCALL_UMOUNT`（与 `kmodule/syscall_table.c` 一致）。
+- `select` 参数口径回归:
+  - `NODE_SYSCALL_SELECT` 参数数修正为 `1`（仅 `res`），与 `kmodule/fillers_table.c`、`events_table.c` 一致。
+- `stat/lstat/stat64/lstat64` 参数口径回归:
+  - 参数数修正为 `2`，顺序为 `res,path`，与 `kmodule/fillers_table.c`、`events_table.c` 一致。
+- 用户态解码兼容:
+  - `monitor_compat` 同时兼容旧布局与新布局，避免历史日志解析中断。
+- JSON 输出修正:
+  - `umount` JSON 字段去除重复键，改为 `path` 字段承载路径指针，避免重复 `name` 键导致下游解析歧义。
+
+说明:
+- 第 90 节中关于 `select` 的“6 参数描述”已过时，当前实现以本节为准（`select` 为 1 参数）。
+
+## 92. 严格对齐 kmodule 收尾（`unlink_2 + unlinkat_2`，2026-04-10）
+
+目标:
+- 将 `kmodule - eBPF` 在 syscall 事件号映射上的剩余缺口一次性清零。
+
+本次实现:
+- `syscall_table.h` 映射修正:
+  - `__NR_unlink -> NODE_SYSCALL_UNLINK_2`
+  - `__NR_unlinkat -> NODE_SYSCALL_UNLINKAT_2`
+- 用户态 JSON 修正（附带一致性修复）:
+  - `unlinkat` JSON 输出中的路径字段从重复键 `name` 改为 `path`，避免键冲突。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+- 以 `--live --format jsonl` 运行后触发真实删除场景（`rm` + Python `os.unlink(..., dir_fd=...)`）:
+  - 观察到 `unlink` 事件: `"type":134`（`NODE_SYSCALL_UNLINK_2`）
+  - 观察到 `unlinkat` 事件: `"type":135`（`NODE_SYSCALL_UNLINKAT_2`）
+  - `unlinkat` 事件字段为 `"path"`，不再出现重复 `name` 键。
+
+当前统计:
+- 通过 `kmodule/syscall_table.c` 与 `bpf/kernel/syscall_table.h` 自动比对，`missing_count = 0`。
+- 结论: `kmodule - eBPF` 的 syscall 事件号映射缺口已清零（按严格事件号口径）。
+
+## 93. `event_table` 单源双产物（第一阶段落地，2026-04-10）
+
+本轮目标:
+- 落地 `event_table` 架构骨架：单一事件定义源，生成内核轻量投影与用户态全量投影，替代分散的 `nparams` 元数据来源。
+
+本轮已完成:
+- 新增单源定义:
+  - `bpf/common/event_table_defs.h`
+  - 使用 X-macro `NOD_EVENT_NPARAMS_TABLE(X)` 统一维护事件 `event_id -> nparams`（当前 199 项）。
+- 内核态轻量投影:
+  - 新增 `bpf/kernel/event_table.h`，提供 `nod_event_nparams_lookup()`
+  - `bpf/kernel/event_abi.h` 改为查表实现（由大 switch 改为统一查表入口）。
+- 用户态全量投影（第一版）:
+  - 新增 `bpf/user/event_table.h` / `bpf/user/event_table.c`
+  - 提供:
+    - `nod_user_event_info_get(type)`
+    - `nod_user_event_name(type)`
+    - `nod_user_event_expected_nparams(type)`
+  - 当前 `params[]` 为统一占位描述（`p0..p31`，type/print_flag/dynamic_idx 占位），后续按 `g_event_info` 补齐真实类型与标签。
+- 消费侧接入:
+  - `monitor_compat.c` 引入 `event_table`，JSON 输出新增:
+    - `"event"`（事件名）
+    - `"expected_nargs"`（来自统一表）
+  - 未改变现有专用 formatter 与 ABI 字段顺序，兼容分支保留。
+- 构建系统接入:
+  - `bpf/CMakeLists.txt` 将 `event_table.c` 纳入 `nodrop`、`monitor_compat_selftest`、`coop_self_consume_demo`。
+- 校验脚本:
+  - 新增 `scripts/check_event_table_alignment.py`（只读比对入口）。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+/root/bpf2/nodrop_bpf/build/bpf_framework/monitor_compat_selftest
+python3 /root/bpf2/nodrop_bpf/scripts/check_event_table_alignment.py
+```
+- 构建通过。
+- selftest 通过。
+- live jsonl 验证可见 `event/expected_nargs` 字段，运行正常。
+
+当前差异状态（对齐脚本）:
+- `kmodule_events=142`, `defs_events=199`
+- `missing_in_defs=18`
+- `nparams_mismatch=23`
+- 说明: 这是 `event_table` 第一阶段（架构收敛），尚未完成 `g_event_info` 语义 1:1 补齐（legacy 事件族与多类事件参数口径仍待逐项对齐）。
+
+下一阶段:
+- 在同一单源中补齐 `name/category/flags/params[]` 的真实语义字段；
+- 将 `missing_in_defs` 与 `nparams_mismatch` 逐步压到 0（按纳入范围）。
+
+## 94. `event_table` 对齐推进（第二阶段，2026-04-10）
+
+本轮目标:
+- 继续推进 `g_event_info` 对齐，优先清零“事件缺失项”。
+
+本轮已完成:
+- `shared_defs.h` 补齐 legacy 事件 ID（仅元信息层，不改变当前 syscall 映射链路）:
+  - `NODE_SOCKET_ACCEPT`
+  - `NODE_SYSCALL_BRK_1`
+  - `NODE_SYSCALL_EXECVE_8/14/15/16/17/18`
+  - `NODE_SYSCALL_CLONE_17`
+  - `NODE_SYSCALL_FORK/VFORK`
+  - `NODE_SYSCALL_FORK_17/VFORK_17`
+  - `NODE_SYSCALL_MKDIR/RMDIR/OPENAT/LINK/LINKAT`
+- `event_table_defs.h` 补齐上述缺失事件条目（纳入单源表）。
+- 额外修正两项 legacy 参数口径:
+  - `NODE_SYSCALL_CLONE_11: 20 -> 19`
+  - `NODE_SYSCALL_UNLINKAT: 4 -> 3`
+
+对齐脚本结果:
+```bash
+python3 scripts/check_event_table_alignment.py
+```
+- `missing_in_defs: 18 -> 0`（已清零）
+- `nparams_mismatch: 23 -> 21`（仍有 21 项待对齐）
+
+构建验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 构建通过。
+
+当前剩余重点:
+- 仍待对齐的 `nparams` 主要集中在已实现但语义精简的事件族:
+  - `open/creat`
+  - `mmap/mmap2/munmap`
+  - `poll/ppoll`
+  - `sendmsg/recvmsg`
+  - `semop/seccomp/quotactl`
+  - `copy_file_range/splice/sendifile/bpf`
+  - `execve_19` 等
+
+## 95. `event_table` 对齐收口（第三阶段，2026-04-10）
+
+本轮目标:
+- 继续按照 kmodule `g_event_info` 口径收口 `nparams` 差异。
+
+本轮已完成:
+- 在 `bpf/common/event_table_defs.h` 中将剩余 18 项 `nparams` 全部对齐到 kmodule:
+  - `NODE_SOCKET_RECVMSG/SENDMSG`
+  - `NODE_SYSCALL_BPF`
+  - `NODE_SYSCALL_BRK_4`
+  - `NODE_SYSCALL_COPY_FILE_RANGE`
+  - `NODE_SYSCALL_EXECVE_19`
+  - `NODE_SYSCALL_MMAP/MMAP2`
+  - `NODE_SYSCALL_MOUNT/MUNMAP`
+  - `NODE_SYSCALL_NANOSLEEP`
+  - `NODE_SYSCALL_POLL/PPOLL`
+  - `NODE_SYSCALL_QUOTACTL`
+  - `NODE_SYSCALL_SECCOMP`
+  - `NODE_SYSCALL_SEMOP`
+  - `NODE_SYSCALL_SENDFILE`
+  - `NODE_SYSCALL_SPLICE`
+
+对齐脚本结果:
+```bash
+python3 scripts/check_event_table_alignment.py
+```
+- `missing_in_defs=0`
+- `nparams_mismatch=0`
+- `name_mismatch_info=3`（仅信息项，非失败项）
+
+构建与回归:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+/root/bpf2/nodrop_bpf/build/bpf_framework/monitor_compat_selftest
+```
+- 构建通过。
+- selftest 通过。
+
+说明:
+- 目前已完成对齐目标的核心指标：`event_id/name/nparams`（在对齐脚本纳入范围内）一致。
+- 仍未做的是 `params[]` 逐字段语义（type/print_flag/dynamic_idx）的 1:1 完整对齐，这一项将作为下一阶段工作。
+
+## 96. `event_table` 参数元信息首批落地（2026-04-10）
+
+本轮目标:
+- 在不改事件 ABI/字段顺序的前提下，把 `event_table` 从“仅 nparams”推进到“可读参数元信息”。
+
+本轮已完成:
+- 新增参数元信息单源（首批覆盖高频事件）:
+  - `bpf/common/event_param_defs.h`
+  - 采用 `X(event, index, name, type, print_flag, dynamic_idx)` 宏表，先填参数名，`type/print_flag/dynamic_idx` 暂为占位。
+- 用户态 `event_table` 增强:
+  - `bpf/user/event_table.h` 新增接口:
+    - `nod_user_event_param_desc(event_type, index)`
+    - `nod_user_event_param_name(event_type, index)`
+  - `bpf/user/event_table.c` 新增覆盖表查找逻辑（未覆盖参数仍回退 `p0..p31`）。
+  - 事件名渲染修正了与 kmodule 的典型别名差异:
+    - `NODE_SOCKET_ACCEPT4_5 -> accept`
+    - `NODE_SYSCALL_EPOLLWAIT -> epoll_wait`
+    - `NODE_GENERIC -> syscall`
+- 消费侧接入:
+  - `bpf/user/monitor_compat.c` 的 jsonl 兜底分支新增 `params` 元数据数组（`name` + `len`），用于未知/未专用 formatter 事件的可读性提升。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+python3 /root/bpf2/nodrop_bpf/scripts/check_event_table_alignment.py
+/root/bpf2/nodrop_bpf/build/bpf_framework/monitor_compat_selftest
+```
+- 构建通过。
+- 对齐脚本保持:
+  - `missing_in_defs=0`
+  - `nparams_mismatch=0`
+- selftest 通过。
+
+当前边界:
+- `params[]` 仍是“首批覆盖”，距离 `g_event_info` 的全量字段级 1:1（尤其 `type/print_flag/dynamic_idx`）还有工作量。
+
+## 97. 参数语义口径增强（2026-04-10）
+
+本轮目标:
+- 在不改事件 ABI 的前提下，把参数元信息从“仅参数名”提升到“参数名 + 类型/打印格式语义”。
+
+本轮已完成:
+- `bpf/common/event_param_defs.h` 改为符号口径:
+  - `X(event, index, name, type_token, print_token, dynamic_idx)`
+  - 首批高频事件已按 kmodule 的 `PT_* / PF_*` 语义填写（例如 open/read/write/openat2/sendto/recvfrom/execve_19 等）。
+- `bpf/user/event_table.h` 的参数描述结构扩展:
+  - 新增 `type_token` / `print_token` 字段（保留现有 `type/print_flag` 字段，当前仍占位）。
+- `bpf/user/event_table.c`:
+  - 参数覆盖表接入 `type_token/print_token`；
+  - 默认参数改为 `PT_UNKNOWN/PF_UNKNOWN`；
+  - 继续保留未覆盖参数回退机制（`p0..p31`）。
+- `bpf/user/monitor_compat.c`:
+  - jsonl 兜底分支的 `params[]` 增强为:
+    - `name`
+    - `type`（如 `PT_FD`）
+    - `fmt`（如 `PF_DEC`）
+    - `dynamic_idx`
+    - `len`
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+python3 /root/bpf2/nodrop_bpf/scripts/check_event_table_alignment.py
+/root/bpf2/nodrop_bpf/build/bpf_framework/monitor_compat_selftest
+```
+- 构建通过。
+- 对齐脚本保持:
+  - `missing_in_defs=0`
+  - `nparams_mismatch=0`
+- selftest 通过。
+
+## 98. 参数语义覆盖继续扩展（2026-04-10）
+
+本轮目标:
+- 在 `event_table` 参数元信息中继续扩大 `PT_*/PF_*` 覆盖面，优先常见文件/网络/进程事件。
+
+本轮新增覆盖（代表性）:
+- 网络与 socket:
+  - `socket/bind/connect/listen/shutdown/socketpair`
+  - `setsockopt/getsockopt`（含 `PT_DYN` 与 `dynamic_idx`）
+- 文件与 IO:
+  - `stat/lstat/fstat/stat64/lstat64/fstat64`
+  - `poll/ppoll/select`
+  - `lseek/llseek/getcwd/chdir/fchdir`
+  - `readv/writev/preadv/pwritev`
+  - `dup/fcntl/ioctl/splice`
+- 内存:
+  - `brk_4/mmap/munmap`
+
+涉及文件:
+- `bpf/common/event_param_defs.h`
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+python3 /root/bpf2/nodrop_bpf/scripts/check_event_table_alignment.py
+/root/bpf2/nodrop_bpf/build/bpf_framework/monitor_compat_selftest
+```
+- 构建通过。
+- 对齐脚本保持:
+  - `missing_in_defs=0`
+  - `nparams_mismatch=0`
+- selftest 通过。
+
+下一步:
+- 继续把 `event_param_defs` 扩到剩余事件族（权限/配额/namespace/mount/legacy 变体等），最终达到 `g_event_info` 参数语义全覆盖。
+
+## 99. `g_event_info` 参数语义全量投影完成（2026-04-10）
+
+本轮目标:
+- 完成 `g_event_info` 到 `event_param_defs` 的全量参数语义投影，不再只靠“首批/扩展批”人工补。
+
+本轮已完成:
+- 将 `bpf/common/event_param_defs.h` 升级为**全量投影版本**:
+  - 覆盖 `kmodule/tables/events_table.c` 中全部 142 个事件的参数定义；
+  - 总参数行数：`797`；
+  - 每行包含：`event/index/name/type_token/print_token/dynamic_idx`。
+- 投影策略:
+  - 直接按 `g_event_info` 的参数顺序与语义字段生成；
+  - `PT_DYN` 事件参数统一给出 `dynamic_idx=0`（保留动态参数语义占位）。
+
+一致性验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+python3 /root/bpf2/nodrop_bpf/scripts/check_event_table_alignment.py
+/root/bpf2/nodrop_bpf/build/bpf_framework/monitor_compat_selftest
+```
+- 构建通过；
+- `event_id/nparams` 对齐保持:
+  - `missing_in_defs=0`
+  - `nparams_mismatch=0`
+- selftest 通过。
+
+参数覆盖校验（额外）:
+- `k_events=142`
+- `param_rows_events=142`
+- `mismatch=0`（每个事件的参数行数与 `g_event_info.nparams` 一致）
+
+结论:
+- `g_event_info` 在 eBPF 侧的参数元信息投影已达到“全量覆盖”阶段。

@@ -1336,11 +1336,6 @@ static __always_inline int nod_bpf_store_proc_misc_args(unsigned short event_typ
 		args.sarg0 = (long long)ctx->args[4];
 		break;
 	case NODE_SYSCALL_SELECT:
-		args.sarg0 = (int)ctx->args[0];
-		args.ptr0 = (unsigned long long)ctx->args[1];
-		args.ptr1 = (unsigned long long)ctx->args[2];
-		args.ptr2 = (unsigned long long)ctx->args[3];
-		args.sarg1 = (long long)ctx->args[4];
 		break;
 	case NODE_SYSCALL_PROCESS_VM_READV:
 	case NODE_SYSCALL_PROCESS_VM_WRITEV:
@@ -1958,18 +1953,20 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		}
 		break;
 	case NODE_SYSCALL_OPEN:
-		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
-		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		   nod_bpf_builder_push_u32(&builder, 0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
 		break;
 	case NODE_SYSCALL_CREAT:
-		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
-		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		   nod_bpf_builder_push_u32(&builder, 0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
@@ -2057,7 +2054,8 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		}
 		break;
 	case NODE_SYSCALL_INOTIFY_INIT:
-		if(nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		if(nod_bpf_builder_push_u32(&builder, 0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
@@ -2093,9 +2091,12 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		break;
 	case NODE_SYSCALL_UMOUNT2:
 	case NODE_SYSCALL_UMOUNT:
-		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
-		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
@@ -2114,9 +2115,8 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 	case NODE_SYSCALL_STAT:
 	case NODE_SYSCALL_STAT64:
 	case NODE_SYSCALL_LSTAT64:
-		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
-		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
@@ -2163,12 +2163,7 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		}
 		break;
 	case NODE_SYSCALL_SELECT:
-		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr2) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, (unsigned long long)args->sarg1) < 0 ||
-		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		if(nod_bpf_builder_push_s64(&builder, ret) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
