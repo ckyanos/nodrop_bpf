@@ -10,6 +10,7 @@ struct nod_user_event_param_desc {
 	int16_t dynamic_idx;
 	const char *type_token;
 	const char *print_token;
+	const char *dynamic_token;
 };
 
 struct nod_user_event_info {

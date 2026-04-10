@@ -9,38 +9,38 @@
 #include "../common/shared_defs.h"
 
 static const struct nod_user_event_param_desc g_default_params[NOD_BPF_MAX_EVENT_PARAMS] = {
-	{"p0", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p1", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p2", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p3", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p4", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p5", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p6", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p7", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p8", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p9", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p10", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p11", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p12", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p13", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p14", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p15", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p16", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p17", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p18", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p19", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p20", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p21", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p22", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p23", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p24", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p25", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p26", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p27", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p28", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p29", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p30", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
-	{"p31", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN"},
+	{"p0", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p1", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p2", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p3", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p4", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p5", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p6", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p7", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p8", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p9", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p10", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p11", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p12", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p13", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p14", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p15", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p16", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p17", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p18", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p19", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p20", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p21", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p22", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p23", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p24", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p25", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p26", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p27", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p28", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p29", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p30", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
+	{"p31", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
 };
 
 struct nod_user_param_override {
@@ -49,7 +49,7 @@ struct nod_user_param_override {
 	struct nod_user_event_param_desc desc;
 };
 
-#define NOD_USER_PARAM_OVERRIDE(evt, idx, pname, ptype, pflag, pdyn_idx) \
+#define NOD_USER_PARAM_OVERRIDE(evt, idx, pname, ptype, pflag, pdyn_idx, pdyn_tok) \
 	{                                                                        \
 		.event_type = (uint16_t)(evt),                                   \
 		.index = (uint16_t)(idx),                                        \
@@ -60,6 +60,7 @@ struct nod_user_param_override {
 			.dynamic_idx = (int16_t)(pdyn_idx),                      \
 			.type_token = (ptype),                                   \
 			.print_token = (pflag),                                  \
+			.dynamic_token = (pdyn_tok),                             \
 		},                                                               \
 	},
 

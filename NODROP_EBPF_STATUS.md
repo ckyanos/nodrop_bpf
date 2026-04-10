@@ -4396,3 +4396,74 @@ python3 /root/bpf2/nodrop_bpf/scripts/check_event_table_alignment.py
 
 结论:
 - `g_event_info` 在 eBPF 侧的参数元信息投影已达到“全量覆盖”阶段。
+
+## 100. `PT_DYN` 动态参数域对齐（2026-04-10）
+
+背景:
+- 之前 `PT_DYN` 在 eBPF 用户态表中仅有 `dynamic_idx=0` 占位，无法区分动态参数属于哪个域（sockopt/ptrace/bpf）。
+
+本轮改动:
+- `bpf/user/event_table.h`
+  - `struct nod_user_event_param_desc` 新增 `dynamic_token` 字段。
+- `bpf/common/event_param_defs.h`
+  - 宏签名升级为:
+    - `X(event, index, name, type_token, print_token, dynamic_idx, dynamic_token)`
+  - 全量重投影时，`PT_DYN` 参数自动携带动态域上限标识:
+    - `NOD_SOCKOPT_IDX_MAX`
+    - `NOD_PTRACE_IDX_MAX`
+    - `NOD_BPF_IDX_MAX`
+  - 非动态参数统一 `dynamic_token="NONE"`。
+- `bpf/user/monitor_compat.c`
+  - jsonl 兜底 `params[]` 增加 `dynamic_token` 输出。
+
+说明:
+- kmodule 的 `PT_DYN` 语义本质是“动态参数表 + IDX_MAX 域约束”；当前 eBPF 表已对齐到这一层表达。
+- `dynamic_idx` 数值仍保持兼容字段（`PT_DYN` 当前为 `0`），实际动态域判断以 `dynamic_token` 为准。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+/root/bpf2/nodrop_bpf/build/bpf_framework/monitor_compat_selftest
+python3 /root/bpf2/nodrop_bpf/scripts/check_event_table_alignment.py
+```
+- 构建通过。
+- selftest 通过。
+- 事件/参数个数对齐保持:
+  - `missing_in_defs=0`
+  - `nparams_mismatch=0`
+
+## 101. `PT_DYN` 域内索引数值化（2026-04-10）
+
+目标:
+- 把 `PT_DYN` 从“仅域标识”推进到“可数值区分域”的状态，避免统一占位。
+
+本轮完成:
+- `bpf/common/event_param_defs.h` 中 5 个 `PT_DYN` 参数已改为分域数值:
+  - `sockopt` 相关: `dynamic_idx=1`
+  - `ptrace` 相关: `dynamic_idx=2`
+  - `bpf` 相关: `dynamic_idx=3`
+- `bpf/user/monitor_compat.c` 的 jsonl 兜底参数输出新增:
+  - `dynamic_max`（由 `dynamic_token` 推导）
+  - 当前映射:
+    - `NOD_SOCKOPT_IDX_MAX -> 5`
+    - `NOD_PTRACE_IDX_MAX -> 2`
+    - `NOD_BPF_IDX_MAX -> 2`
+
+说明:
+- 非 `PT_DYN` 参数保持 `dynamic_idx=-1`、`dynamic_token="NONE"`（不适用）。
+- 这样可以同时看到:
+  - 动态域类别（`dynamic_token`）
+  - 动态域编号（`dynamic_idx`）
+  - 域容量上限（`dynamic_max`）
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+/root/bpf2/nodrop_bpf/build/bpf_framework/monitor_compat_selftest
+python3 /root/bpf2/nodrop_bpf/scripts/check_event_table_alignment.py
+```
+- 构建通过。
+- selftest 通过。
+- 对齐脚本保持:
+  - `missing_in_defs=0`
+  - `nparams_mismatch=0`

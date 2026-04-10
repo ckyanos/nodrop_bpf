@@ -259,6 +259,23 @@ static const char *format_net_addr(const struct nod_user_net_sockaddr *addr,
 				   char *buf,
 				   size_t buf_len);
 
+static int nod_dynamic_max_from_token(const char *token)
+{
+	if(!token) {
+		return 0;
+	}
+	if(strcmp(token, "NOD_SOCKOPT_IDX_MAX") == 0) {
+		return 5;
+	}
+	if(strcmp(token, "NOD_PTRACE_IDX_MAX") == 0) {
+		return 2;
+	}
+	if(strcmp(token, "NOD_BPF_IDX_MAX") == 0) {
+		return 2;
+	}
+	return 0;
+}
+
 static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 {
 	const struct nod_event_hdr *hdr = data;
@@ -2425,17 +2442,22 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 							    "PT_UNKNOWN";
 			const char *pfmt = pdesc && pdesc->print_token ? pdesc->print_token :
 							   "PF_UNKNOWN";
+			const char *pdyn_tok = pdesc && pdesc->dynamic_token ? pdesc->dynamic_token :
+								 "NONE";
 			int pdyn = pdesc ? (int)pdesc->dynamic_idx : -1;
+			int pdyn_max = nod_dynamic_max_from_token(pdyn_tok);
 
 			if(i != 0) {
 				fputc(',', out);
 			}
 			fprintf(out,
-				"{\"name\":\"%s\",\"type\":\"%s\",\"fmt\":\"%s\",\"dynamic_idx\":%d,\"len\":%u}",
+				"{\"name\":\"%s\",\"type\":\"%s\",\"fmt\":\"%s\",\"dynamic_idx\":%d,\"dynamic_token\":\"%s\",\"dynamic_max\":%d,\"len\":%u}",
 				pname,
 				ptype,
 				pfmt,
 				pdyn,
+				pdyn_tok,
+				pdyn_max,
 				(unsigned int)lengths[i]);
 		}
 		fputc(']', out);
