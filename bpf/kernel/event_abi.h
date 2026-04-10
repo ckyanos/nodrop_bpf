@@ -21,12 +21,16 @@ static __always_inline unsigned int nod_bpf_event_nparams(unsigned short event_t
 		case NODE_SOCKET_LISTEN:
 		case NODE_SOCKET_SHUTDOWN:
 			return 3;
+		case NODE_SOCKET_SEND:
+		case NODE_SOCKET_RECV:
+			return 4;
 		case NODE_SOCKET_GETSOCKNAME:
 		case NODE_SOCKET_GETPEERNAME:
 			return 3;
 		case NODE_SOCKET_SOCKETPAIR:
 			return 8;
 		case NODE_SYSCALL_FSTAT:
+		case NODE_SYSCALL_FSTAT64:
 			return 2;
 		case NODE_SYSCALL_PIPE:
 			return 4;
@@ -220,12 +224,17 @@ static __always_inline unsigned int nod_bpf_event_nparams(unsigned short event_t
 		case NODE_SYSCALL_SYSLOG:
 			return 4;
 		case NODE_SYSCALL_UMOUNT2:
+		case NODE_SYSCALL_UMOUNT:
 			return 3;
 		case NODE_SYSCALL_PTRACE:
 			return 5;
 		case NODE_SYSCALL_LSTAT:
+		case NODE_SYSCALL_STAT:
+		case NODE_SYSCALL_STAT64:
+		case NODE_SYSCALL_LSTAT64:
 			return 3;
 		case NODE_SYSCALL_MMAP:
+		case NODE_SYSCALL_MMAP2:
 			return 7;
 		case NODE_SYSCALL_MPROTECT:
 			return 4;
@@ -273,8 +282,10 @@ static __always_inline unsigned int nod_bpf_event_nparams(unsigned short event_t
 		case NODE_SYSCALL_LINKAT_2:
 			return 6;
 		case NODE_SYSCALL_UNLINK_2:
+		case NODE_SYSCALL_UNLINK:
 			return 2;
 		case NODE_SYSCALL_UNLINKAT_2:
+		case NODE_SYSCALL_UNLINKAT:
 			return 4;
 		case NODE_SYSCALL_KILL:
 		case NODE_SYSCALL_TKILL:
@@ -288,6 +299,7 @@ static __always_inline unsigned int nod_bpf_event_nparams(unsigned short event_t
 		case NODE_SYSCALL_IOCTL_3:
 			return 4;
 		case NODE_SYSCALL_LSEEK:
+		case NODE_SYSCALL_LLSEEK:
 			return 4;
 		case NODE_SYSCALL_DUP:
 			return 2;
@@ -319,6 +331,7 @@ static __always_inline unsigned int nod_bpf_event_nparams(unsigned short event_t
 		case NODE_SYSCALL_PREAD:
 		case NODE_SYSCALL_PWRITE:
 			return 5;
+		case NODE_SYSCALL_CLONE_11:
 		case NODE_SYSCALL_CLONE_20:
 		case NODE_SYSCALL_FORK_20:
 		case NODE_SYSCALL_VFORK_20:

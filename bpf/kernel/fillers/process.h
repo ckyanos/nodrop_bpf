@@ -191,6 +191,7 @@ static __always_inline int nod_bpf_store_clone_args_from_enter(unsigned short ev
 	unsigned long long flags = 0;
 
 	switch(event_type) {
+	case NODE_SYSCALL_CLONE_11:
 	case NODE_SYSCALL_CLONE_20:
 		flags = (unsigned long long)ctx->args[0];
 		break;
@@ -1292,6 +1293,7 @@ static __always_inline int nod_bpf_store_proc_misc_args(unsigned short event_typ
 		args.arg1 = (unsigned int)ctx->args[2];
 		break;
 	case NODE_SYSCALL_UMOUNT2:
+	case NODE_SYSCALL_UMOUNT:
 		args.ptr0 = (unsigned long long)ctx->args[0];
 		args.arg0 = (unsigned int)ctx->args[1];
 		break;
@@ -1302,10 +1304,14 @@ static __always_inline int nod_bpf_store_proc_misc_args(unsigned short event_typ
 		args.ptr1 = (unsigned long long)ctx->args[3];
 		break;
 	case NODE_SYSCALL_LSTAT:
+	case NODE_SYSCALL_STAT:
+	case NODE_SYSCALL_STAT64:
+	case NODE_SYSCALL_LSTAT64:
 		args.ptr0 = (unsigned long long)ctx->args[0];
 		args.ptr1 = (unsigned long long)ctx->args[1];
 		break;
 	case NODE_SYSCALL_MMAP:
+	case NODE_SYSCALL_MMAP2:
 		args.ptr0 = (unsigned long long)ctx->args[0];
 		args.ptr1 = (unsigned long long)ctx->args[1];
 		args.arg0 = (unsigned int)ctx->args[2];
@@ -1485,9 +1491,14 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		     args->event_type != NODE_SYSCALL_SENDFILE &&
 		     args->event_type != NODE_SYSCALL_SYSLOG &&
 		     args->event_type != NODE_SYSCALL_UMOUNT2 &&
+		     args->event_type != NODE_SYSCALL_UMOUNT &&
 		     args->event_type != NODE_SYSCALL_PTRACE &&
 		     args->event_type != NODE_SYSCALL_LSTAT &&
+		     args->event_type != NODE_SYSCALL_STAT &&
+		     args->event_type != NODE_SYSCALL_STAT64 &&
+		     args->event_type != NODE_SYSCALL_LSTAT64 &&
 		     args->event_type != NODE_SYSCALL_MMAP &&
+		     args->event_type != NODE_SYSCALL_MMAP2 &&
 		     args->event_type != NODE_SYSCALL_MPROTECT &&
 		     args->event_type != NODE_SYSCALL_MUNMAP &&
 		     args->event_type != NODE_SYSCALL_MOUNT &&
@@ -2081,6 +2092,7 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		}
 		break;
 	case NODE_SYSCALL_UMOUNT2:
+	case NODE_SYSCALL_UMOUNT:
 		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
@@ -2099,6 +2111,9 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		}
 		break;
 	case NODE_SYSCALL_LSTAT:
+	case NODE_SYSCALL_STAT:
+	case NODE_SYSCALL_STAT64:
+	case NODE_SYSCALL_LSTAT64:
 		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
@@ -2107,6 +2122,7 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		}
 		break;
 	case NODE_SYSCALL_MMAP:
+	case NODE_SYSCALL_MMAP2:
 		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||

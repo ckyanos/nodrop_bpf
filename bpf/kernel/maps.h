@@ -82,6 +82,7 @@ struct nod_bpf_rw_args {
 	int fd;
 	unsigned long long buf_ptr;
 	unsigned int size;
+	unsigned int seg_size;
 	unsigned long long pos;
 };
 

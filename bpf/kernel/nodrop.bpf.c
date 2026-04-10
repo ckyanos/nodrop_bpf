@@ -57,7 +57,7 @@ static __noinline int nod_bpf_dispatch_enter(struct nod_bpf_sys_enter_args *ctx)
 		nod_bpf_store_dup_args(ctx);
 		break;
 	case NOD_BPF_ENTER_LSEEK:
-		nod_bpf_store_lseek_args(ctx);
+		nod_bpf_store_lseek_args(dispatch.event_type, ctx);
 		break;
 	case NOD_BPF_ENTER_EPOLLWAIT:
 		nod_bpf_store_epollwait_args(ctx);
@@ -95,6 +95,12 @@ static __noinline int nod_bpf_dispatch_enter(struct nod_bpf_sys_enter_args *ctx)
 	case NOD_BPF_ENTER_RECVFROM:
 		nod_bpf_store_recvfrom_args(ctx);
 		break;
+	case NOD_BPF_ENTER_SEND:
+		nod_bpf_store_send_args(ctx);
+		break;
+	case NOD_BPF_ENTER_RECV:
+		nod_bpf_store_recv_args(ctx);
+		break;
 	case NOD_BPF_ENTER_SENDMSG:
 		nod_bpf_store_sendmsg_args(ctx);
 		break;
@@ -126,7 +132,7 @@ static __noinline int nod_bpf_dispatch_enter(struct nod_bpf_sys_enter_args *ctx)
 		nod_bpf_store_clone_args_from_enter(dispatch.event_type, ctx);
 		break;
 	case NOD_BPF_ENTER_FSTAT:
-		nod_bpf_store_fstat_args(ctx);
+		nod_bpf_store_fstat_args(dispatch.event_type, ctx);
 		break;
 	case NOD_BPF_ENTER_GETCWD:
 		nod_bpf_store_getcwd_args(ctx);

@@ -398,6 +398,204 @@ make bpf_load
 - 明确并统一头字段语义（`tid/pid`）并保持兼容解析
 - 验收: text 输出仍与现有日志样式兼容；jsonl 保持可消费
 
+## 20. 事件补充进展（2026-04-10）
+
+本次目标（按“kmodule 既有事件高优先级”执行）:
+- 优先补齐/对齐 `readv/writev/preadv/pwritev` 的 eBPF 事件路径。
+
+本次已完成:
+- `syscall_table` 已将以下 syscall 从 `PROC_MISC` 路径切换为专用 `RW` 路径:
+  - `__NR_readv` / `__NR_writev` / `__NR_preadv` / `__NR_pwritev`
+- `bpf/kernel/fillers/fs.h` 已扩展 `RW` 事件处理:
+  - 新增 vectored I/O 取参与大小统计（受限展开，verifier 友好）
+  - 事件输出改为与 kmodule 风格一致的参数形态:
+    - `readv/writev`: `fd, size, res, data`
+    - `preadv/pwritev`: `fd, size, pos, res, data`
+  - data 仍走固定 snaplen 槽位。
+- `monitor_compat.c` 已同步兼容解析:
+  - 优先解析新格式（size + data）
+  - 保留旧格式（iov 指针/iovcnt）的后向兼容分支
+
+实现说明:
+- 当前 vectored data 读取采用“首段 iovec 数据 + 总 size”的保守策略，优先稳定性与 verifier 通过率。
+
+构建验证（已通过）:
+```bash
+cd /root/bpf2/nodrop_bpf
+cmake -S bpf -B /tmp/nodrop_bpf_build_check -DCMAKE_BUILD_TYPE=Release
+cmake --build /tmp/nodrop_bpf_build_check --target nodrop -j2
+```
+
+结果:
+- `nodrop` 目标编译通过。
+- 存在既有的 unroll warning（非本次新增功能阻断项），未影响产物生成。
+
+## 21. 事件补充进展（2026-04-10，第二轮）
+
+本轮目标:
+- 继续按 kmodule 对齐思路补充 legacy syscall 覆盖，优先低风险兼容映射。
+
+本轮已完成:
+- 在 `bpf/kernel/syscall_table.h` 增加以下兼容映射（复用现有稳定事件路径）:
+  - `__NR_stat` -> `NODE_SYSCALL_LSTAT`
+  - `__NR_stat64` -> `NODE_SYSCALL_LSTAT`
+  - `__NR_lstat64` -> `NODE_SYSCALL_LSTAT`
+  - `__NR_mmap2` -> `NODE_SYSCALL_MMAP`
+
+说明:
+- 该轮改动目标是扩大“旧 syscall 入口”覆盖面，优先保证事件可见性与稳定性。
+- 暂未引入新的事件 ID，避免影响当前 ABI 消费链路。
+
+构建验证:
+```bash
+cd /root/bpf2/nodrop_bpf
+cmake --build /tmp/nodrop_bpf_build_check --target nodrop -j2
+```
+
+结果:
+- `nodrop` 构建通过，无新增编译错误。
+
+## 22. 事件补充进展（2026-04-10，第三轮）
+
+本轮目标:
+- 继续缩小与 kmodule 的 socket 事件差距，补齐 `send/recv` 事件族。
+
+本轮已完成:
+- 新增事件 ID（与 kmodule 对齐）:
+  - `NODE_SOCKET_SEND = 15`
+  - `NODE_SOCKET_RECV = 17`
+- `event_abi` 已补参数数量:
+  - `send/recv` -> `4` 参数
+- `syscall_table` 已新增兼容映射（条件编译，按内核宏存在生效）:
+  - `__NR_send` -> `NODE_SOCKET_SEND`
+  - `__NR_recv` -> `NODE_SOCKET_RECV`
+- `net` filler 已新增采集与发包逻辑:
+  - enter: `nod_bpf_store_send_args()` / `nod_bpf_store_recv_args()`
+  - exit: 在 `nod_bpf_emit_sendto_or_recvfrom_event()` 中新增 `send/recv` 分支
+  - 输出形态: `fd, size, res, data`
+- `monitor_compat` 已新增 text/jsonl 解析分支:
+  - `send(...)` / `recv(...)`
+
+构建验证:
+```bash
+cd /root/bpf2/nodrop_bpf
+cmake --build /tmp/nodrop_bpf_build_check --target nodrop -j2
+```
+
+结果:
+- `nodrop` 构建通过。
+
+覆盖差异（严格事件名口径）:
+- 本轮前: `MISSING_COUNT = 16`
+- 本轮后: `MISSING_COUNT = 14`
+- 主要下降来源: `NODE_SOCKET_SEND` / `NODE_SOCKET_RECV` 已补齐。
+
+## 23. 事件补充进展（2026-04-10，第四轮）
+
+本轮目标:
+- 继续补 legacy 事件号对齐，减少 kmodule vs eBPF 的事件名差异。
+
+本轮已完成:
+- 新增并接线 legacy 事件 ID:
+  - `NODE_SYSCALL_STAT(34)`
+  - `NODE_SYSCALL_STAT64(37)`
+  - `NODE_SYSCALL_LSTAT64(38)`
+  - `NODE_SYSCALL_FSTAT64(39)`
+  - `NODE_SYSCALL_MMAP2(78)`
+  - `NODE_SYSCALL_UMOUNT(120)`
+  - `NODE_SYSCALL_UNLINK(54)`
+  - `NODE_SYSCALL_UNLINKAT(55)`
+  - （同时补了 `NODE_SYSCALL_LLSEEK(44)` 的事件号定义）
+- `syscall_table` 映射补充/调整:
+  - `__NR_stat` -> `NODE_SYSCALL_STAT`
+  - `__NR_stat64` -> `NODE_SYSCALL_STAT64`
+  - `__NR_lstat64` -> `NODE_SYSCALL_LSTAT64`
+  - `__NR_mmap2` -> `NODE_SYSCALL_MMAP2`
+  - `__NR_umount` -> `NODE_SYSCALL_UMOUNT`
+  - `__NR_fstat64` -> `NODE_SYSCALL_FSTAT64`
+  - `__NR_unlink` -> `NODE_SYSCALL_UNLINK`
+  - `__NR_unlinkat` -> `NODE_SYSCALL_UNLINKAT`
+- filler 对齐:
+  - `fs` filler: `fstat`/`unlink` 路径支持新旧事件号并保持原参数布局
+  - `process` filler: `stat/stat64/lstat64/mmap2/umount` 复用现有稳定参数编码
+- `monitor_compat` text/jsonl 解析补齐以上 legacy 事件号别名。
+
+构建验证:
+```bash
+cd /root/bpf2/nodrop_bpf
+cmake --build /tmp/nodrop_bpf_build_check --target nodrop -j2
+```
+
+结果:
+- `nodrop` 构建通过，无新增编译错误。
+
+覆盖差异（严格事件名口径）:
+- 本轮前: `MISSING_COUNT = 13`
+- 本轮后: `MISSING_COUNT = 8`
+- 当前剩余: `NODE_EVENT_MAX`, `NODE_GENERIC`, `NODE_SYSCALL_BRK_1`, `NODE_SYSCALL_CLONE_11`, `NODE_SYSCALL_EXECVE_8`, `NODE_SYSCALL_LLSEEK`, `NODE_SYSCALL_UNLINK_2`, `NODE_SYSCALL_UNLINKAT_2`
+
+## 24. 事件补充进展（2026-04-10，第五轮）
+
+本轮目标:
+- 补齐 `llseek` 事件链路，继续压缩与 kmodule 的差异。
+
+本轮已完成:
+- `syscall_table` 增加映射:
+  - `__NR_llseek` -> `NODE_SYSCALL_LLSEEK`
+- `fs` filler 更新:
+  - `nod_bpf_store_lseek_args()` 改为接收 `event_type`
+  - 对 `NODE_SYSCALL_LLSEEK` 按 kmodule 语义合并 `offset_high/offset_low`
+  - `whence` 从第 5 个参数读取（索引 4）
+  - `nod_bpf_emit_lseek_event()` 按 `args->event_type` 发事件（支持 `lseek/llseek`）
+- `nodrop.bpf.c`:
+  - `NOD_BPF_ENTER_LSEEK` 改为传入 `dispatch.event_type`
+- `monitor_compat`:
+  - text/jsonl 均支持 `llseek` 解析与输出
+
+构建验证:
+```bash
+cd /root/bpf2/nodrop_bpf
+cmake --build /tmp/nodrop_bpf_build_check --target nodrop -j2
+```
+
+结果:
+- `nodrop` 构建通过。
+
+覆盖差异（严格事件名口径）:
+- 本轮前: `MISSING_COUNT = 8`
+- 本轮后: `MISSING_COUNT = 7`
+- 当前剩余: `NODE_EVENT_MAX`, `NODE_GENERIC`, `NODE_SYSCALL_BRK_1`, `NODE_SYSCALL_CLONE_11`, `NODE_SYSCALL_EXECVE_8`, `NODE_SYSCALL_UNLINK_2`, `NODE_SYSCALL_UNLINKAT_2`
+
+## 25. 事件补充进展（2026-04-10，第六轮）
+
+本轮目标:
+- 继续补 legacy clone 事件号兼容（`NODE_SYSCALL_CLONE_11`）。
+
+本轮已完成:
+- 新增事件 ID: `NODE_SYSCALL_CLONE_11 = 9`
+- `syscall_table`:
+  - `__NR_clone` 事件号映射为 `NODE_SYSCALL_CLONE_11`
+- `event_abi`:
+  - `NODE_SYSCALL_CLONE_11` 参数计数按 clone 家族对齐（`20`）
+- `process` filler:
+  - `nod_bpf_store_clone_args_from_enter()` 增加 `CLONE_11` 分支（flags 读取逻辑与 `CLONE_20` 一致）
+- `monitor_compat`:
+  - text 解析增加 `CLONE_11` 支持，输出为 `clone(...)`
+
+构建验证:
+```bash
+cd /root/bpf2/nodrop_bpf
+cmake --build /tmp/nodrop_bpf_build_check --target nodrop -j2
+```
+
+结果:
+- `nodrop` 构建通过，无新增编译错误。
+
+覆盖差异（严格事件名口径）:
+- 本轮前: `MISSING_COUNT = 7`
+- 本轮后: `MISSING_COUNT = 7`
+- 说明: 本轮是 `clone` 事件号口径切换（`CLONE_11` 与 `CLONE_20` 属于同族口径差异），严格缺口总数未下降，但兼容口径更接近 kmodule 旧事件号。
+
 ### 19.2 P1（中期，提升“语义完整度”）
 
 1) 进程画像字段回补

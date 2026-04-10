@@ -397,7 +397,8 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 			__builtin_memcpy(&res, payload + lengths[0], sizeof(res));
 			fprintf(out, ",\"name\":\"dup\",\"fd\":%lld,\"res\":%lld", fd, res);
 			handled = 1;
-		} else if((hdr->type == NODE_SYSCALL_LSEEK || hdr->type == 43) && hdr->nargs == 4) {
+		} else if((hdr->type == NODE_SYSCALL_LSEEK || hdr->type == 43 ||
+			  hdr->type == NODE_SYSCALL_LLSEEK || hdr->type == 44) && hdr->nargs == 4) {
 			long long fd;
 			unsigned long long offset;
 			unsigned int whence;
@@ -408,7 +409,8 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 			__builtin_memcpy(&whence, payload + lengths[0] + lengths[1], sizeof(whence));
 			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
 			fprintf(out,
-				",\"name\":\"lseek\",\"fd\":%lld,\"offset\":%llu,\"whence\":%u,\"res\":%lld",
+				",\"name\":\"%s\",\"fd\":%lld,\"offset\":%llu,\"whence\":%u,\"res\":%lld",
+				hdr->type == NODE_SYSCALL_LLSEEK || hdr->type == 44 ? "llseek" : "lseek",
 				fd,
 				offset,
 				whence,
@@ -523,6 +525,32 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 			size);
 		nod_json_escape_write(out, format_net_addr(&addr, addr_buf, sizeof(addr_buf)));
 			fprintf(out, "\",\"res\":%lld", res);
+			if(nod_data_enabled()) {
+				fputs(",\"data\":\"", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 1);
+				fputs("\"", out);
+			}
+			handled = 1;
+		} else if((hdr->type == NODE_SOCKET_SEND || hdr->type == 15 ||
+			  hdr->type == NODE_SOCKET_RECV || hdr->type == 17) &&
+			 hdr->nargs == 4) {
+			long long fd;
+			unsigned int size;
+			long long res;
+			const unsigned char *data_ptr;
+			unsigned int data_len;
+
+			__builtin_memcpy(&fd, payload, sizeof(fd));
+			__builtin_memcpy(&size, payload + lengths[0], sizeof(size));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+			data_ptr = payload + lengths[0] + lengths[1] + lengths[2];
+			data_len = lengths[3];
+			fprintf(out,
+				",\"name\":\"%s\",\"fd\":%lld,\"size\":%u,\"res\":%lld",
+				hdr->type == NODE_SOCKET_SEND || hdr->type == 15 ? "send" : "recv",
+				fd,
+				size,
+				res);
 			if(nod_data_enabled()) {
 				fputs(",\"data\":\"", out);
 				nod_write_data_encoded(out, data_ptr, data_len, 1);
@@ -776,7 +804,8 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 			fd1,
 			fd2);
 		handled = 1;
-	} else if((hdr->type == NODE_SYSCALL_FSTAT || hdr->type == 36) && hdr->nargs == 2) {
+	} else if((hdr->type == NODE_SYSCALL_FSTAT || hdr->type == 36 ||
+		  hdr->type == NODE_SYSCALL_FSTAT64 || hdr->type == 39) && hdr->nargs == 2) {
 		long long fd;
 		long long res;
 
@@ -1488,41 +1517,115 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 		handled = 1;
 	} else if((hdr->type == NODE_SYSCALL_READV || hdr->type == 215) && hdr->nargs == 4) {
 		long long fd, res;
-		unsigned long long iov, iovcnt;
 		__builtin_memcpy(&fd, payload, sizeof(fd));
-		__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
-		__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
-		__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
-		fprintf(out, ",\"name\":\"readv\",\"fd\":%lld,\"iov\":%llu,\"iovcnt\":%llu,\"res\":%lld", fd, iov, iovcnt, res);
+		if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(long long)) {
+			unsigned int size;
+			const unsigned char *data_ptr;
+			unsigned int data_len;
+
+			__builtin_memcpy(&size, payload + lengths[0], sizeof(size));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+			data_ptr = payload + lengths[0] + lengths[1] + lengths[2];
+			data_len = lengths[3];
+			fprintf(out, ",\"name\":\"readv\",\"fd\":%lld,\"size\":%u,\"res\":%lld", fd, size, res);
+			if(nod_data_enabled()) {
+				fputs(",\"data\":\"", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 1);
+				fputs("\"", out);
+			}
+		} else {
+			unsigned long long iov, iovcnt;
+			__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
+			__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
+			fprintf(out, ",\"name\":\"readv\",\"fd\":%lld,\"iov\":%llu,\"iovcnt\":%llu,\"res\":%lld", fd, iov, iovcnt, res);
+		}
 		handled = 1;
 	} else if((hdr->type == NODE_SYSCALL_WRITEV || hdr->type == 216) && hdr->nargs == 4) {
 		long long fd, res;
-		unsigned long long iov, iovcnt;
 		__builtin_memcpy(&fd, payload, sizeof(fd));
-		__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
-		__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
-		__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
-		fprintf(out, ",\"name\":\"writev\",\"fd\":%lld,\"iov\":%llu,\"iovcnt\":%llu,\"res\":%lld", fd, iov, iovcnt, res);
+		if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(long long)) {
+			unsigned int size;
+			const unsigned char *data_ptr;
+			unsigned int data_len;
+
+			__builtin_memcpy(&size, payload + lengths[0], sizeof(size));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+			data_ptr = payload + lengths[0] + lengths[1] + lengths[2];
+			data_len = lengths[3];
+			fprintf(out, ",\"name\":\"writev\",\"fd\":%lld,\"size\":%u,\"res\":%lld", fd, size, res);
+			if(nod_data_enabled()) {
+				fputs(",\"data\":\"", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 1);
+				fputs("\"", out);
+			}
+		} else {
+			unsigned long long iov, iovcnt;
+			__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
+			__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
+			fprintf(out, ",\"name\":\"writev\",\"fd\":%lld,\"iov\":%llu,\"iovcnt\":%llu,\"res\":%lld", fd, iov, iovcnt, res);
+		}
 		handled = 1;
 	} else if((hdr->type == NODE_SYSCALL_PREADV || hdr->type == 217) && hdr->nargs == 5) {
 		long long fd, res;
-		unsigned long long iov, iovcnt, pos;
+		unsigned long long pos;
 		__builtin_memcpy(&fd, payload, sizeof(fd));
-		__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
-		__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
-		__builtin_memcpy(&pos, payload + lengths[0] + lengths[1] + lengths[2], sizeof(pos));
-		__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(res));
-		fprintf(out, ",\"name\":\"preadv\",\"fd\":%lld,\"iov\":%llu,\"iovcnt\":%llu,\"pos\":%llu,\"res\":%lld", fd, iov, iovcnt, pos, res);
+		if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(unsigned long long) &&
+		   lengths[3] == sizeof(long long)) {
+			unsigned int size;
+			const unsigned char *data_ptr;
+			unsigned int data_len;
+
+			__builtin_memcpy(&size, payload + lengths[0], sizeof(size));
+			__builtin_memcpy(&pos, payload + lengths[0] + lengths[1], sizeof(pos));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
+			data_ptr = payload + lengths[0] + lengths[1] + lengths[2] + lengths[3];
+			data_len = lengths[4];
+			fprintf(out, ",\"name\":\"preadv\",\"fd\":%lld,\"size\":%u,\"pos\":%llu,\"res\":%lld", fd, size, pos, res);
+			if(nod_data_enabled()) {
+				fputs(",\"data\":\"", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 1);
+				fputs("\"", out);
+			}
+		} else {
+			unsigned long long iov, iovcnt;
+			__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
+			__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
+			__builtin_memcpy(&pos, payload + lengths[0] + lengths[1] + lengths[2], sizeof(pos));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(res));
+			fprintf(out, ",\"name\":\"preadv\",\"fd\":%lld,\"iov\":%llu,\"iovcnt\":%llu,\"pos\":%llu,\"res\":%lld", fd, iov, iovcnt, pos, res);
+		}
 		handled = 1;
 	} else if((hdr->type == NODE_SYSCALL_PWRITEV || hdr->type == 218) && hdr->nargs == 5) {
 		long long fd, res;
-		unsigned long long iov, iovcnt, pos;
+		unsigned long long pos;
 		__builtin_memcpy(&fd, payload, sizeof(fd));
-		__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
-		__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
-		__builtin_memcpy(&pos, payload + lengths[0] + lengths[1] + lengths[2], sizeof(pos));
-		__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(res));
-		fprintf(out, ",\"name\":\"pwritev\",\"fd\":%lld,\"iov\":%llu,\"iovcnt\":%llu,\"pos\":%llu,\"res\":%lld", fd, iov, iovcnt, pos, res);
+		if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(unsigned long long) &&
+		   lengths[3] == sizeof(long long)) {
+			unsigned int size;
+			const unsigned char *data_ptr;
+			unsigned int data_len;
+
+			__builtin_memcpy(&size, payload + lengths[0], sizeof(size));
+			__builtin_memcpy(&pos, payload + lengths[0] + lengths[1], sizeof(pos));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
+			data_ptr = payload + lengths[0] + lengths[1] + lengths[2] + lengths[3];
+			data_len = lengths[4];
+			fprintf(out, ",\"name\":\"pwritev\",\"fd\":%lld,\"size\":%u,\"pos\":%llu,\"res\":%lld", fd, size, pos, res);
+			if(nod_data_enabled()) {
+				fputs(",\"data\":\"", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 1);
+				fputs("\"", out);
+			}
+		} else {
+			unsigned long long iov, iovcnt;
+			__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
+			__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
+			__builtin_memcpy(&pos, payload + lengths[0] + lengths[1] + lengths[2], sizeof(pos));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(res));
+			fprintf(out, ",\"name\":\"pwritev\",\"fd\":%lld,\"iov\":%llu,\"iovcnt\":%llu,\"pos\":%llu,\"res\":%lld", fd, iov, iovcnt, pos, res);
+		}
 		handled = 1;
 	} else if((hdr->type == NODE_SYSCALL_SPLICE || hdr->type == 219) && hdr->nargs == 7) {
 		long long fd_in, fd_out, res;
@@ -1704,14 +1807,20 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 		__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
 		fprintf(out, ",\"name\":\"syslog\",\"type\":%u,\"bufp\":%llu,\"len\":%u,\"res\":%lld", type, bufp, len, res);
 		handled = 1;
-	} else if((hdr->type == NODE_SYSCALL_UMOUNT2 || hdr->type == 238) && hdr->nargs == 3) {
+	} else if((hdr->type == NODE_SYSCALL_UMOUNT2 || hdr->type == 238 ||
+		  hdr->type == NODE_SYSCALL_UMOUNT || hdr->type == 120) && hdr->nargs == 3) {
 		unsigned long long target;
 		unsigned int flags;
 		long long res;
 		__builtin_memcpy(&target, payload, sizeof(target));
 		__builtin_memcpy(&flags, payload + lengths[0], sizeof(flags));
 		__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
-		fprintf(out, ",\"name\":\"umount2\",\"target\":%llu,\"flags\":%u,\"res\":%lld", target, flags, res);
+		fprintf(out,
+			",\"name\":\"%s\",\"target\":%llu,\"flags\":%u,\"res\":%lld",
+			hdr->type == NODE_SYSCALL_UMOUNT || hdr->type == 120 ? "umount" : "umount2",
+			target,
+			flags,
+			res);
 		handled = 1;
 	} else if((hdr->type == NODE_SYSCALL_PTRACE || hdr->type == 239) && hdr->nargs == 5) {
 		unsigned int request;
@@ -1724,15 +1833,26 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 		__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(res));
 		fprintf(out, ",\"name\":\"ptrace\",\"request\":%u,\"pid\":%lld,\"addr\":%llu,\"data\":%llu,\"res\":%lld", request, pid, addr, data, res);
 		handled = 1;
-	} else if((hdr->type == NODE_SYSCALL_LSTAT || hdr->type == 240) && hdr->nargs == 3) {
+	} else if((hdr->type == NODE_SYSCALL_LSTAT || hdr->type == 240 ||
+		  hdr->type == NODE_SYSCALL_STAT || hdr->type == 34 ||
+		  hdr->type == NODE_SYSCALL_STAT64 || hdr->type == 37 ||
+		  hdr->type == NODE_SYSCALL_LSTAT64 || hdr->type == 38) && hdr->nargs == 3) {
 		unsigned long long path, statbuf;
 		long long res;
 		__builtin_memcpy(&path, payload, sizeof(path));
 		__builtin_memcpy(&statbuf, payload + lengths[0], sizeof(statbuf));
 		__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
-		fprintf(out, ",\"name\":\"lstat\",\"path\":%llu,\"statbuf\":%llu,\"res\":%lld", path, statbuf, res);
+		fprintf(out,
+			",\"name\":\"%s\",\"path\":%llu,\"statbuf\":%llu,\"res\":%lld",
+			hdr->type == NODE_SYSCALL_STAT || hdr->type == 34 ? "stat" :
+			(hdr->type == NODE_SYSCALL_STAT64 || hdr->type == 37 ? "stat64" :
+			 (hdr->type == NODE_SYSCALL_LSTAT64 || hdr->type == 38 ? "lstat64" : "lstat")),
+			path,
+			statbuf,
+			res);
 		handled = 1;
-	} else if((hdr->type == NODE_SYSCALL_MMAP || hdr->type == 241) && hdr->nargs == 7) {
+	} else if((hdr->type == NODE_SYSCALL_MMAP || hdr->type == 241 ||
+		  hdr->type == NODE_SYSCALL_MMAP2 || hdr->type == 78) && hdr->nargs == 7) {
 		unsigned long long addr, len, offset;
 		unsigned int prot, flags;
 		long long fd, res;
@@ -1743,7 +1863,16 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 		__builtin_memcpy(&fd, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(fd));
 		__builtin_memcpy(&offset, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3] + lengths[4], sizeof(offset));
 		__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3] + lengths[4] + lengths[5], sizeof(res));
-		fprintf(out, ",\"name\":\"mmap\",\"addr\":%llu,\"len\":%llu,\"prot\":%u,\"flags\":%u,\"fd\":%lld,\"offset\":%llu,\"res\":%lld", addr, len, prot, flags, fd, offset, res);
+		fprintf(out,
+			",\"name\":\"%s\",\"addr\":%llu,\"len\":%llu,\"prot\":%u,\"flags\":%u,\"fd\":%lld,\"offset\":%llu,\"res\":%lld",
+			hdr->type == NODE_SYSCALL_MMAP2 || hdr->type == 78 ? "mmap2" : "mmap",
+			addr,
+			len,
+			prot,
+			flags,
+			fd,
+			offset,
+			res);
 		handled = 1;
 	} else if((hdr->type == NODE_SYSCALL_MPROTECT || hdr->type == 242) && hdr->nargs == 4) {
 		unsigned long long addr, len;
@@ -2055,7 +2184,8 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 		nod_json_escape_write_n(out, newpath, lengths[4]);
 		fprintf(out, "\",\"flags\":%u", flags);
 		handled = 1;
-	} else if((hdr->type == NODE_SYSCALL_UNLINK_2 || hdr->type == 134) && hdr->nargs == 2) {
+	} else if((hdr->type == NODE_SYSCALL_UNLINK_2 || hdr->type == 134 ||
+		  hdr->type == NODE_SYSCALL_UNLINK || hdr->type == 54) && hdr->nargs == 2) {
 		long long res;
 		const unsigned char *path = payload + lengths[0];
 		__builtin_memcpy(&res, payload, sizeof(res));
@@ -2063,7 +2193,8 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 		nod_json_escape_write_n(out, path, lengths[1]);
 		fputs("\"", out);
 		handled = 1;
-	} else if((hdr->type == NODE_SYSCALL_UNLINKAT_2 || hdr->type == 135) && hdr->nargs == 4) {
+	} else if((hdr->type == NODE_SYSCALL_UNLINKAT_2 || hdr->type == 135 ||
+		  hdr->type == NODE_SYSCALL_UNLINKAT || hdr->type == 55) && hdr->nargs == 4) {
 		long long res, dirfd;
 		unsigned int flags;
 		const unsigned char *name = payload + lengths[0] + lengths[1];
@@ -2421,7 +2552,7 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 			__builtin_memcpy(&fd, payload, sizeof(fd));
 			__builtin_memcpy(&res, payload + lengths[0], sizeof(res));
 			fprintf(out, "dup(fd=%lld, res=%lld)", fd, res);
-		} else if(hdr->type == NODE_SYSCALL_LSEEK && hdr->nargs == 4) {
+		} else if((hdr->type == NODE_SYSCALL_LSEEK || hdr->type == NODE_SYSCALL_LLSEEK) && hdr->nargs == 4) {
 			long long fd;
 			unsigned long long offset;
 			unsigned int whence;
@@ -2431,7 +2562,13 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 			__builtin_memcpy(&offset, payload + lengths[0], sizeof(offset));
 			__builtin_memcpy(&whence, payload + lengths[0] + lengths[1], sizeof(whence));
 			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
-			fprintf(out, "lseek(fd=%lld, offset=%llu, whence=%u, res=%lld)", fd, offset, whence, res);
+			fprintf(out,
+				"%s(fd=%lld, offset=%llu, whence=%u, res=%lld)",
+				hdr->type == NODE_SYSCALL_LLSEEK ? "llseek" : "lseek",
+				fd,
+				offset,
+				whence,
+				res);
 		} else if(hdr->type == NODE_SYSCALL_EPOLLWAIT && hdr->nargs == 2) {
 			long long maxevents;
 			long long res;
@@ -2603,6 +2740,31 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 				nod_write_data_encoded(out, data_ptr, data_len, 0);
 			}
 			fputc(')', out);
+	} else if((hdr->type == NODE_SOCKET_SEND || hdr->type == 15 ||
+		  hdr->type == NODE_SOCKET_RECV || hdr->type == 17) &&
+		 hdr->nargs == 4) {
+		long long fd;
+		unsigned int size;
+		long long res;
+		const unsigned char *data_ptr;
+		unsigned int data_len;
+
+		__builtin_memcpy(&fd, payload, sizeof(fd));
+		__builtin_memcpy(&size, payload + lengths[0], sizeof(size));
+		__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+		data_ptr = payload + lengths[0] + lengths[1] + lengths[2];
+		data_len = lengths[3];
+		fprintf(out,
+			"%s(fd=%lld, size=%u, res=%lld",
+			hdr->type == NODE_SOCKET_SEND || hdr->type == 15 ? "send" : "recv",
+			fd,
+			size,
+			res);
+		if(nod_data_enabled()) {
+			fputs(", data=", out);
+			nod_write_data_encoded(out, data_ptr, data_len, 0);
+		}
+		fputc(')', out);
 	} else if(hdr->type == NODE_SOCKET_RECVFROM && hdr->nargs == 5) {
 		long long fd;
 		unsigned int size;
@@ -2848,7 +3010,7 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 			__builtin_memcpy(&how, payload + lengths[0], sizeof(how));
 			__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
 			fprintf(out, "shutdown(fd=%lld, how=%u, res=%lld)", fd, how, res);
-		} else if(hdr->type == NODE_SYSCALL_FSTAT && hdr->nargs == 2) {
+		} else if((hdr->type == NODE_SYSCALL_FSTAT || hdr->type == NODE_SYSCALL_FSTAT64) && hdr->nargs == 2) {
 			long long fd;
 			long long res;
 
@@ -3447,38 +3609,112 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 			fprintf(out, "get_robust_list(pid=%lld, head_ptr=0x%llx, len_ptr=0x%llx, res=%lld)", pid, head_ptr, len_ptr, res);
 		} else if(hdr->type == NODE_SYSCALL_READV && hdr->nargs == 4) {
 			long long fd, res;
-			unsigned long long iov, iovcnt;
 			__builtin_memcpy(&fd, payload, sizeof(fd));
-			__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
-			__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
-			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
-			fprintf(out, "readv(fd=%lld, iov=0x%llx, iovcnt=%llu, res=%lld)", fd, iov, iovcnt, res);
+			if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(long long)) {
+				unsigned int size;
+				const unsigned char *data_ptr;
+				unsigned int data_len;
+
+				__builtin_memcpy(&size, payload + lengths[0], sizeof(size));
+				__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+				data_ptr = payload + lengths[0] + lengths[1] + lengths[2];
+				data_len = lengths[3];
+				fprintf(out, "readv(fd=%lld, size=%u, res=%lld", fd, size, res);
+				if(nod_data_enabled()) {
+					fputs(", data=", out);
+					nod_write_data_encoded(out, data_ptr, data_len, 0);
+				}
+				fputc(')', out);
+			} else {
+				unsigned long long iov, iovcnt;
+				__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
+				__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
+				__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
+				fprintf(out, "readv(fd=%lld, iov=0x%llx, iovcnt=%llu, res=%lld)", fd, iov, iovcnt, res);
+			}
 		} else if(hdr->type == NODE_SYSCALL_WRITEV && hdr->nargs == 4) {
 			long long fd, res;
-			unsigned long long iov, iovcnt;
 			__builtin_memcpy(&fd, payload, sizeof(fd));
-			__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
-			__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
-			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
-			fprintf(out, "writev(fd=%lld, iov=0x%llx, iovcnt=%llu, res=%lld)", fd, iov, iovcnt, res);
+			if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(long long)) {
+				unsigned int size;
+				const unsigned char *data_ptr;
+				unsigned int data_len;
+
+				__builtin_memcpy(&size, payload + lengths[0], sizeof(size));
+				__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+				data_ptr = payload + lengths[0] + lengths[1] + lengths[2];
+				data_len = lengths[3];
+				fprintf(out, "writev(fd=%lld, size=%u, res=%lld", fd, size, res);
+				if(nod_data_enabled()) {
+					fputs(", data=", out);
+					nod_write_data_encoded(out, data_ptr, data_len, 0);
+				}
+				fputc(')', out);
+			} else {
+				unsigned long long iov, iovcnt;
+				__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
+				__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
+				__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
+				fprintf(out, "writev(fd=%lld, iov=0x%llx, iovcnt=%llu, res=%lld)", fd, iov, iovcnt, res);
+			}
 		} else if(hdr->type == NODE_SYSCALL_PREADV && hdr->nargs == 5) {
 			long long fd, res;
-			unsigned long long iov, iovcnt, pos;
+			unsigned long long pos;
 			__builtin_memcpy(&fd, payload, sizeof(fd));
-			__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
-			__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
-			__builtin_memcpy(&pos, payload + lengths[0] + lengths[1] + lengths[2], sizeof(pos));
-			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(res));
-			fprintf(out, "preadv(fd=%lld, iov=0x%llx, iovcnt=%llu, pos=%llu, res=%lld)", fd, iov, iovcnt, pos, res);
+			if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(unsigned long long) &&
+			   lengths[3] == sizeof(long long)) {
+				unsigned int size;
+				const unsigned char *data_ptr;
+				unsigned int data_len;
+
+				__builtin_memcpy(&size, payload + lengths[0], sizeof(size));
+				__builtin_memcpy(&pos, payload + lengths[0] + lengths[1], sizeof(pos));
+				__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
+				data_ptr = payload + lengths[0] + lengths[1] + lengths[2] + lengths[3];
+				data_len = lengths[4];
+				fprintf(out, "preadv(fd=%lld, size=%u, pos=%llu, res=%lld", fd, size, pos, res);
+				if(nod_data_enabled()) {
+					fputs(", data=", out);
+					nod_write_data_encoded(out, data_ptr, data_len, 0);
+				}
+				fputc(')', out);
+			} else {
+				unsigned long long iov, iovcnt;
+				__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
+				__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
+				__builtin_memcpy(&pos, payload + lengths[0] + lengths[1] + lengths[2], sizeof(pos));
+				__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(res));
+				fprintf(out, "preadv(fd=%lld, iov=0x%llx, iovcnt=%llu, pos=%llu, res=%lld)", fd, iov, iovcnt, pos, res);
+			}
 		} else if(hdr->type == NODE_SYSCALL_PWRITEV && hdr->nargs == 5) {
 			long long fd, res;
-			unsigned long long iov, iovcnt, pos;
+			unsigned long long pos;
 			__builtin_memcpy(&fd, payload, sizeof(fd));
-			__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
-			__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
-			__builtin_memcpy(&pos, payload + lengths[0] + lengths[1] + lengths[2], sizeof(pos));
-			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(res));
-			fprintf(out, "pwritev(fd=%lld, iov=0x%llx, iovcnt=%llu, pos=%llu, res=%lld)", fd, iov, iovcnt, pos, res);
+			if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(unsigned long long) &&
+			   lengths[3] == sizeof(long long)) {
+				unsigned int size;
+				const unsigned char *data_ptr;
+				unsigned int data_len;
+
+				__builtin_memcpy(&size, payload + lengths[0], sizeof(size));
+				__builtin_memcpy(&pos, payload + lengths[0] + lengths[1], sizeof(pos));
+				__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
+				data_ptr = payload + lengths[0] + lengths[1] + lengths[2] + lengths[3];
+				data_len = lengths[4];
+				fprintf(out, "pwritev(fd=%lld, size=%u, pos=%llu, res=%lld", fd, size, pos, res);
+				if(nod_data_enabled()) {
+					fputs(", data=", out);
+					nod_write_data_encoded(out, data_ptr, data_len, 0);
+				}
+				fputc(')', out);
+			} else {
+				unsigned long long iov, iovcnt;
+				__builtin_memcpy(&iov, payload + lengths[0], sizeof(iov));
+				__builtin_memcpy(&iovcnt, payload + lengths[0] + lengths[1], sizeof(iovcnt));
+				__builtin_memcpy(&pos, payload + lengths[0] + lengths[1] + lengths[2], sizeof(pos));
+				__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(res));
+				fprintf(out, "pwritev(fd=%lld, iov=0x%llx, iovcnt=%llu, pos=%llu, res=%lld)", fd, iov, iovcnt, pos, res);
+			}
 		} else if(hdr->type == NODE_SYSCALL_SPLICE && hdr->nargs == 7) {
 			long long fd_in, fd_out, res;
 			unsigned int flags;
@@ -3640,14 +3876,19 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 			__builtin_memcpy(&len, payload + lengths[0] + lengths[1], sizeof(len));
 			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
 			fprintf(out, "syslog(type=%u, bufp=0x%llx, len=%u, res=%lld)", type, bufp, len, res);
-		} else if(hdr->type == NODE_SYSCALL_UMOUNT2 && hdr->nargs == 3) {
+		} else if((hdr->type == NODE_SYSCALL_UMOUNT2 || hdr->type == NODE_SYSCALL_UMOUNT) && hdr->nargs == 3) {
 			unsigned long long target;
 			unsigned int flags;
 			long long res;
 			__builtin_memcpy(&target, payload, sizeof(target));
 			__builtin_memcpy(&flags, payload + lengths[0], sizeof(flags));
 			__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
-			fprintf(out, "umount2(target=0x%llx, flags=%u, res=%lld)", target, flags, res);
+			fprintf(out,
+				"%s(target=0x%llx, flags=%u, res=%lld)",
+				hdr->type == NODE_SYSCALL_UMOUNT ? "umount" : "umount2",
+				target,
+				flags,
+				res);
 		} else if(hdr->type == NODE_SYSCALL_PTRACE && hdr->nargs == 5) {
 			unsigned int request;
 			long long pid, res;
@@ -3658,14 +3899,23 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 			__builtin_memcpy(&data, payload + lengths[0] + lengths[1] + lengths[2], sizeof(data));
 			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(res));
 			fprintf(out, "ptrace(request=%u, pid=%lld, addr=0x%llx, data=0x%llx, res=%lld)", request, pid, addr, data, res);
-		} else if(hdr->type == NODE_SYSCALL_LSTAT && hdr->nargs == 3) {
+		} else if((hdr->type == NODE_SYSCALL_LSTAT || hdr->type == NODE_SYSCALL_STAT ||
+			  hdr->type == NODE_SYSCALL_STAT64 || hdr->type == NODE_SYSCALL_LSTAT64) &&
+			 hdr->nargs == 3) {
 			unsigned long long path, statbuf;
 			long long res;
 			__builtin_memcpy(&path, payload, sizeof(path));
 			__builtin_memcpy(&statbuf, payload + lengths[0], sizeof(statbuf));
 			__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
-			fprintf(out, "lstat(path=0x%llx, statbuf=0x%llx, res=%lld)", path, statbuf, res);
-		} else if(hdr->type == NODE_SYSCALL_MMAP && hdr->nargs == 7) {
+			fprintf(out,
+				"%s(path=0x%llx, statbuf=0x%llx, res=%lld)",
+				hdr->type == NODE_SYSCALL_STAT ? "stat" :
+				(hdr->type == NODE_SYSCALL_STAT64 ? "stat64" :
+				 (hdr->type == NODE_SYSCALL_LSTAT64 ? "lstat64" : "lstat")),
+				path,
+				statbuf,
+				res);
+		} else if((hdr->type == NODE_SYSCALL_MMAP || hdr->type == NODE_SYSCALL_MMAP2) && hdr->nargs == 7) {
 			unsigned long long addr, len, offset;
 			unsigned int prot, flags;
 			long long fd, res;
@@ -3676,7 +3926,16 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 			__builtin_memcpy(&fd, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(fd));
 			__builtin_memcpy(&offset, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3] + lengths[4], sizeof(offset));
 			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3] + lengths[4] + lengths[5], sizeof(res));
-			fprintf(out, "mmap(addr=0x%llx, len=%llu, prot=%u, flags=%u, fd=%lld, offset=%llu, res=%lld)", addr, len, prot, flags, fd, offset, res);
+			fprintf(out,
+				"%s(addr=0x%llx, len=%llu, prot=%u, flags=%u, fd=%lld, offset=%llu, res=%lld)",
+				hdr->type == NODE_SYSCALL_MMAP2 ? "mmap2" : "mmap",
+				addr,
+				len,
+				prot,
+				flags,
+				fd,
+				offset,
+				res);
 		} else if(hdr->type == NODE_SYSCALL_MPROTECT && hdr->nargs == 4) {
 			unsigned long long addr, len;
 			unsigned int prot;
@@ -3938,14 +4197,14 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 			fprintf(out, ", newdir=%lld, newpath=", newdir);
 			nod_write_data_encoded(out, newpath, lengths[4], 0);
 			fprintf(out, ", flags=0x%x)", flags);
-		} else if(hdr->type == NODE_SYSCALL_UNLINK_2 && hdr->nargs == 2) {
+		} else if((hdr->type == NODE_SYSCALL_UNLINK_2 || hdr->type == NODE_SYSCALL_UNLINK) && hdr->nargs == 2) {
 			long long res;
 			const unsigned char *path = payload + lengths[0];
 			__builtin_memcpy(&res, payload, sizeof(res));
 			fprintf(out, "unlink(res=%lld, path=", res);
 			nod_write_data_encoded(out, path, lengths[1], 0);
 			fputc(')', out);
-		} else if(hdr->type == NODE_SYSCALL_UNLINKAT_2 && hdr->nargs == 4) {
+		} else if((hdr->type == NODE_SYSCALL_UNLINKAT_2 || hdr->type == NODE_SYSCALL_UNLINKAT) && hdr->nargs == 4) {
 			long long res;
 			long long dirfd;
 			unsigned int flags;
@@ -4223,7 +4482,8 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 			flags2,
 			NOD_BPF_COMM_LEN,
 			comm);
-	} else if((hdr->type == NODE_SYSCALL_CLONE_20 ||
+	} else if((hdr->type == NODE_SYSCALL_CLONE_11 ||
+		   hdr->type == NODE_SYSCALL_CLONE_20 ||
 		   hdr->type == NODE_SYSCALL_FORK_20 ||
 		   hdr->type == NODE_SYSCALL_VFORK_20 ||
 		   hdr->type == NODE_SYSCALL_CLONE3) &&
@@ -4258,7 +4518,8 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 		__builtin_memcpy(&gid, payload + NOD_USER_CLONE_GID_OFF, sizeof(gid));
 		fprintf(out,
 			"%s(res=%lld, exe=%s, args=%s, tid=%u, pid=%u, ptid=%u, fdlimit=%lld, maj=%llu, min=%llu, vm=%u, rss=%u, flags=0x%llx, uid=%u, gid=%u, comm=%.*s)",
-			hdr->type == NODE_SYSCALL_CLONE_20   ? "clone"
+			hdr->type == NODE_SYSCALL_CLONE_11   ? "clone"
+			: hdr->type == NODE_SYSCALL_CLONE_20 ? "clone"
 			: hdr->type == NODE_SYSCALL_FORK_20  ? "fork"
 			: hdr->type == NODE_SYSCALL_VFORK_20 ? "vfork"
 							     : "clone3",

@@ -23,6 +23,8 @@ enum nod_bpf_enter_action {
 	NOD_BPF_ENTER_ACCEPT,
 	NOD_BPF_ENTER_SENDTO,
 	NOD_BPF_ENTER_RECVFROM,
+	NOD_BPF_ENTER_SEND,
+	NOD_BPF_ENTER_RECV,
 	NOD_BPF_ENTER_SENDMSG,
 	NOD_BPF_ENTER_RECVMSG,
 	NOD_BPF_ENTER_SETSOCKOPT,
@@ -214,6 +216,13 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 		out->exit_action = NOD_BPF_EXIT_LSEEK;
 		return true;
 #endif
+#ifdef __NR_llseek
+	case __NR_llseek:
+		out->event_type = NODE_SYSCALL_LLSEEK;
+		out->enter_action = NOD_BPF_ENTER_LSEEK;
+		out->exit_action = NOD_BPF_EXIT_LSEEK;
+		return true;
+#endif
 #ifdef __NR_epoll_wait
 	case __NR_epoll_wait:
 		out->event_type = NODE_SYSCALL_EPOLLWAIT;
@@ -319,6 +328,13 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 		out->exit_action = NOD_BPF_EXIT_SEND_RECV;
 		return true;
 #endif
+#ifdef __NR_send
+	case __NR_send:
+		out->event_type = NODE_SOCKET_SEND;
+		out->enter_action = NOD_BPF_ENTER_SEND;
+		out->exit_action = NOD_BPF_EXIT_SEND_RECV;
+		return true;
+#endif
 #ifdef __NR_sendmsg
 	case __NR_sendmsg:
 		out->event_type = NODE_SOCKET_SENDMSG;
@@ -337,6 +353,13 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 	case __NR_recvfrom:
 		out->event_type = NODE_SOCKET_RECVFROM;
 		out->enter_action = NOD_BPF_ENTER_RECVFROM;
+		out->exit_action = NOD_BPF_EXIT_SEND_RECV;
+		return true;
+#endif
+#ifdef __NR_recv
+	case __NR_recv:
+		out->event_type = NODE_SOCKET_RECV;
+		out->enter_action = NOD_BPF_ENTER_RECV;
 		out->exit_action = NOD_BPF_EXIT_SEND_RECV;
 		return true;
 #endif
@@ -398,7 +421,7 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 #endif
 #ifdef __NR_clone
 	case __NR_clone:
-		out->event_type = NODE_SYSCALL_CLONE_20;
+		out->event_type = NODE_SYSCALL_CLONE_11;
 		out->enter_action = NOD_BPF_ENTER_CLONE;
 		out->exit_action = NOD_BPF_EXIT_CLONE;
 		return true;
@@ -433,7 +456,7 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 #endif
 #ifdef __NR_fstat64
 	case __NR_fstat64:
-		out->event_type = NODE_SYSCALL_FSTAT;
+		out->event_type = NODE_SYSCALL_FSTAT64;
 		out->enter_action = NOD_BPF_ENTER_FSTAT;
 		out->exit_action = NOD_BPF_EXIT_FSTAT;
 		return true;
@@ -489,14 +512,14 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 #endif
 #ifdef __NR_unlink
 	case __NR_unlink:
-		out->event_type = NODE_SYSCALL_UNLINK_2;
+		out->event_type = NODE_SYSCALL_UNLINK;
 		out->enter_action = NOD_BPF_ENTER_UNLINK;
 		out->exit_action = NOD_BPF_EXIT_UNLINK;
 		return true;
 #endif
 #ifdef __NR_unlinkat
 	case __NR_unlinkat:
-		out->event_type = NODE_SYSCALL_UNLINKAT_2;
+		out->event_type = NODE_SYSCALL_UNLINKAT;
 		out->enter_action = NOD_BPF_ENTER_UNLINK;
 		out->exit_action = NOD_BPF_EXIT_UNLINK;
 		return true;
@@ -1176,29 +1199,29 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 #ifdef __NR_readv
 	case __NR_readv:
 		out->event_type = NODE_SYSCALL_READV;
-		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
-		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		out->enter_action = NOD_BPF_ENTER_RW;
+		out->exit_action = NOD_BPF_EXIT_RW;
 		return true;
 #endif
 #ifdef __NR_writev
 	case __NR_writev:
 		out->event_type = NODE_SYSCALL_WRITEV;
-		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
-		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		out->enter_action = NOD_BPF_ENTER_RW;
+		out->exit_action = NOD_BPF_EXIT_RW;
 		return true;
 #endif
 #ifdef __NR_preadv
 	case __NR_preadv:
 		out->event_type = NODE_SYSCALL_PREADV;
-		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
-		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		out->enter_action = NOD_BPF_ENTER_RW;
+		out->exit_action = NOD_BPF_EXIT_RW;
 		return true;
 #endif
 #ifdef __NR_pwritev
 	case __NR_pwritev:
 		out->event_type = NODE_SYSCALL_PWRITEV;
-		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
-		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		out->enter_action = NOD_BPF_ENTER_RW;
+		out->exit_action = NOD_BPF_EXIT_RW;
 		return true;
 #endif
 #ifdef __NR_splice
@@ -1341,6 +1364,13 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
 		return true;
 #endif
+#ifdef __NR_umount
+	case __NR_umount:
+		out->event_type = NODE_SYSCALL_UMOUNT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
 #ifdef __NR_ptrace
 	case __NR_ptrace:
 		out->event_type = NODE_SYSCALL_PTRACE;
@@ -1355,9 +1385,37 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
 		return true;
 #endif
+#ifdef __NR_stat
+	case __NR_stat:
+		out->event_type = NODE_SYSCALL_STAT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_stat64
+	case __NR_stat64:
+		out->event_type = NODE_SYSCALL_STAT64;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_lstat64
+	case __NR_lstat64:
+		out->event_type = NODE_SYSCALL_LSTAT64;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
 #ifdef __NR_mmap
 	case __NR_mmap:
 		out->event_type = NODE_SYSCALL_MMAP;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_mmap2
+	case __NR_mmap2:
+		out->event_type = NODE_SYSCALL_MMAP2;
 		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
 		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
 		return true;

@@ -164,6 +164,32 @@ static __always_inline void nod_bpf_store_recvfrom_args(struct nod_bpf_sys_enter
 	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
 }
 
+static __always_inline void nod_bpf_store_send_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_net_args args = {};
+	uint32_t key = nod_bpf_tid();
+
+	args.event_type = NODE_SOCKET_SEND;
+	args.fd = (int)ctx->args[0];
+	args.buf_ptr = (unsigned long long)ctx->args[1];
+	args.arg0 = (unsigned int)ctx->args[2];
+	args.arg1 = (unsigned int)ctx->args[3];
+	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
+}
+
+static __always_inline void nod_bpf_store_recv_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_net_args args = {};
+	uint32_t key = nod_bpf_tid();
+
+	args.event_type = NODE_SOCKET_RECV;
+	args.fd = (int)ctx->args[0];
+	args.buf_ptr = (unsigned long long)ctx->args[1];
+	args.arg0 = (unsigned int)ctx->args[2];
+	args.arg1 = (unsigned int)ctx->args[3];
+	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
+}
+
 static __always_inline void nod_bpf_store_sendmsg_args(struct nod_bpf_sys_enter_args *ctx)
 {
 	struct nod_bpf_net_args args = {};
@@ -662,7 +688,8 @@ static __always_inline void nod_bpf_emit_sendto_or_recvfrom_event(long ret)
 		return;
 	}
 
-	if(args->event_type != NODE_SOCKET_SENDTO && args->event_type != NODE_SOCKET_RECVFROM) {
+	if(args->event_type != NODE_SOCKET_SENDTO && args->event_type != NODE_SOCKET_RECVFROM &&
+	   args->event_type != NODE_SOCKET_SEND && args->event_type != NODE_SOCKET_RECV) {
 		nod_bpf_count_skipped();
 		goto out;
 	}
@@ -673,6 +700,9 @@ static __always_inline void nod_bpf_emit_sendto_or_recvfrom_event(long ret)
 	slot_len = nod_bpf_data_slot_len();
 
 	hdr = (struct nod_event_hdr *)scratch->data;
+	if(args->event_type == NODE_SOCKET_SEND || args->event_type == NODE_SOCKET_RECV) {
+		nargs = 4;
+	}
 	lengths = (unsigned short *)(scratch->data + sizeof(*hdr));
 	payload = scratch->data + sizeof(*hdr) + nargs * sizeof(*lengths);
 
@@ -700,7 +730,7 @@ static __always_inline void nod_bpf_emit_sendto_or_recvfrom_event(long ret)
 			data_len = 0;
 		}
 		lengths[4] = (unsigned short)data_len;
-	} else {
+	} else if(args->event_type == NODE_SOCKET_RECVFROM) {
 		*(long long *)(payload + 0) = args->fd;
 		lengths[0] = sizeof(long long);
 		*(unsigned int *)(payload + 8) = args->arg0;
@@ -717,6 +747,19 @@ static __always_inline void nod_bpf_emit_sendto_or_recvfrom_event(long ret)
 		addrlen = nod_bpf_read_socklen_from_user(args->addrlen_ptr);
 		nod_bpf_fill_netaddr_from_user(dst, args->addr_ptr, addrlen);
 		lengths[4] = sizeof(struct nod_bpf_net_sockaddr);
+	} else {
+		*(long long *)(payload + 0) = args->fd;
+		lengths[0] = sizeof(long long);
+		*(unsigned int *)(payload + 8) = args->arg0;
+		lengths[1] = sizeof(unsigned int);
+		*(long long *)(payload + 12) = ret;
+		lengths[2] = sizeof(long long);
+		fixed_data_off = 20;
+		data_len = nod_bpf_net_snaplen(ret, args->arg0, slot_len);
+		if(nod_bpf_prefer_integrity()) {
+			data_len = 0;
+		}
+		lengths[3] = (unsigned short)data_len;
 	}
 
 #pragma unroll
@@ -735,9 +778,11 @@ static __always_inline void nod_bpf_emit_sendto_or_recvfrom_event(long ret)
 
 	if(args->event_type == NODE_SOCKET_SENDTO) {
 		event_size = sizeof(*hdr) + nargs * sizeof(*lengths) + fixed_data_off + slot_len;
-	} else {
+	} else if(args->event_type == NODE_SOCKET_RECVFROM) {
 		event_size = sizeof(*hdr) + nargs * sizeof(*lengths) + fixed_data_off +
 			     slot_len + sizeof(struct nod_bpf_net_sockaddr);
+	} else {
+		event_size = sizeof(*hdr) + nargs * sizeof(*lengths) + fixed_data_off + slot_len;
 	}
 	hdr->len = event_size;
 	if(nod_bpf_emit_event_data(scratch->data, event_size) != NOD_BPF_EMIT_OK) {
