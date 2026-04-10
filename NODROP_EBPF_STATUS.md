@@ -2326,3 +2326,748 @@ cd /root/bpf2/nodrop_bpf/build/bpf_framework
 1. `dup/dup2/dup3`
 2. `lseek`
 3. `poll/ppoll/epoll_wait`（先做基础参数版本）
+
+## 59. 事件覆盖补全第三批：`dup*` / `lseek`（2026-04-10）
+
+目标:
+- 补齐文件描述符类高频事件，继续降低 `syscall(ID=...)` 退化输出比例。
+
+本次实现:
+- 新增并接入事件:
+  - `NODE_SYSCALL_DUP = 62`
+  - `NODE_SYSCALL_LSEEK = 43`
+- 分发表接入:
+  - `dup/dup2/dup3 -> NODE_SYSCALL_DUP`
+  - `lseek -> NODE_SYSCALL_LSEEK`
+- 内核态链路:
+  - `maps.h`: 新增 `inflight_dup` / `inflight_lseek`
+  - `fs.h`: 新增 `store/emit`:
+    - `dup(fd,res)`（按 nodrop 事件语义输出 2 参）
+    - `lseek(fd,offset,whence,res)`（4 参）
+  - `helpers.h`: 新增线程退出时 inflight 清理
+  - `event_abi.h`: 参数个数补齐（`dup=2`, `lseek=4`）
+  - `nodrop.bpf.c`: enter/exit dispatch 接入
+- 用户态解析:
+  - `monitor_compat.c` text/jsonl 全部补齐 `dup` / `lseek`
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+```bash
+cd /root/bpf2/nodrop_bpf/build/bpf_framework
+./nodrop --live --duration-sec 6
+```
+- 在 `/tmp/nodrop_bpf/*.buf` 实际看到:
+  - `dup(fd=3, res=4)`
+  - `lseek(fd=3, offset=10, whence=0, res=10)`
+
+覆盖状态（以当前 eBPF 定义事件集为准）:
+- `shared_defs.h` 中已定义事件已全部接入采集/解析主链路（不含 `NODE_GENERIC` 兜底项）。
+
+下一步:
+1. `poll/ppoll/epoll_wait`（先做基础参数版）
+2. `recvmsg/sendmsg`（网络覆盖继续）
+
+## 60. 事件覆盖补全第四批：`poll` / `ppoll` / `epoll_wait`（2026-04-10）
+
+目标:
+- 补齐高频等待类 syscall，继续减少 generic 事件占比。
+
+本次实现（基础参数版）:
+- 新增并接入事件:
+  - `NODE_SYSCALL_EPOLLWAIT = 40`
+  - `NODE_SYSCALL_POLL = 41`
+  - `NODE_SYSCALL_PPOLL = 118`
+- 分发表接入:
+  - `__NR_epoll_wait -> NODE_SYSCALL_EPOLLWAIT`
+  - `__NR_poll -> NODE_SYSCALL_POLL`
+  - `__NR_ppoll -> NODE_SYSCALL_PPOLL`
+- 内核态链路:
+  - `maps.h`: 新增 `inflight_epollwait` / `inflight_poll` / `inflight_ppoll`
+  - `fs.h`: 新增 enter 缓存 + exit emit
+  - `helpers.h`: 新增线程退出 cleanup
+  - `event_abi.h`: 参数个数接入（`epoll_wait=2`, `poll=3`, `ppoll=4`)
+  - `nodrop.bpf.c`: enter/exit dispatch 接入
+- 用户态解析:
+  - `monitor_compat.c` text/jsonl 全部补齐:
+    - `epoll_wait(maxevents=..., res=...)`
+    - `poll(nfds=..., timeout=..., res=...)`
+    - `ppoll(nfds=..., timeout_ptr=..., sigmask_ptr=..., res=...)`
+
+说明（当前边界）:
+- 这是“基础参数版”，暂未实现 nodrop kmodule 那种 `fdlist` 前后态展开。
+- 先保证覆盖与可读性，再在后续批次补 `fdlist` 语义。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+```bash
+cd /root/bpf2/nodrop_bpf/build/bpf_framework
+./nodrop --live --duration-sec 6
+```
+- 在 `/tmp/nodrop_bpf/*.buf` 实际看到:
+  - `poll(nfds=..., timeout=..., res=...)`
+  - `epoll_wait(maxevents=..., res=...)`
+  - `ppoll(nfds=..., timeout_ptr=0x..., sigmask_ptr=0x..., res=...)`
+
+下一步:
+1. `sendmsg/recvmsg`
+2. `getsockopt/setsockopt`
+3. `fdlist` 精细化（`poll/ppoll` 深化）
+
+## 61. 事件覆盖补全第五批：`sendmsg` / `recvmsg`（2026-04-10）
+
+目标:
+- 补齐 socket 消息接口主事件，减少网络场景中的 generic 输出。
+
+本次实现（基础可用版）:
+- 新增并接入事件:
+  - `NODE_SOCKET_SENDMSG = 25`
+  - `NODE_SOCKET_RECVMSG = 27`
+- 分发表接入:
+  - `__NR_sendmsg -> NODE_SOCKET_SENDMSG`
+  - `__NR_recvmsg -> NODE_SOCKET_RECVMSG`
+- 内核态链路:
+  - `net.h`:
+    - enter: 读取 `msghdr` 第一个 `iovec`，缓存 `fd/buf_ptr/size`
+    - exit: 发出固定 data 槽位事件
+  - `event_abi.h`: 当前定义为 4 参
+    - `sendmsg(fd,size,res,data)`
+    - `recvmsg(fd,res,size,data)`
+  - `nodrop.bpf.c`: enter/exit dispatch 接入
+- 用户态解析:
+  - `monitor_compat.c` text/jsonl 全部补齐 `sendmsg/recvmsg`
+
+说明（当前边界）:
+- 当前实现只读取首个 iov（`iovec[0]`）作为 data 来源。
+- 暂未补齐 nodrop kmodule 的完整 tuple/多 iov 聚合语义。
+- 目标是先可采可用，后续再做语义深化。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+```bash
+cd /root/bpf2/nodrop_bpf/build/bpf_framework
+./nodrop --live --duration-sec 6
+```
+- 使用 `socket.socketpair()` + `sendmsg/recvmsg` 触发，日志中看到:
+  - `sendmsg(fd=3, size=13, res=13, data=hello-sendmsg)`
+  - `recvmsg(fd=4, size=13, res=13, data=hello-sendmsg)`
+
+下一步:
+1. `getsockopt/setsockopt`
+2. `sendmmsg/recvmmsg`
+3. `sendmsg/recvmsg` 语义深化（多 iov + tuple）
+
+## 62. 事件覆盖补全第六批：`setsockopt` / `getsockopt`（2026-04-10）
+
+目标:
+- 补齐 socket 选项操作主链路，进一步减少网络侧 generic 事件。
+
+本次实现（基础可用版）:
+- 新增并接入事件:
+  - `NODE_SOCKET_SETSOCKOPT = 23`
+  - `NODE_SOCKET_GETSOCKOPT = 24`
+- 分发表接入:
+  - `__NR_setsockopt -> NODE_SOCKET_SETSOCKOPT`
+  - `__NR_getsockopt -> NODE_SOCKET_GETSOCKOPT`
+- 内核态链路:
+  - `net.h`:
+    - enter: 缓存 `fd/level/optname/optval_ptr/optlen(or optlen_ptr)`
+    - exit: 生成固定 data 槽事件（verifier 友好）
+  - `event_abi.h`: 6 参事件格式
+    - `setsockopt(fd, level, optname, val, optlen, res)`
+    - `getsockopt(fd, level, optname, val, optlen, res)`
+  - `nodrop.bpf.c`: enter/exit dispatch 接入
+- 用户态解析:
+  - `monitor_compat.c` text/jsonl 全部补齐
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+```bash
+cd /root/bpf2/nodrop_bpf/build/bpf_framework
+./nodrop --live --duration-sec 6
+```
+- 触发 `setsockopt/getsockopt` 后，在 `/tmp/nodrop_bpf/*.buf` 看到:
+  - `setsockopt(fd=..., level=..., optname=..., optlen=..., res=..., data=...)`
+  - `getsockopt(fd=..., level=..., optname=..., optlen=..., res=..., data=...)`
+
+说明（当前边界）:
+- 当前为基础参数版，`val` 走固定 snaplen 槽位。
+- 复杂 `sockopt` 动态解码（按 level/optname 特化）后续再补。
+
+下一步:
+1. `sendmmsg/recvmmsg`
+2. `socketpair/getsockname/getpeername`
+3. `sockopt` 动态参数语义细化
+
+## 63. 事件覆盖补全第七批：`sendmmsg` / `recvmmsg`（2026-04-10）
+
+目标:
+- 补齐多消息 socket API 事件，覆盖 send/recv 消息族剩余主分支。
+
+本次实现（基础可用版）:
+- 新增并接入事件:
+  - `NODE_SOCKET_SENDMMSG = 26`
+  - `NODE_SOCKET_RECVMMSG = 28`
+- 分发表接入:
+  - `__NR_sendmmsg -> NODE_SOCKET_SENDMMSG`
+  - `__NR_recvmmsg -> NODE_SOCKET_RECVMMSG`
+- 内核态链路:
+  - `net.h`:
+    - enter: 读取 `msgvec[0]` 的 `msghdr/iovec[0]`，缓存 `fd/vlen/flags/buf_ptr/size_hint`
+    - exit: 固定 data 槽位发事件（verifier 友好）
+  - `event_abi.h`: 当前定义为 5 参
+    - `sendmmsg(fd, vlen, flags, res, data)`
+    - `recvmmsg(fd, vlen, flags, res, data)`
+  - `nodrop.bpf.c`: enter/exit dispatch 接入
+- 用户态解析:
+  - `monitor_compat.c` text/jsonl 全部补齐 `sendmmsg/recvmmsg`
+
+说明（当前边界）:
+- 当前仅解析 `msgvec[0]` + `iov[0]`，用于先把功能链路打通。
+- `recvmmsg` 的 data 目前按 enter 时 `iov_len` 读第一段，后续可做 `msg_len` 精确化。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+- 使用 `socketpair(AF_UNIX, SOCK_DGRAM)` + `sendmmsg/recvmmsg` 最小触发程序。
+- 在 `/tmp/nodrop_bpf/*.buf` 实际看到:
+  - `sendmmsg(fd=3, vlen=1, flags=0x0, res=1, data=hello-mmsg)`
+  - `recvmmsg(fd=4, vlen=1, flags=0x0, res=1, data=...)`
+
+下一步:
+1. `socketpair/getsockname/getpeername`
+2. `sendmmsg/recvmmsg` 语义深化（多 msg 聚合）
+3. `sockopt` 动态参数语义细化
+
+## 64. 事件覆盖补全第八批（一次完成 5 组）：`socket-name/socketpair + fstat + cwd/chdir + signal + flock`（2026-04-10）
+
+目标:
+- 按“先功能覆盖”的优先级，一次性补齐 5 组高频 syscall 事件链路（内核采集 + 用户态格式化）。
+
+本次实现:
+- 事件 ID 与 ABI:
+  - `NODE_SOCKET_GETSOCKNAME=20`, `NODE_SOCKET_GETPEERNAME=21`, `NODE_SOCKET_SOCKETPAIR=22`
+  - `NODE_SYSCALL_FSTAT=36`
+  - `NODE_SYSCALL_GETCWD=46`, `NODE_SYSCALL_CHDIR=47`, `NODE_SYSCALL_FCHDIR=48`
+  - `NODE_SYSCALL_KILL=64`, `NODE_SYSCALL_TKILL=65`, `NODE_SYSCALL_TGKILL=66`
+  - `NODE_SYSCALL_FLOCK=113`
+  - `event_abi.h` 参数个数同步补齐（3/8/2/2/2/3/3/4/3）
+- 内核态（eBPF）:
+  - `syscall_table.h` 增加 enter/exit action 并映射 syscall:
+    - `getsockname/getpeername/socketpair`
+    - `fstat(/fstat64)`
+    - `getcwd/chdir/fchdir`
+    - `kill/tkill/tgkill`
+    - `flock`
+  - `maps.h` 增加通用 inflight: `inflight_misc`（承载 fs/signal/lock 临时参数）
+  - `fillers/net.h`:
+    - 新增 `store_getname_args`, `emit_getname_event`
+    - 新增 `store_socketpair_args`, `emit_socketpair_event`
+  - `fillers/fs.h`:
+    - 新增 `fstat/getcwd/chdir/fchdir/flock` 的 store+emit
+  - `fillers/process.h`:
+    - 新增 `kill/tkill/tgkill` 的 store+emit
+  - `nodrop.bpf.c`:
+    - enter/exit dispatch 全部接入以上新 action
+- 用户态解析:
+  - `monitor_compat.c` 的 `text` / `jsonl` 两套输出都补齐:
+    - `socketpair(...)`, `getsockname(...)`, `getpeername(...)`
+    - `fstat(...)`
+    - `getcwd(...)`, `chdir(...)`, `fchdir(...)`
+    - `kill(...)`, `tkill(...)`, `tgkill(...)`
+    - `flock(...)`
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+- 使用最小触发程序 `/tmp/nodrop_5groups_test`，在 live 模式实际采集到以下日志（同一 tid 文件）:
+  - `socketpair(domain=1, type=1, proto=0, res=0, fd1=3, fd2=4)`
+  - `getsockname(fd=3, res=0, addr=unix:@)`
+  - `getpeername(fd=3, res=0, addr=unix:@)`
+  - `fstat(fd=5, res=0)`
+  - `getcwd(res=11, path=/root/bpf2 )`
+  - `chdir(res=0, path=/tmp )`
+  - `fchdir(fd=6, res=0)`
+  - `kill(pid=..., sig=0, res=0)`
+  - `tkill(tid=..., sig=0, res=0)`
+  - `tgkill(tgid=..., tid=..., sig=0, res=0)`
+  - `flock(fd=5, operation=0x1, res=0)`
+
+说明:
+- 这批是“功能先到位”版本，已满足采集和可读输出。
+- 后续语义深化（例如 socket address 更丰富字段）可在不改主链路的前提下迭代。
+
+## 65. 事件覆盖补全第九批（继续 5 组）：`uid/gid + getdents + chmod + mkdir + link/unlink`（2026-04-10）
+
+目标:
+- 延续“每轮补 5 组”的节奏，优先把 nodrop 论文/源码中的核心文件与身份类 syscall 覆盖补上。
+
+本次实现:
+- 新增并接入事件 ID（`shared_defs.h`）:
+  - 身份类: `GETUID/GETEUID/GETGID/GETEGID/GETRESUID/GETRESGID`
+  - 目录项: `GETDENTS/GETDENTS64`
+  - 权限: `CHMOD/FCHMOD/FCHMODAT`
+  - 目录: `MKDIR_2/MKDIRAT`
+  - 链接删除: `LINK_2/LINKAT_2/UNLINK_2/UNLINKAT_2`
+- `event_abi.h`:
+  - 参数个数按 kmodule 语义补齐（1/2/3/4/6 等）。
+- 内核态:
+  - `syscall_table.h`: 新增上述 syscall 到 `event_type + enter/exit action` 的映射。
+  - `nodrop.bpf.c`: enter/exit dispatch 完整接入。
+  - `maps.h`: `inflight_misc` 扩展 `ptr2`（用于 `getresuid/getresgid` 三指针）。
+  - `fillers/process.h`:
+    - 新增 `getresuid/getresgid` 采集与 emit。
+    - 新增 `getuid/getgid/...` 1 参数 emit。
+  - `fillers/fs.h`:
+    - 新增 `getdents/getdents64`、`chmod/fchmod/fchmodat`、
+      `mkdir/mkdirat`、`link/linkat`、`unlink/unlinkat` 的 store/emit。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 全部补齐上述事件解析。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+- 触发程序 `/tmp/nodrop_batch9_test` 实测在目标 tid 日志中出现:
+  - `getuid/geteuid/getgid/getegid/getresuid/getresgid`
+  - `getdents/getdents64`
+  - `chmod/fchmod/fchmodat`
+  - `mkdir/mkdirat`
+  - `link/linkat/unlink/unlinkat`
+
+过渡说明（已明确标注）:
+- 本批次中路径参数当前为 verifier 友好的过渡实现，日志里显示为 `(path)` 占位。
+- 这是为了先保证“事件链路可加载、可运行、可统计”。
+- 后续会把 `path` 从占位升级为真实路径（固定槽或分段读取方案），不改变事件 ID 与主流程。
+
+## 66. 事件覆盖补全第十批（继续推进）：`set* 身份/会话组`（2026-04-10）
+
+目标:
+- 继续补 nodrop 已实现事件，优先推进“无路径依赖、低风险”系统调用。
+
+本次落地（已验证）:
+- 新增并跑通:
+  - `setuid` / `setgid`
+  - `setresuid` / `setresgid`
+  - `setpgid` / `setsid`
+- 覆盖链路:
+  - `shared_defs.h` 增加事件 ID
+  - `event_abi.h` 增加参数定义
+  - `syscall_table.h` 映射 syscall -> event/action
+  - `process.h` 新增 store/emit
+  - `nodrop.bpf.c` 新增 enter/exit dispatch
+  - `monitor_compat.c` text/jsonl 解析补齐
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+- 最小触发程序 `/tmp/nodrop_batch10_small` 真实日志命中:
+  - `setuid(uid=0, res=0)`
+  - `setgid(gid=0, res=0)`
+  - `setresuid(ruid=0, euid=0, suid=0, res=0)`
+  - `setresgid(rgid=0, egid=0, sgid=0, res=0)`
+  - `setpgid(pid=0, pgid=0, res=0)`
+  - `setsid(res=-1)`（该次调用返回失败也被正确采集）
+
+工程说明（重要）:
+- 同轮原计划还包含 `pipe/eventfd/signalfd/timerfd/futex/setns/unshare`。
+- 一次性接入后触发了 eBPF verifier 的 `jump out of range`（`handle_sys_exit` 体积超限）。
+- 为保持“可运行优先”，本次先保留已通过子集，其余项拆分到下一批按“分组小步 + 子程序化”继续补。
+
+## 67. 事件覆盖补全第十一批：`pipe/eventfd/timerfd_create/futex`（2026-04-10）
+
+目标:
+- 承接上一批拆分项，继续补 IPC/时间类高频事件，同时确保程序可加载。
+
+本次实现:
+- 接入并启用 syscall 映射:
+  - `pipe/pipe2 -> NODE_SYSCALL_PIPE`
+  - `eventfd/eventfd2 -> NODE_SYSCALL_EVENTFD`
+  - `timerfd_create -> NODE_SYSCALL_TIMERFD_CREATE`
+  - `futex -> NODE_SYSCALL_FUTEX`
+- 内核态:
+  - `syscall_table.h` 补映射
+  - `nodrop.bpf.c` enter/exit dispatch 补分支
+  - `process.h` 复用已实现的 store/emit，并将上述新 `emit_*` 调整为 `__noinline`
+- 用户态:
+  - `monitor_compat.c` text/jsonl 已支持这 4 个事件解析
+
+关键工程修复:
+- 之前出现 verifier 报错: `jump out of range`（`handle_sys_exit` 指令跳转超范围）。
+- 本批通过将新增 emit 路径子程序化（`__noinline`）降低主程序体积，恢复可加载。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch11_test` 在目标 tid 日志命中:
+  - `pipe(res=0, fd1=3, fd2=4, ino=0)`
+  - `eventfd(initval=0, flags=0x800, res=5)`
+  - `timerfd_create(clockid=1, flags=0x800, res=6)`
+  - `futex(addr=0x..., op=0x1, val=1, res=0)`
+
+下一步:
+1. `signalfd`（单独一批）
+2. `setns/unshare`（单独一批）
+3. 如需继续压缩程序体积：把更多重路径 `emit_*` 分组为 `__noinline`
+
+## 68. 事件覆盖补全第十二批：`signalfd + setns + unshare`（2026-04-10）
+
+目标:
+- 完成第 67 节剩余子项，把进程命名空间与信号 fd 相关事件接入并运行验证。
+
+本次实现:
+- 映射接入:
+  - `signalfd/signalfd4 -> NODE_SYSCALL_SIGNALFD`
+  - `setns -> NODE_SYSCALL_SETNS`
+  - `unshare -> NODE_SYSCALL_UNSHARE`
+- 内核态:
+  - `syscall_table.h` 恢复上述 syscall 映射
+  - `nodrop.bpf.c` 恢复 enter/exit dispatch
+  - `process.h` 对 `emit_signalfd_event / emit_setns_event / emit_unshare_event` 使用 `__noinline`
+- 用户态:
+  - `monitor_compat.c` 已有对应 text/jsonl 解析，无需额外结构改动
+
+工程说明:
+- 这一批之前也曾因为程序体积导致 verifier `jump out of range`。
+- 通过对子路径 emit 函数 `noinline` 子程序化，最终恢复可加载。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch12_test` 目标 tid 日志命中:
+  - `signalfd(fd=-1, mask=0x200, flags=0x800, res=3)`
+  - `setns(fd=-1, nstype=0, res=-9)`
+  - `unshare(flags=0x0, res=0)`
+
+## 69. 事件覆盖补全第十三批：`getrlimit + setrlimit + prlimit64`（2026-04-10）
+
+目标:
+- 继续按“功能优先”补 nodrop 已有核心 syscall 组，补齐 rlimit 管理链路。
+
+本次实现:
+- 新增事件 ID:
+  - `GETRLIMIT`
+  - `SETRLIMIT`
+  - `PRLIMIT`
+- ABI 与映射:
+  - `event_abi.h` 增加参数定义（`get/setrlimit` 4 参数，`prlimit64` 7 参数）
+  - `syscall_table.h` 增加:
+    - `__NR_getrlimit / __NR_ugetrlimit -> GETRLIMIT`
+    - `__NR_setrlimit -> SETRLIMIT`
+    - `__NR_prlimit64 -> PRLIMIT`
+  - enter/exit action 新增 `NOD_BPF_ENTER_RLIMIT/NOD_BPF_EXIT_RLIMIT`、`NOD_BPF_ENTER_PRLIMIT/NOD_BPF_EXIT_PRLIMIT`
+- 内核态:
+  - `process.h` 新增 rlimit/prlimit 的 store + emit 实现
+  - `nodrop.bpf.c` 接入 enter/exit dispatch
+- 用户态:
+  - `monitor_compat.c` text/jsonl 增加:
+    - `getrlimit(resource,res,cur,max)`
+    - `setrlimit(resource,res,cur,max)`
+    - `prlimit64(pid,resource,res,newcur,newmax,oldcur,oldmax)`
+
+关键修复（本批必须项）:
+- 初次接入后触发 verifier 报错:
+  - `handle_sys_exit: jump out of range`
+- 修复方式:
+  - 将 `sys_exit` dispatch 拆分为三个 `__noinline` 子分发函数（`fs/net/proc`），降低单函数跳转跨度与体积。
+- 修复后重新加载成功，运行恢复正常。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch13_test_raw` 日志命中:
+  - `getrlimit(resource=7, res=0, cur=1048576, max=1048576)`
+  - `setrlimit(resource=7, res=0, cur=1048576, max=1048576)`
+  - `prlimit64(pid=<tid>, resource=7, res=0, newcur=1048576, newmax=1048576, oldcur=1048576, oldmax=1048576)`
+
+## 70. 事件覆盖补全第十四批：`getpid + getppid + gettid + getpgrp + getpgid`（2026-04-10）
+
+目标:
+- 再补 5 组 nodrop 常用进程身份/组信息查询调用，继续提升核心覆盖。
+
+本次实现:
+- 新增事件 ID:
+  - `GETPID(102)`
+  - `GETPPID(103)`
+  - `GETTID(104)`
+  - `GETPGRP(105)`
+  - `GETPGID(109)`
+- ABI:
+  - `event_abi.h` 将上述 5 个事件参数个数定义为 `1`（返回值）。
+- syscall 映射:
+  - `syscall_table.h` 补 `__NR_getpid/getppid/gettid/getpgrp/getpgid` 映射到 `GET_IDS` 路径。
+  - 兼容处理: 对 syscall id 增加 `__X32_SYSCALL_BIT` 归一化。
+- 用户态解析:
+  - `monitor_compat.c` text/jsonl 补齐:
+    - `getpid(pid=...)`
+    - `getppid(ppid=...)`
+    - `gettid(tid=...)`
+    - `getpgrp(pgrp=...)`
+    - `getpgid(pgid=...)`
+
+关键修复:
+- 本机验证中发现这 5 个 syscall 在 tracefs 可见，但原 `dispatch_exit` 路径未稳定命中。
+- 为确保功能优先落地，在 `nodrop.bpf.c` 增加 `sys_exit` 快速分支（`nod_bpf_dispatch_exit_fast_getids`），对 syscall 号 `39/110/111/121/186` 直接 emit 对应事件。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch14_asm`（直接触发 `39/110/111/121/186`）目标 tid 日志命中:
+  - `getpid(pid=51377)`
+  - `getppid(ppid=51371)`
+  - `getpgrp(pgrp=51371)`
+  - `getpgid(pgid=51371)`
+  - `gettid(tid=51377)`
+
+## 71. 事件覆盖补全第十五批：`getsid + umask + personality + getpriority + setpriority`（2026-04-10）
+
+目标:
+- 按“每轮补 5 组”继续推进进程控制类 syscall 覆盖，优先参数模型简单、易验证的项。
+
+本次实现:
+- 新增事件 ID:
+  - `GETSID(150)`
+  - `UMASK(151)`
+  - `PERSONALITY(152)`
+  - `GETPRIORITY(153)`
+  - `SETPRIORITY(154)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `getsid`: 2 (`pid,sid`)
+    - `umask`: 2 (`mask,oldmask`)
+    - `personality`: 2 (`persona,oldpersona`)
+    - `getpriority`: 3 (`which,who,prio`)
+    - `setpriority`: 4 (`which,who,prio,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_getsid -> GETSID`
+    - `__NR_umask -> UMASK`
+    - `__NR_personality -> PERSONALITY`
+    - `__NR_getpriority -> GETPRIORITY`
+    - `__NR_setpriority -> SETPRIORITY`
+  - 统一走新 action:
+    - `NOD_BPF_ENTER_PROC_MISC`
+    - `NOD_BPF_EXIT_PROC_MISC`
+- 内核态:
+  - `process.h` 新增:
+    - `nod_bpf_store_proc_misc_args(event_type, ctx)`
+    - `nod_bpf_emit_proc_misc_event(ret)`（`__noinline`）
+  - `nodrop.bpf.c` enter/exit dispatch 接入 `PROC_MISC` 分支。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析与输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch15_test` 目标 tid 日志命中:
+  - `getsid(pid=0, sid=51895)`
+  - `umask(mask=18, oldmask=18)`
+  - `personality(persona=4294967295, oldpersona=0)`
+  - `getpriority(which=0, who=0, prio=20)`
+  - `setpriority(which=0, who=0, prio=0, res=0)`
+
+## 72. 事件覆盖补全第十六批：`getrusage + sched_yield + times + uname + gettimeofday`（2026-04-10）
+
+目标:
+- 继续按“每轮 5 组”补全低风险基础 syscall，优先覆盖可稳定触发、参数模型清晰的系统信息与调度类调用。
+
+本次实现:
+- 新增事件 ID:
+  - `GETRUSAGE(155)`
+  - `SCHED_YIELD(156)`
+  - `TIMES(157)`
+  - `UNAME(158)`
+  - `GETTIMEOFDAY(159)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `getrusage`: 3 (`who,usage_ptr,res`)
+    - `sched_yield`: 1 (`res`)
+    - `times`: 2 (`tms_ptr,ticks`)
+    - `uname`: 2 (`uts_ptr,res`)
+    - `gettimeofday`: 3 (`tv_ptr,tz_ptr,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_getrusage -> GETRUSAGE`
+    - `__NR_sched_yield -> SCHED_YIELD`
+    - `__NR_times -> TIMES`
+    - `__NR_uname -> UNAME`
+    - `__NR_gettimeofday -> GETTIMEOFDAY`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件参数编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析与输出。
+
+说明:
+- 初稿曾选 `nice`，但本机 `x86_64` 下无 `__NR_nice`（不可映射），已改为 `getrusage`，保持“5 组可运行可验证”目标不变。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含内核 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch16_test` 目标 tid 日志命中:
+  - `getrusage(who=0, usage=0x..., res=0)`
+  - `sched_yield(res=0)`
+  - `times(buf=0x..., ticks=...)`
+  - `uname(buf=0x..., res=0)`
+  - `gettimeofday(tv=0x..., tz=0x..., res=0)`
+
+## 73. 事件覆盖补全第十七批：`getrandom + nanosleep + clock_gettime + clock_getres + time`（2026-04-10）
+
+目标:
+- 继续按“每轮 5 组”推进事件覆盖，补齐时间/随机相关常用 syscall。
+
+本次实现:
+- 新增事件 ID:
+  - `GETRANDOM(160)`
+  - `NANOSLEEP(161)`
+  - `CLOCK_GETTIME(162)`
+  - `CLOCK_GETRES(163)`
+  - `TIME(164)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `getrandom`: 4 (`buf,size,flags,res`)
+    - `nanosleep`: 3 (`req_ptr,rem_ptr,res`)
+    - `clock_gettime`: 3 (`clockid,tp_ptr,res`)
+    - `clock_getres`: 3 (`clockid,tp_ptr,res`)
+    - `time`: 2 (`tloc_ptr,sec`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_getrandom -> GETRANDOM`
+    - `__NR_nanosleep -> NANOSLEEP`
+    - `__NR_clock_gettime -> CLOCK_GETTIME`
+    - `__NR_clock_getres -> CLOCK_GETRES`
+    - `__NR_time -> TIME`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch17_test` 目标 tid 日志命中:
+  - `getrandom(buf=0x..., size=8, flags=0, res=8)`
+  - `nanosleep(req=0x..., rem=0x..., res=0)`
+  - `clock_gettime(clockid=0, tp=0x..., res=0)`
+  - `clock_getres(clockid=0, tp=0x..., res=0)`
+  - `time(tloc=0x..., sec=1775833033)`
+
+## 74. 事件覆盖补全第十八批：`fsync + fdatasync + sync + syncfs + statfs`（2026-04-10）
+
+目标:
+- 继续按“每轮 5 组”补齐文件系统一致性相关 syscall。
+
+本次实现:
+- 新增事件 ID:
+  - `FSYNC(165)`
+  - `FDATASYNC(166)`
+  - `SYNC(167)`
+  - `SYNCFS(168)`
+  - `STATFS(169)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `fsync`: 2 (`fd,res`)
+    - `fdatasync`: 2 (`fd,res`)
+    - `sync`: 1 (`res`)
+    - `syncfs`: 2 (`fd,res`)
+    - `statfs`: 3 (`path_ptr,buf_ptr,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_fsync -> FSYNC`
+    - `__NR_fdatasync -> FDATASYNC`
+    - `__NR_sync -> SYNC`
+    - `__NR_syncfs -> SYNCFS`
+    - `__NR_statfs -> STATFS`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证说明:
+- 权限放开后复验通过（`nodrop --live` 可正常加载）。
+- 测试程序 `/tmp/nodrop_batch18_test` 目标 tid 日志命中:
+  - `fsync(fd=3, res=0)`
+  - `fdatasync(fd=3, res=0)`
+  - `sync(res=0)`
+  - `syncfs(fd=3, res=0)`
+  - `statfs(path=0x..., buf=0x..., res=0)`

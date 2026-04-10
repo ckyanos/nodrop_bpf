@@ -32,6 +32,29 @@ struct nod_bpf_sockaddr_un {
 	char path[108];
 };
 
+struct nod_bpf_iovec {
+	unsigned long long iov_base;
+	unsigned long long iov_len;
+};
+
+struct nod_bpf_msghdr {
+	unsigned long long msg_name;
+	unsigned int msg_namelen;
+	unsigned int __pad0;
+	unsigned long long msg_iov;
+	unsigned long long msg_iovlen;
+	unsigned long long msg_control;
+	unsigned long long msg_controllen;
+	unsigned int msg_flags;
+	unsigned int __pad1;
+};
+
+struct nod_bpf_mmsghdr {
+	struct nod_bpf_msghdr msg_hdr;
+	unsigned int msg_len;
+	unsigned int __pad;
+};
+
 struct nod_bpf_net_sockaddr {
 	unsigned short family;
 	unsigned short port_be;
@@ -49,6 +72,32 @@ static __always_inline void nod_bpf_store_socket_args(struct nod_bpf_sys_enter_a
 	args.arg0 = (unsigned int)ctx->args[0];
 	args.arg1 = (unsigned int)ctx->args[1];
 	args.arg2 = (unsigned int)ctx->args[2];
+	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
+}
+
+static __always_inline void nod_bpf_store_getname_args(unsigned short event_type,
+						       struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_net_args args = {};
+	uint32_t key = nod_bpf_tid();
+
+	args.event_type = event_type;
+	args.fd = (int)ctx->args[0];
+	args.addr_ptr = (unsigned long long)ctx->args[1];
+	args.addrlen_ptr = (unsigned long long)ctx->args[2];
+	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
+}
+
+static __always_inline void nod_bpf_store_socketpair_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_net_args args = {};
+	uint32_t key = nod_bpf_tid();
+
+	args.event_type = NODE_SOCKET_SOCKETPAIR;
+	args.arg0 = (unsigned int)ctx->args[0];
+	args.arg1 = (unsigned int)ctx->args[1];
+	args.arg2 = (unsigned int)ctx->args[2];
+	args.addr_ptr = (unsigned long long)ctx->args[3];
 	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
 }
 
@@ -115,6 +164,92 @@ static __always_inline void nod_bpf_store_recvfrom_args(struct nod_bpf_sys_enter
 	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
 }
 
+static __always_inline void nod_bpf_store_sendmsg_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_net_args args = {};
+	struct nod_bpf_msghdr msg = {};
+	struct nod_bpf_iovec iov0 = {};
+	uint32_t key = nod_bpf_tid();
+	unsigned long long msg_ptr = (unsigned long long)ctx->args[1];
+
+	args.event_type = NODE_SOCKET_SENDMSG;
+	args.fd = (int)ctx->args[0];
+	args.arg1 = (unsigned int)ctx->args[2];
+	if(msg_ptr != 0 &&
+	   bpf_probe_read_user(&msg, sizeof(msg), (const void *)msg_ptr) >= 0 &&
+	   msg.msg_iov != 0 && msg.msg_iovlen > 0 &&
+	   bpf_probe_read_user(&iov0, sizeof(iov0), (const void *)msg.msg_iov) >= 0) {
+		args.buf_ptr = iov0.iov_base;
+		args.arg0 = (unsigned int)iov0.iov_len;
+	}
+	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
+}
+
+static __always_inline void nod_bpf_store_recvmsg_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_net_args args = {};
+	struct nod_bpf_msghdr msg = {};
+	struct nod_bpf_iovec iov0 = {};
+	uint32_t key = nod_bpf_tid();
+	unsigned long long msg_ptr = (unsigned long long)ctx->args[1];
+
+	args.event_type = NODE_SOCKET_RECVMSG;
+	args.fd = (int)ctx->args[0];
+	args.arg1 = (unsigned int)ctx->args[2];
+	if(msg_ptr != 0 &&
+	   bpf_probe_read_user(&msg, sizeof(msg), (const void *)msg_ptr) >= 0 &&
+	   msg.msg_iov != 0 && msg.msg_iovlen > 0 &&
+	   bpf_probe_read_user(&iov0, sizeof(iov0), (const void *)msg.msg_iov) >= 0) {
+		args.buf_ptr = iov0.iov_base;
+		args.arg0 = (unsigned int)iov0.iov_len;
+	}
+	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
+}
+
+static __always_inline void nod_bpf_store_sendmmsg_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_net_args args = {};
+	struct nod_bpf_mmsghdr mmsg0 = {};
+	struct nod_bpf_iovec iov0 = {};
+	uint32_t key = nod_bpf_tid();
+	unsigned long long msgvec_ptr = (unsigned long long)ctx->args[1];
+
+	args.event_type = NODE_SOCKET_SENDMMSG;
+	args.fd = (int)ctx->args[0];
+	args.arg0 = (unsigned int)ctx->args[2];
+	args.arg1 = (unsigned int)ctx->args[3];
+	if(msgvec_ptr != 0 &&
+	   bpf_probe_read_user(&mmsg0, sizeof(mmsg0), (const void *)msgvec_ptr) >= 0 &&
+	   mmsg0.msg_hdr.msg_iov != 0 && mmsg0.msg_hdr.msg_iovlen > 0 &&
+	   bpf_probe_read_user(&iov0, sizeof(iov0), (const void *)mmsg0.msg_hdr.msg_iov) >= 0) {
+		args.buf_ptr = iov0.iov_base;
+		args.arg2 = (unsigned int)iov0.iov_len;
+	}
+	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
+}
+
+static __always_inline void nod_bpf_store_recvmmsg_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_net_args args = {};
+	struct nod_bpf_mmsghdr mmsg0 = {};
+	struct nod_bpf_iovec iov0 = {};
+	uint32_t key = nod_bpf_tid();
+	unsigned long long msgvec_ptr = (unsigned long long)ctx->args[1];
+
+	args.event_type = NODE_SOCKET_RECVMMSG;
+	args.fd = (int)ctx->args[0];
+	args.arg0 = (unsigned int)ctx->args[2];
+	args.arg1 = (unsigned int)ctx->args[3];
+	if(msgvec_ptr != 0 &&
+	   bpf_probe_read_user(&mmsg0, sizeof(mmsg0), (const void *)msgvec_ptr) >= 0 &&
+	   mmsg0.msg_hdr.msg_iov != 0 && mmsg0.msg_hdr.msg_iovlen > 0 &&
+	   bpf_probe_read_user(&iov0, sizeof(iov0), (const void *)mmsg0.msg_hdr.msg_iov) >= 0) {
+		args.buf_ptr = iov0.iov_base;
+		args.arg2 = (unsigned int)iov0.iov_len;
+	}
+	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
+}
+
 static __always_inline void nod_bpf_store_listen_args(struct nod_bpf_sys_enter_args *ctx)
 {
 	struct nod_bpf_net_args args = {};
@@ -134,6 +269,34 @@ static __always_inline void nod_bpf_store_shutdown_args(struct nod_bpf_sys_enter
 	args.event_type = NODE_SOCKET_SHUTDOWN;
 	args.fd = (int)ctx->args[0];
 	args.arg0 = (unsigned int)ctx->args[1];
+	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
+}
+
+static __always_inline void nod_bpf_store_setsockopt_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_net_args args = {};
+	uint32_t key = nod_bpf_tid();
+
+	args.event_type = NODE_SOCKET_SETSOCKOPT;
+	args.fd = (int)ctx->args[0];
+	args.arg0 = (unsigned int)ctx->args[1];
+	args.arg1 = (unsigned int)ctx->args[2];
+	args.buf_ptr = (unsigned long long)ctx->args[3];
+	args.arg2 = (unsigned int)ctx->args[4];
+	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
+}
+
+static __always_inline void nod_bpf_store_getsockopt_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_net_args args = {};
+	uint32_t key = nod_bpf_tid();
+
+	args.event_type = NODE_SOCKET_GETSOCKOPT;
+	args.fd = (int)ctx->args[0];
+	args.arg0 = (unsigned int)ctx->args[1];
+	args.arg1 = (unsigned int)ctx->args[2];
+	args.buf_ptr = (unsigned long long)ctx->args[3];
+	args.addrlen_ptr = (unsigned long long)ctx->args[4];
 	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
 }
 
@@ -256,6 +419,94 @@ static __always_inline void nod_bpf_emit_socket_event(long ret)
 		goto out;
 	}
 
+	if(nod_bpf_builder_emit(&builder) < 0) {
+		goto out;
+	}
+
+out:
+	bpf_map_delete_elem(&inflight_net, &key);
+}
+
+static __always_inline void nod_bpf_emit_getname_event(long ret)
+{
+	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
+	struct nod_bpf_event_builder builder = {};
+	struct nod_bpf_net_args *args;
+	struct nod_bpf_net_sockaddr *dst;
+	int addrlen;
+	uint32_t key = nod_bpf_tid();
+
+	args = bpf_map_lookup_elem(&inflight_net, &key);
+	if(!scratch || !args) {
+		nod_bpf_count_skipped();
+		return;
+	}
+	if(args->event_type != NODE_SOCKET_GETSOCKNAME &&
+	   args->event_type != NODE_SOCKET_GETPEERNAME) {
+		nod_bpf_count_skipped();
+		goto out;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
+	}
+
+	if(nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
+		goto out;
+	}
+	if(nod_bpf_builder_push_s64(&builder, args->fd) < 0 ||
+	   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		goto out;
+	}
+	dst = nod_bpf_builder_reserve_netaddr(&builder);
+	if(!dst) {
+		goto out;
+	}
+	addrlen = nod_bpf_read_socklen_from_user(args->addrlen_ptr);
+	nod_bpf_fill_netaddr_from_user(dst, args->addr_ptr, addrlen);
+
+	if(nod_bpf_builder_emit(&builder) < 0) {
+		goto out;
+	}
+
+out:
+	bpf_map_delete_elem(&inflight_net, &key);
+}
+
+static __always_inline void nod_bpf_emit_socketpair_event(long ret)
+{
+	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
+	struct nod_bpf_event_builder builder = {};
+	struct nod_bpf_net_args *args;
+	int fds[2] = {-1, -1};
+	uint32_t key = nod_bpf_tid();
+
+	args = bpf_map_lookup_elem(&inflight_net, &key);
+	if(!scratch || !args || args->event_type != NODE_SOCKET_SOCKETPAIR) {
+		nod_bpf_count_skipped();
+		return;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
+	}
+	if(ret >= 0 && args->addr_ptr != 0) {
+		bpf_probe_read_user(&fds, sizeof(fds), (const void *)args->addr_ptr);
+	}
+
+	if(nod_bpf_builder_init(&builder, scratch, NODE_SOCKET_SOCKETPAIR) < 0) {
+		goto out;
+	}
+	if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+	   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+	   nod_bpf_builder_push_u32(&builder, args->arg2) < 0 ||
+	   nod_bpf_builder_push_s64(&builder, ret) < 0 ||
+	   nod_bpf_builder_push_s64(&builder, fds[0]) < 0 ||
+	   nod_bpf_builder_push_s64(&builder, fds[1]) < 0 ||
+	   nod_bpf_builder_push_u64(&builder, 0) < 0 ||
+	   nod_bpf_builder_push_u64(&builder, 0) < 0) {
+		goto out;
+	}
 	if(nod_bpf_builder_emit(&builder) < 0) {
 		goto out;
 	}
@@ -497,6 +748,101 @@ out:
 	bpf_map_delete_elem(&inflight_net, &key);
 }
 
+static __always_inline void nod_bpf_emit_sendmsg_or_recvmsg_event(long ret)
+{
+	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
+	struct nod_event_hdr *hdr;
+	unsigned short *lengths;
+	unsigned char *payload;
+	struct nod_bpf_net_args *args;
+	uint32_t key = nod_bpf_tid();
+	unsigned int slot_len = nod_bpf_data_slot_len();
+	unsigned int req_len = 0;
+	unsigned int data_len = 0;
+	unsigned int fixed_data_off = 0;
+	unsigned int event_size = 0;
+	int i;
+
+	args = bpf_map_lookup_elem(&inflight_net, &key);
+	if(!scratch || !args) {
+		nod_bpf_count_skipped();
+		return;
+	}
+
+	if(args->event_type != NODE_SOCKET_SENDMSG && args->event_type != NODE_SOCKET_RECVMSG) {
+		nod_bpf_count_skipped();
+		goto out;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
+	}
+
+	hdr = (struct nod_event_hdr *)scratch->data;
+	lengths = (unsigned short *)(scratch->data + sizeof(*hdr));
+	payload = scratch->data + sizeof(*hdr) + 4 * sizeof(*lengths);
+	nod_bpf_fill_header(hdr, args->event_type);
+	hdr->nargs = 4;
+
+	if(args->event_type == NODE_SOCKET_SENDMSG) {
+		req_len = args->arg0;
+		if(ret > 0 && (unsigned long long)ret < req_len) {
+			req_len = (unsigned int)ret;
+		}
+	} else {
+		req_len = ret > 0 ? (unsigned int)ret : 0;
+	}
+	if(req_len > slot_len) {
+		data_len = slot_len;
+	} else {
+		data_len = req_len;
+	}
+	if(args->event_type == NODE_SOCKET_SENDMSG) {
+		*(long long *)(payload + 0) = args->fd;
+		lengths[0] = sizeof(long long);
+		*(unsigned int *)(payload + 8) = req_len;
+		lengths[1] = sizeof(unsigned int);
+		*(long long *)(payload + 12) = ret;
+		lengths[2] = sizeof(long long);
+		fixed_data_off = 20;
+	} else {
+		*(long long *)(payload + 0) = args->fd;
+		lengths[0] = sizeof(long long);
+		*(long long *)(payload + 8) = ret;
+		lengths[1] = sizeof(long long);
+		*(unsigned int *)(payload + 16) = req_len;
+		lengths[2] = sizeof(unsigned int);
+		fixed_data_off = 20;
+	}
+	if(nod_bpf_prefer_integrity()) {
+		data_len = 0;
+	}
+	lengths[3] = (unsigned short)data_len;
+
+#pragma unroll
+	for(i = 0; i < NOD_BPF_MAX_DATA_SNAPLEN; ++i) {
+		unsigned char byte = 0;
+
+		if((unsigned int)i < data_len &&
+		   bpf_probe_read_user(&byte, sizeof(byte), (const void *)(args->buf_ptr + i)) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		if(i < (int)slot_len) {
+			payload[fixed_data_off + i] = byte;
+		}
+	}
+
+	event_size = sizeof(*hdr) + 4 * sizeof(*lengths) + fixed_data_off + slot_len;
+	hdr->len = event_size;
+	if(nod_bpf_emit_event_data(scratch->data, event_size) != NOD_BPF_EMIT_OK) {
+		goto out;
+	}
+
+out:
+	bpf_map_delete_elem(&inflight_net, &key);
+}
+
 static __always_inline void nod_bpf_emit_listen_event(long ret)
 {
 	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
@@ -557,6 +903,172 @@ static __always_inline void nod_bpf_emit_shutdown_event(long ret)
 	if(nod_bpf_builder_emit(&builder) < 0) {
 		goto out;
 	}
+out:
+	bpf_map_delete_elem(&inflight_net, &key);
+}
+
+static __always_inline void nod_bpf_emit_sockopt_event(long ret)
+{
+	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
+	struct nod_event_hdr *hdr;
+	unsigned short *lengths;
+	unsigned char *payload;
+	struct nod_bpf_net_args *args;
+	uint32_t key = nod_bpf_tid();
+	unsigned int slot_len = nod_bpf_data_slot_len();
+	unsigned int optlen = 0;
+	unsigned int val_len = 0;
+	unsigned int fixed_data_off = 0;
+	unsigned int event_size = 0;
+	int i;
+
+	args = bpf_map_lookup_elem(&inflight_net, &key);
+	if(!scratch || !args) {
+		nod_bpf_count_skipped();
+		return;
+	}
+	if(args->event_type != NODE_SOCKET_SETSOCKOPT && args->event_type != NODE_SOCKET_GETSOCKOPT) {
+		nod_bpf_count_skipped();
+		goto out;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
+	}
+
+	if(args->event_type == NODE_SOCKET_SETSOCKOPT) {
+		optlen = args->arg2;
+	} else {
+		int got_len = nod_bpf_read_socklen_from_user(args->addrlen_ptr);
+
+		optlen = got_len > 0 ? (unsigned int)got_len : 0;
+	}
+	val_len = optlen;
+	if(val_len > slot_len) {
+		val_len = slot_len;
+	}
+	if(nod_bpf_prefer_integrity()) {
+		val_len = 0;
+	}
+
+	hdr = (struct nod_event_hdr *)scratch->data;
+	lengths = (unsigned short *)(scratch->data + sizeof(*hdr));
+	payload = scratch->data + sizeof(*hdr) + 6 * sizeof(*lengths);
+	nod_bpf_fill_header(hdr, args->event_type);
+	hdr->nargs = 6;
+
+	*(long long *)(payload + 0) = args->fd;
+	lengths[0] = sizeof(long long);
+	*(unsigned int *)(payload + 8) = args->arg0;
+	lengths[1] = sizeof(unsigned int);
+	*(unsigned int *)(payload + 12) = args->arg1;
+	lengths[2] = sizeof(unsigned int);
+	fixed_data_off = 16;
+	lengths[3] = (unsigned short)val_len;
+
+#pragma unroll
+	for(i = 0; i < NOD_BPF_MAX_DATA_SNAPLEN; ++i) {
+		unsigned char byte = 0;
+
+		if(i < (int)val_len &&
+		   bpf_probe_read_user(&byte, sizeof(byte), (const void *)(args->buf_ptr + i)) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		if(i < (int)slot_len) {
+			payload[fixed_data_off + i] = byte;
+		}
+	}
+
+	*(unsigned int *)(payload + fixed_data_off + slot_len) = optlen;
+	lengths[4] = sizeof(unsigned int);
+	*(long long *)(payload + fixed_data_off + slot_len + sizeof(unsigned int)) = ret;
+	lengths[5] = sizeof(long long);
+
+	event_size = sizeof(*hdr) + 6 * sizeof(*lengths) + fixed_data_off + slot_len +
+		     sizeof(unsigned int) + sizeof(long long);
+	hdr->len = event_size;
+	if(nod_bpf_emit_event_data(scratch->data, event_size) != NOD_BPF_EMIT_OK) {
+		goto out;
+	}
+
+out:
+	bpf_map_delete_elem(&inflight_net, &key);
+}
+
+static __always_inline void nod_bpf_emit_sendmmsg_or_recvmmsg_event(long ret)
+{
+	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
+	struct nod_event_hdr *hdr;
+	unsigned short *lengths;
+	unsigned char *payload;
+	struct nod_bpf_net_args *args;
+	uint32_t key = nod_bpf_tid();
+	unsigned int slot_len = nod_bpf_data_slot_len();
+	unsigned int data_len = 0;
+	unsigned int fixed_data_off = 0;
+	unsigned int event_size = 0;
+	int i;
+
+	args = bpf_map_lookup_elem(&inflight_net, &key);
+	if(!scratch || !args) {
+		nod_bpf_count_skipped();
+		return;
+	}
+	if(args->event_type != NODE_SOCKET_SENDMMSG && args->event_type != NODE_SOCKET_RECVMMSG) {
+		nod_bpf_count_skipped();
+		goto out;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
+	}
+
+	hdr = (struct nod_event_hdr *)scratch->data;
+	lengths = (unsigned short *)(scratch->data + sizeof(*hdr));
+	payload = scratch->data + sizeof(*hdr) + 5 * sizeof(*lengths);
+	nod_bpf_fill_header(hdr, args->event_type);
+	hdr->nargs = 5;
+
+	data_len = args->arg2;
+	if(data_len > slot_len) {
+		data_len = slot_len;
+	}
+	if(nod_bpf_prefer_integrity()) {
+		data_len = 0;
+	}
+
+	*(long long *)(payload + 0) = args->fd;
+	lengths[0] = sizeof(long long);
+	*(unsigned int *)(payload + 8) = args->arg0;
+	lengths[1] = sizeof(unsigned int);
+	*(unsigned int *)(payload + 12) = args->arg1;
+	lengths[2] = sizeof(unsigned int);
+	*(long long *)(payload + 16) = ret;
+	lengths[3] = sizeof(long long);
+	fixed_data_off = 24;
+	lengths[4] = (unsigned short)data_len;
+
+#pragma unroll
+	for(i = 0; i < NOD_BPF_MAX_DATA_SNAPLEN; ++i) {
+		unsigned char byte = 0;
+
+		if(i < (int)data_len &&
+		   bpf_probe_read_user(&byte, sizeof(byte), (const void *)(args->buf_ptr + i)) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		if(i < (int)slot_len) {
+			payload[fixed_data_off + i] = byte;
+		}
+	}
+
+	event_size = sizeof(*hdr) + 5 * sizeof(*lengths) + fixed_data_off + slot_len;
+	hdr->len = event_size;
+	if(nod_bpf_emit_event_data(scratch->data, event_size) != NOD_BPF_EMIT_OK) {
+		goto out;
+	}
+
 out:
 	bpf_map_delete_elem(&inflight_net, &key);
 }

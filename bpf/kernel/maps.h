@@ -103,6 +103,36 @@ struct nod_bpf_ioctl_args {
 	unsigned long long argument;
 };
 
+struct nod_bpf_dup_args {
+	unsigned short event_type;
+	int fd;
+};
+
+struct nod_bpf_lseek_args {
+	unsigned short event_type;
+	int fd;
+	unsigned long long offset;
+	unsigned int whence;
+};
+
+struct nod_bpf_epollwait_args {
+	unsigned short event_type;
+	int maxevents;
+};
+
+struct nod_bpf_poll_args {
+	unsigned short event_type;
+	unsigned int nfds;
+	int timeout;
+};
+
+struct nod_bpf_ppoll_args {
+	unsigned short event_type;
+	unsigned int nfds;
+	unsigned long long timeout_ptr;
+	unsigned long long sigmask_ptr;
+};
+
 struct nod_bpf_exec_args {
 	unsigned short event_type;
 	int dirfd;
@@ -128,6 +158,17 @@ struct nod_bpf_net_args {
 	unsigned long long buf_ptr;
 	unsigned long long addr_ptr;
 	unsigned long long addrlen_ptr;
+};
+
+struct nod_bpf_misc_args {
+	unsigned short event_type;
+	int sarg0;
+	int sarg1;
+	unsigned int arg0;
+	unsigned int arg1;
+	unsigned long long ptr0;
+	unsigned long long ptr1;
+	unsigned long long ptr2;
 };
 
 struct nod_bpf_thread_budget {
@@ -195,6 +236,41 @@ struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 16384);
 	__type(key, uint32_t);
+	__type(value, struct nod_bpf_dup_args);
+} inflight_dup SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, uint32_t);
+	__type(value, struct nod_bpf_lseek_args);
+} inflight_lseek SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, uint32_t);
+	__type(value, struct nod_bpf_epollwait_args);
+} inflight_epollwait SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, uint32_t);
+	__type(value, struct nod_bpf_poll_args);
+} inflight_poll SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, uint32_t);
+	__type(value, struct nod_bpf_ppoll_args);
+} inflight_ppoll SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, uint32_t);
 	__type(value, struct nod_bpf_exec_args);
 } inflight_exec SEC(".maps");
 
@@ -211,6 +287,13 @@ struct {
 	__type(key, uint32_t);
 	__type(value, struct nod_bpf_net_args);
 } inflight_net SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, uint32_t);
+	__type(value, struct nod_bpf_misc_args);
+} inflight_misc SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_LRU_HASH);
