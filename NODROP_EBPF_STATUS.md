@@ -3071,3 +3071,804 @@ make -C /root/bpf2/nodrop_bpf bpf
   - `sync(res=0)`
   - `syncfs(fd=3, res=0)`
   - `statfs(path=0x..., buf=0x..., res=0)`
+
+## 75. 事件覆盖补全第十九批：`sched_setparam + sched_getparam + sched_setscheduler + sched_getscheduler + sched_get_priority_max`（2026-04-10）
+
+目标:
+- 继续按“每轮 5 组”补齐调度器相关 syscall。
+
+本次实现:
+- 新增事件 ID:
+  - `SCHED_SETPARAM(170)`
+  - `SCHED_GETPARAM(171)`
+  - `SCHED_SETSCHEDULER(172)`
+  - `SCHED_GETSCHEDULER(173)`
+  - `SCHED_GET_PRIORITY_MAX(174)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `sched_setparam`: 3 (`pid,param_ptr,res`)
+    - `sched_getparam`: 3 (`pid,param_ptr,res`)
+    - `sched_setscheduler`: 4 (`pid,policy,param_ptr,res`)
+    - `sched_getscheduler`: 2 (`pid,policy`)
+    - `sched_get_priority_max`: 2 (`policy,max_prio`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_sched_setparam -> SCHED_SETPARAM`
+    - `__NR_sched_getparam -> SCHED_GETPARAM`
+    - `__NR_sched_setscheduler -> SCHED_SETSCHEDULER`
+    - `__NR_sched_getscheduler -> SCHED_GETSCHEDULER`
+    - `__NR_sched_get_priority_max -> SCHED_GET_PRIORITY_MAX`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch19_test` 目标 tid 日志命中:
+  - `sched_setparam(pid=0, param=0x..., res=0)`
+  - `sched_getparam(pid=0, param=0x..., res=0)`
+  - `sched_setscheduler(pid=0, policy=0, param=0x..., res=0)`
+  - `sched_getscheduler(pid=0, policy=0)`
+  - `sched_get_priority_max(policy=0, max_prio=0)`
+
+## 76. 事件覆盖补全第二十批：`getitimer + setitimer + alarm + sched_get_priority_min + sched_rr_get_interval`（2026-04-10）
+
+目标:
+- 继续按“每轮 5 组”补齐定时器与调度查询 syscall。
+
+本次实现:
+- 新增事件 ID:
+  - `GETITIMER(175)`
+  - `SETITIMER(176)`
+  - `ALARM(177)`
+  - `SCHED_GET_PRIORITY_MIN(178)`
+  - `SCHED_RR_GET_INTERVAL(179)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `getitimer`: 3 (`which,curr_ptr,res`)
+    - `setitimer`: 4 (`which,next_ptr,prev_ptr,res`)
+    - `alarm`: 2 (`sec,remain`)
+    - `sched_get_priority_min`: 2 (`policy,min_prio`)
+    - `sched_rr_get_interval`: 3 (`pid,tp_ptr,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_getitimer -> GETITIMER`
+    - `__NR_setitimer -> SETITIMER`
+    - `__NR_alarm -> ALARM`
+    - `__NR_sched_get_priority_min -> SCHED_GET_PRIORITY_MIN`
+    - `__NR_sched_rr_get_interval -> SCHED_RR_GET_INTERVAL`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch20_test` 目标 tid 日志命中:
+  - `getitimer(which=0, curr=0x..., res=0)`
+  - `setitimer(which=0, next=0x..., prev=0x..., res=0)`
+  - `alarm(sec=1, remain=1)`
+  - `sched_get_priority_min(policy=0, min_prio=0)`
+  - `sched_rr_get_interval(pid=0, tp=0x..., res=0)`
+
+## 77. 事件覆盖补全第二十一批：`fstatfs + truncate + ftruncate + fallocate + sync_file_range`（2026-04-10）
+
+目标:
+- 继续按“每轮 5 组”补齐 fs/proc-misc 路线 syscall。
+
+本次实现:
+- 新增事件 ID:
+  - `FSTATFS(180)`
+  - `TRUNCATE(181)`
+  - `FTRUNCATE(182)`
+  - `FALLOCATE(183)`
+  - `SYNC_FILE_RANGE(184)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `fstatfs`: 3 (`fd,buf_ptr,res`)
+    - `truncate`: 3 (`path_ptr,len,res`)
+    - `ftruncate`: 3 (`fd,len,res`)
+    - `fallocate`: 5 (`fd,mode,offset,len,res`)
+    - `sync_file_range`: 5 (`fd,offset,nbytes,flags,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_fstatfs -> FSTATFS`
+    - `__NR_truncate -> TRUNCATE`
+    - `__NR_ftruncate -> FTRUNCATE`
+    - `__NR_fallocate -> FALLOCATE`
+    - `__NR_sync_file_range -> SYNC_FILE_RANGE`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch21_test` 日志命中:
+  - `ftruncate(fd=3, len=4096, res=0)`
+  - `truncate(path=0x..., len=2048, res=0)`
+  - `fallocate(fd=3, mode=0, offset=0, len=1024, res=0)`
+  - `fstatfs(fd=3, buf=0x..., res=0)`
+  - `sync_file_range(fd=3, offset=0, nbytes=512, flags=0, res=0)`
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`121`。
+
+## 78. 事件覆盖补全第二十二批：`access + faccessat + chown + fchown + lchown`（2026-04-10）
+
+目标:
+- 继续按“每轮 5 组”补齐 fs/proc-misc 路线 syscall。
+
+本次实现:
+- 新增事件 ID:
+  - `ACCESS(185)`
+  - `FACCESSAT(186)`
+  - `CHOWN(187)`
+  - `FCHOWN(188)`
+  - `LCHOWN(189)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `access`: 3 (`path_ptr,mode,res`)
+    - `faccessat`: 4 (`dirfd,path_ptr,mode,res`)
+    - `chown`: 4 (`path_ptr,uid,gid,res`)
+    - `fchown`: 4 (`fd,uid,gid,res`)
+    - `lchown`: 4 (`path_ptr,uid,gid,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_access -> ACCESS`
+    - `__NR_faccessat -> FACCESSAT`
+    - `__NR_chown -> CHOWN`
+    - `__NR_fchown -> FCHOWN`
+    - `__NR_lchown -> LCHOWN`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch22_test` 日志命中:
+  - `access(path=0x..., mode=0, res=0)`
+  - `faccessat(dirfd=-100, path=0x..., mode=0, res=0)`
+  - `chown(path=0x..., uid=0, gid=0, res=0)`
+  - `fchown(fd=3, uid=0, gid=0, res=0)`
+  - `lchown(path=0x..., uid=0, gid=0, res=0)`
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`126`。
+
+## 79. 事件覆盖补全第二十三批：`mknod + mknodat + utime + utimes + utimensat`（2026-04-10）
+
+目标:
+- 继续按“每轮 5 组”补齐 fs/proc-misc 路线 syscall。
+
+本次实现:
+- 新增事件 ID:
+  - `MKNOD(190)`
+  - `MKNODAT(191)`
+  - `UTIME(192)`
+  - `UTIMES(193)`
+  - `UTIMENSAT(194)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `mknod`: 4 (`path_ptr,mode,dev,res`)
+    - `mknodat`: 5 (`dirfd,path_ptr,mode,dev,res`)
+    - `utime`: 3 (`path_ptr,times_ptr,res`)
+    - `utimes`: 3 (`path_ptr,times_ptr,res`)
+    - `utimensat`: 5 (`dirfd,path_ptr,times_ptr,flags,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_mknod -> MKNOD`
+    - `__NR_mknodat -> MKNODAT`
+    - `__NR_utime -> UTIME`
+    - `__NR_utimes -> UTIMES`
+    - `__NR_utimensat -> UTIMENSAT`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch23_test` 日志命中:
+  - `mknod(path=0x..., mode=4480, dev=0, res=0)`
+  - `mknodat(dirfd=-100, path=0x..., mode=4480, dev=0, res=-17)`（文件已存在）
+  - `utime(path=0x..., times=0x..., res=0)`
+  - `utimes(path=0x..., times=0x..., res=0)`
+  - `utimensat(dirfd=-100, path=0x..., times=0x..., flags=0, res=0)`
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`131`。
+
+## 80. 事件覆盖补全第二十四批：`rename + renameat + symlink + readlink + fchownat`（2026-04-10）
+
+目标:
+- 继续按“每轮 5 组”补齐 fs/proc-misc 路线 syscall。
+
+本次实现:
+- 新增事件 ID:
+  - `RENAME(195)`
+  - `RENAMEAT(196)`
+  - `SYMLINK(197)`
+  - `READLINK(198)`
+  - `FCHOWNAT(199)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `rename`: 3 (`oldpath_ptr,newpath_ptr,res`)
+    - `renameat`: 5 (`olddirfd,oldpath_ptr,newdirfd,newpath_ptr,res`)
+    - `symlink`: 3 (`target_ptr,linkpath_ptr,res`)
+    - `readlink`: 4 (`path_ptr,buf_ptr,bufsz,res`)
+    - `fchownat`: 6 (`dirfd,path_ptr,uid,gid,flags,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_rename -> RENAME`
+    - `__NR_renameat -> RENAMEAT`
+    - `__NR_symlink -> SYMLINK`
+    - `__NR_readlink -> READLINK`
+    - `__NR_fchownat -> FCHOWNAT`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch24_test` 日志命中:
+  - `rename(oldpath=0x..., newpath=0x..., res=0)`
+  - `renameat(olddirfd=-100, oldpath=0x..., newdirfd=-100, newpath=0x..., res=0)`
+  - `symlink(target=0x..., linkpath=0x..., res=0)`
+  - `readlink(path=0x..., buf=0x..., bufsz=64, res=27)`
+  - `fchownat(dirfd=-100, path=0x..., uid=0, gid=0, flags=0, res=0)`
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`136`。
+
+## 81. 事件覆盖补全第二十五批：`renameat2 + symlinkat + readlinkat + newfstatat + statx`（2026-04-10）
+
+目标:
+- 继续按“每轮 5 组”补齐 fs/proc-misc 路线 syscall。
+
+本次实现:
+- 新增事件 ID:
+  - `RENAMEAT2(200)`
+  - `SYMLINKAT(201)`
+  - `READLINKAT(202)`
+  - `NEWFSTATAT(203)`
+  - `STATX(204)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `renameat2`: 6 (`olddirfd,oldpath_ptr,newdirfd,newpath_ptr,flags,res`)
+    - `symlinkat`: 4 (`target_ptr,newdirfd,linkpath_ptr,res`)
+    - `readlinkat`: 5 (`dirfd,path_ptr,buf_ptr,bufsz,res`)
+    - `newfstatat`: 5 (`dirfd,path_ptr,stat_ptr,flags,res`)
+    - `statx`: 6 (`dirfd,path_ptr,flags,mask,statx_ptr,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_renameat2 -> RENAMEAT2`
+    - `__NR_symlinkat -> SYMLINKAT`
+    - `__NR_readlinkat -> READLINKAT`
+    - `__NR_newfstatat -> NEWFSTATAT`
+    - `__NR_statx -> STATX`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch25_test` 日志命中:
+  - `renameat2(olddirfd=-100, oldpath=0x..., newdirfd=-100, newpath=0x..., flags=0, res=0)`
+  - `symlinkat(target=0x..., newdirfd=-100, linkpath=0x..., res=0)`
+  - `readlinkat(dirfd=-100, path=0x..., buf=0x..., bufsz=64, res=27)`
+  - `newfstatat(dirfd=-100, path=0x..., stat=0x..., flags=0, res=0)`
+  - `statx(dirfd=-100, path=0x..., flags=0, mask=2047, statx=0x..., res=0)`
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`141`。
+
+## 82. 事件覆盖补全第二十六批：`getcpu + sysinfo + getgroups + setgroups + capget`（2026-04-10）
+
+目标:
+- 继续按“每轮 5 组”补齐 proc-misc 路线 syscall。
+
+本次实现:
+- 新增事件 ID:
+  - `GETCPU(205)`
+  - `SYSINFO(206)`
+  - `GETGROUPS(207)`
+  - `SETGROUPS(208)`
+  - `CAPGET(209)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `getcpu`: 4 (`cpu_ptr,node_ptr,tcache_ptr,res`)
+    - `sysinfo`: 2 (`info_ptr,res`)
+    - `getgroups`: 3 (`size,list_ptr,res`)
+    - `setgroups`: 3 (`size,list_ptr,res`)
+    - `capget`: 3 (`hdr_ptr,data_ptr,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_getcpu -> GETCPU`
+    - `__NR_sysinfo -> SYSINFO`
+    - `__NR_getgroups -> GETGROUPS`
+    - `__NR_setgroups -> SETGROUPS`
+    - `__NR_capget -> CAPGET`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch26_test` 日志命中:
+  - `getcpu(cpu=0x..., node=0x..., tcache=0x0, res=0)`
+  - `sysinfo(info=0x..., res=0)`
+  - `getgroups(size=0, list=0x0, res=1)`
+  - `setgroups(size=0, list=0x0, res=0)`
+  - `capget(hdr=0x..., data=0x..., res=0)`
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`146`。
+
+## 83. 事件覆盖补全第二十七批：`sched_setaffinity + sched_getaffinity + set_tid_address + set_robust_list + get_robust_list`（2026-04-10）
+
+目标:
+- 继续按“每轮 5 组”补齐 proc-misc 路线 syscall。
+
+本次实现:
+- 新增事件 ID:
+  - `SCHED_SETAFFINITY(210)`
+  - `SCHED_GETAFFINITY(211)`
+  - `SET_TID_ADDRESS(212)`
+  - `SET_ROBUST_LIST(213)`
+  - `GET_ROBUST_LIST(214)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `sched_setaffinity`: 4 (`pid,cpusetsize,mask_ptr,res`)
+    - `sched_getaffinity`: 4 (`pid,cpusetsize,mask_ptr,res`)
+    - `set_tid_address`: 2 (`tidptr,res_tid`)
+    - `set_robust_list`: 3 (`head_ptr,len,res`)
+    - `get_robust_list`: 4 (`pid,head_ptr_ptr,len_ptr,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_sched_setaffinity -> SCHED_SETAFFINITY`
+    - `__NR_sched_getaffinity -> SCHED_GETAFFINITY`
+    - `__NR_set_tid_address -> SET_TID_ADDRESS`
+    - `__NR_set_robust_list -> SET_ROBUST_LIST`
+    - `__NR_get_robust_list -> GET_ROBUST_LIST`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch27_test` 日志命中:
+  - `sched_setaffinity(pid=0, cpusetsize=128, mask=0x..., res=0)`
+  - `sched_getaffinity(pid=0, cpusetsize=128, mask=0x..., res=16)`
+  - `set_tid_address(tidptr=0x..., tid=<current_tid>)`
+  - `get_robust_list(pid=0, head_ptr=0x..., len_ptr=0x..., res=0)`
+  - `set_robust_list(head=0x..., len=24, res=0)`
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`151`。
+
+## 84. 高优先级切换：严格对齐 kmodule（第一批）`readv + writev + preadv + pwritev + splice`（2026-04-10）
+
+优先级调整:
+- 从本节开始，事件补齐以 **kmodule syscall 表对齐** 为最高优先级。
+- 执行规则:
+  - 仅优先补 `kmodule - eBPF` 差集项；
+  - 暂停新增 kmodule 外扩展事件。
+
+本次实现:
+- 新增事件 ID:
+  - `READV(215)`
+  - `WRITEV(216)`
+  - `PREADV(217)`
+  - `PWRITEV(218)`
+  - `SPLICE(219)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `readv/writev`: 4 (`fd,iov_ptr,iovcnt,res`)
+    - `preadv/pwritev`: 5 (`fd,iov_ptr,iovcnt,pos,res`)
+    - `splice`: 7 (`fd_in,off_in_ptr,fd_out,off_out_ptr,len,flags,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_readv -> READV`
+    - `__NR_writev -> WRITEV`
+    - `__NR_preadv -> PREADV`
+    - `__NR_pwritev -> PWRITEV`
+    - `__NR_splice -> SPLICE`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch28_test` 日志命中:
+  - `writev(fd=3, iov=0x..., iovcnt=1, res=6)`
+  - `pwritev(fd=3, iov=0x..., iovcnt=1, pos=0, res=6)`
+  - `readv(fd=3, iov=0x..., iovcnt=1, res=6)`
+  - `preadv(fd=3, iov=0x..., iovcnt=1, pos=0, res=6)`
+  - `splice(fd_in=3, off_in=..., fd_out=5, off_out=0, len=4, flags=0, res=4)`
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`156`。
+- `kmodule - eBPF` 剩余缺口：`47` 个 syscall。
+
+## 85. 严格对齐 kmodule（第二批）`open + creat + rmdir + chroot + brk`（2026-04-10）
+
+目标:
+- 继续只补 `kmodule - eBPF` 差集项，不扩展 kmodule 外事件。
+
+本次实现:
+- 新增事件 ID:
+  - `OPEN(220)`
+  - `CREAT(221)`
+  - `RMDIR_2(222)`
+  - `CHROOT(223)`
+  - `BRK_4(224)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `open`: 4 (`path_ptr,flags,mode,res`)
+    - `creat`: 3 (`path_ptr,mode,res`)
+    - `rmdir`: 2 (`path_ptr,res`)
+    - `chroot`: 2 (`path_ptr,res`)
+    - `brk`: 2 (`addr,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_open -> OPEN`
+    - `__NR_creat -> CREAT`
+    - `__NR_rmdir -> RMDIR_2`
+    - `__NR_chroot -> CHROOT`
+    - `__NR_brk -> BRK_4`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch29_test` 日志命中:
+  - `open(path=0x..., flags=578, mode=384, res=3)`
+  - `creat(path=0x..., mode=384, res=3)`
+  - `rmdir(path=0x..., res=0)`
+  - `chroot(path=0x..., res=-2)`（路径不存在）
+  - `brk(addr=0x0, res=...)`
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`161`。
+- `kmodule - eBPF` 剩余缺口：`42` 个 syscall。
+
+## 86. 严格对齐 kmodule（第三批）`semget + semop + semctl + seccomp + userfaultfd`（2026-04-10）
+
+目标:
+- 继续只补 `kmodule - eBPF` 差集项，不扩展 kmodule 外事件。
+
+本次实现:
+- 新增事件 ID:
+  - `SEMGET(225)`
+  - `SEMOP(226)`
+  - `SEMCTL(227)`
+  - `SECCOMP(228)`
+  - `USERFAULTFD(229)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `semget`: 4 (`key,nsems,semflg,res`)
+    - `semop`: 4 (`semid,sops_ptr,nsops,res`)
+    - `semctl`: 5 (`semid,semnum,cmd,arg,res`)
+    - `seccomp`: 4 (`op,flags,args_ptr,res`)
+    - `userfaultfd`: 2 (`flags,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_semget -> SEMGET`
+    - `__NR_semop -> SEMOP`
+    - `__NR_semctl -> SEMCTL`
+    - `__NR_seccomp -> SECCOMP`
+    - `__NR_userfaultfd -> USERFAULTFD`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch30_test` 日志命中:
+  - `semget(key=0, nsems=1, semflg=896, res=1)`
+  - `semop(semid=1, sops=0x..., nsops=1, res=0)`
+  - `semctl(semid=1, semnum=0, cmd=12, arg=0x0, res=1)`
+  - `seccomp(op=1, flags=0, args=0x0, res=-14)`
+  - `userfaultfd(flags=0, res=3)`
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`166`。
+- `kmodule - eBPF` 剩余缺口：`37` 个 syscall。
+
+## 87. 严格对齐 kmodule（第四批）`copy_file_range + bpf + epoll_create + epoll_ctl + inotify_init1`（2026-04-10）
+
+目标:
+- 继续只补 `kmodule - eBPF` 差集项，不扩展 kmodule 外事件。
+
+本次实现:
+- 新增事件 ID:
+  - `COPY_FILE_RANGE(230)`
+  - `BPF(231)`
+  - `EPOLL_CREATE(232)`
+  - `EPOLL_CTL(233)`
+  - `INOTIFY_INIT1(234)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `copy_file_range`: 7 (`fd_in,off_in_ptr,fd_out,off_out_ptr,len,flags,res`)
+    - `bpf`: 4 (`cmd,attr_ptr,size,res`)
+    - `epoll_create`: 2 (`size,res`)
+    - `epoll_ctl`: 5 (`epfd,op,fd,event_ptr,res`)
+    - `inotify_init1`: 2 (`flags,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_copy_file_range -> COPY_FILE_RANGE`
+    - `__NR_bpf -> BPF`
+    - `__NR_epoll_create -> EPOLL_CREATE`
+    - `__NR_epoll_ctl -> EPOLL_CTL`
+    - `__NR_inotify_init1 -> INOTIFY_INIT1`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch31_test` 日志命中:
+  - `epoll_create(size=8, res=3)`
+  - `epoll_ctl(epfd=3, op=1, fd=4, event=0x..., res=0)`
+  - `inotify_init1(flags=2048, res=6)`
+  - `bpf(cmd=12, attr=0x..., size=112, res=0)`
+  - `copy_file_range(fd_in=7, off_in=0x..., fd_out=8, off_out=0x..., len=4, flags=0, res=4)`
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`171`。
+- `kmodule - eBPF` 剩余缺口：`32` 个 syscall。
+
+## 88. 严格对齐 kmodule（第五批）`inotify_init + sendfile + syslog + umount2 + ptrace`（2026-04-10）
+
+目标:
+- 继续只补 `kmodule - eBPF` 差集项，不扩展 kmodule 外事件。
+
+本次实现:
+- 新增事件 ID:
+  - `INOTIFY_INIT(235)`
+  - `SENDFILE(236)`
+  - `SYSLOG(237)`
+  - `UMOUNT2(238)`
+  - `PTRACE(239)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `inotify_init`: 1 (`res`)
+    - `sendfile`: 5 (`out_fd,in_fd,offset_ptr,count,res`)
+    - `syslog`: 4 (`type,buf_ptr,len,res`)
+    - `umount2`: 3 (`target_ptr,flags,res`)
+    - `ptrace`: 5 (`request,pid,addr_ptr,data_ptr,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_inotify_init -> INOTIFY_INIT`
+    - `__NR_sendfile -> SENDFILE`
+    - `__NR_syslog -> SYSLOG`
+    - `__NR_umount2 -> UMOUNT2`
+    - `__NR_ptrace -> PTRACE`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch32_test` 日志命中:
+  - `inotify_init(res=3)`
+  - `sendfile(out_fd=5, in_fd=4, offset=0x..., count=4, res=4)`
+  - `syslog(type=10, bufp=0x..., len=32, res=1048576)`
+  - `umount2(target=0x..., flags=0, res=-2)`
+  - `ptrace(request=2, pid=<self>, addr=0x0, data=0x0, res=-3)`
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`176`。
+- `kmodule - eBPF` 剩余缺口：`27` 个 syscall。
+
+## 89. 严格对齐 kmodule（第六批）`lstat + mmap + mprotect + munmap + mount`（2026-04-10）
+
+目标:
+- 继续只补 `kmodule - eBPF` 差集项，不扩展 kmodule 外事件。
+
+本次实现:
+- 新增事件 ID:
+  - `LSTAT(240)`
+  - `MMAP(241)`
+  - `MPROTECT(242)`
+  - `MUNMAP(243)`
+  - `MOUNT(244)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `lstat`: 3 (`path_ptr,statbuf_ptr,res`)
+    - `mmap`: 7 (`addr,len,prot,flags,fd,offset,res`)
+    - `mprotect`: 4 (`addr,len,prot,res`)
+    - `munmap`: 3 (`addr,len,res`)
+    - `mount`: 6 (`source_ptr,target_ptr,fstype_ptr,flags,data_ptr,res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_lstat -> LSTAT`
+    - `__NR_mmap -> MMAP`
+    - `__NR_mprotect -> MPROTECT`
+    - `__NR_munmap -> MUNMAP`
+    - `__NR_mount -> MOUNT`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch33_test` 日志命中:
+  - `lstat(path=0x..., statbuf=0x..., res=0)`
+  - `mmap(addr=0x0, len=4096, prot=3, flags=34, fd=-1, offset=0, res=...)`
+  - `mprotect(addr=0x..., len=4096, prot=1, res=0)`
+  - `munmap(addr=0x..., len=4096, res=0)`
+  - `mount(source=0x..., target=0x..., fstype=0x..., flags=0, data=0x0, res=-2)`
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`181`。
+- `kmodule - eBPF` 剩余缺口：`23` 个 syscall。
+
+## 90. 严格对齐 kmodule（第七批）`select + process_vm_readv + process_vm_writev + quotactl + pause`（2026-04-10）
+
+目标:
+- 继续只补 `kmodule - eBPF` 差集项，不扩展 kmodule 外事件。
+
+本次实现:
+- 新增事件 ID:
+  - `SELECT(245)`
+  - `PROCESS_VM_READV(246)`
+  - `PROCESS_VM_WRITEV(247)`
+  - `QUOTACTL(248)`
+  - `PAUSE(249)`
+- ABI:
+  - `event_abi.h` 增加参数定义:
+    - `select`: 6 (`nfds,rfds_ptr,wfds_ptr,efds_ptr,timeout_ptr,res`)
+    - `process_vm_readv/writev`: 7 (`pid,lvec_ptr,liovcnt,rvec_ptr,riovcnt,flags,res`)
+    - `quotactl`: 5 (`cmd,special_ptr,id,addr_ptr,res`)
+    - `pause`: 1 (`res`)
+- syscall 映射:
+  - `syscall_table.h` 增加:
+    - `__NR_select -> SELECT`
+    - `__NR_process_vm_readv -> PROCESS_VM_READV`
+    - `__NR_process_vm_writev -> PROCESS_VM_WRITEV`
+    - `__NR_quotactl -> QUOTACTL`
+    - `__NR_pause -> PAUSE`
+  - 全部复用 `NOD_BPF_ENTER_PROC_MISC / NOD_BPF_EXIT_PROC_MISC`。
+- 内核态:
+  - `process.h` 扩展 `nod_bpf_store_proc_misc_args / nod_bpf_emit_proc_misc_event`，支持上述 5 个事件编码。
+- 用户态:
+  - `monitor_compat.c` text/jsonl 补齐上述 5 个事件解析输出。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf clean
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过（含 BPF 对象重编译）。
+
+运行级验证（非仅编译）:
+- 测试程序 `/tmp/nodrop_batch34_test` 日志命中:
+  - `select(nfds=0, rfds=0x0, wfds=0x0, efds=0x0, timeout=0x..., res=0)`
+  - `process_vm_readv(pid=<self>, lvec=0x..., liovcnt=1, rvec=0x..., riovcnt=1, flags=0, res=16)`
+  - `process_vm_writev(pid=<self>, lvec=0x..., liovcnt=1, rvec=0x..., riovcnt=1, flags=0, res=16)`
+  - `quotactl(cmd=2147485440, special=0x..., id=0, addr=0x0, res=-15)`
+  - `pause(res=-514)`（由 `alarm` 打断）
+
+当前统计:
+- `syscall_table.h` 已映射唯一事件数：`186`。
+- `kmodule - eBPF` 剩余缺口：`18` 个 syscall。

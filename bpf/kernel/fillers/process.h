@@ -1041,6 +1041,353 @@ static __always_inline int nod_bpf_store_proc_misc_args(unsigned short event_typ
 		args.ptr0 = (unsigned long long)ctx->args[0];
 		args.ptr1 = (unsigned long long)ctx->args[1];
 		break;
+	case NODE_SYSCALL_FSTATFS:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		break;
+	case NODE_SYSCALL_TRUNCATE:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.ptr1 = (unsigned long long)ctx->args[1];
+		break;
+	case NODE_SYSCALL_FTRUNCATE:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		break;
+	case NODE_SYSCALL_FALLOCATE:
+		args.sarg0 = (int)ctx->args[0];
+		args.arg0 = (unsigned int)ctx->args[1];
+		args.ptr0 = (unsigned long long)ctx->args[2];
+		args.ptr1 = (unsigned long long)ctx->args[3];
+		break;
+	case NODE_SYSCALL_SYNC_FILE_RANGE:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		args.arg0 = (unsigned int)ctx->args[3];
+		break;
+	case NODE_SYSCALL_ACCESS:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.arg0 = (unsigned int)ctx->args[1];
+		break;
+	case NODE_SYSCALL_FACCESSAT:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.arg0 = (unsigned int)ctx->args[2];
+		break;
+	case NODE_SYSCALL_CHOWN:
+	case NODE_SYSCALL_LCHOWN:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.arg0 = (unsigned int)ctx->args[1];
+		args.arg1 = (unsigned int)ctx->args[2];
+		break;
+	case NODE_SYSCALL_FCHOWN:
+		args.sarg0 = (int)ctx->args[0];
+		args.arg0 = (unsigned int)ctx->args[1];
+		args.arg1 = (unsigned int)ctx->args[2];
+		break;
+	case NODE_SYSCALL_MKNOD:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.arg0 = (unsigned int)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		break;
+	case NODE_SYSCALL_MKNODAT:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.arg0 = (unsigned int)ctx->args[2];
+		args.ptr1 = (unsigned long long)ctx->args[3];
+		break;
+	case NODE_SYSCALL_UTIME:
+	case NODE_SYSCALL_UTIMES:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.ptr1 = (unsigned long long)ctx->args[1];
+		break;
+	case NODE_SYSCALL_UTIMENSAT:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		args.arg0 = (unsigned int)ctx->args[3];
+		break;
+	case NODE_SYSCALL_RENAME:
+	case NODE_SYSCALL_SYMLINK:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.ptr1 = (unsigned long long)ctx->args[1];
+		break;
+	case NODE_SYSCALL_RENAMEAT:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.sarg1 = (int)ctx->args[2];
+		args.ptr1 = (unsigned long long)ctx->args[3];
+		break;
+	case NODE_SYSCALL_READLINK:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.ptr1 = (unsigned long long)ctx->args[1];
+		args.ptr2 = (unsigned long long)ctx->args[2];
+		break;
+	case NODE_SYSCALL_FCHOWNAT:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.arg0 = (unsigned int)ctx->args[2];
+		args.arg1 = (unsigned int)ctx->args[3];
+		args.sarg1 = (int)ctx->args[4];
+		break;
+	case NODE_SYSCALL_RENAMEAT2:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.sarg1 = (int)ctx->args[2];
+		args.ptr1 = (unsigned long long)ctx->args[3];
+		args.arg0 = (unsigned int)ctx->args[4];
+		break;
+	case NODE_SYSCALL_SYMLINKAT:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.sarg0 = (int)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		break;
+	case NODE_SYSCALL_READLINKAT:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		args.ptr2 = (unsigned long long)ctx->args[3];
+		break;
+	case NODE_SYSCALL_NEWFSTATAT:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		args.arg0 = (unsigned int)ctx->args[3];
+		break;
+	case NODE_SYSCALL_STATX:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.arg0 = (unsigned int)ctx->args[2];
+		args.arg1 = (unsigned int)ctx->args[3];
+		args.ptr1 = (unsigned long long)ctx->args[4];
+		break;
+	case NODE_SYSCALL_GETCPU:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.ptr1 = (unsigned long long)ctx->args[1];
+		args.ptr2 = (unsigned long long)ctx->args[2];
+		break;
+	case NODE_SYSCALL_SYSINFO:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		break;
+	case NODE_SYSCALL_GETGROUPS:
+	case NODE_SYSCALL_SETGROUPS:
+		args.arg0 = (unsigned int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		break;
+	case NODE_SYSCALL_CAPGET:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.ptr1 = (unsigned long long)ctx->args[1];
+		break;
+	case NODE_SYSCALL_SCHED_SETAFFINITY:
+	case NODE_SYSCALL_SCHED_GETAFFINITY:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		break;
+	case NODE_SYSCALL_SET_TID_ADDRESS:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		break;
+	case NODE_SYSCALL_SET_ROBUST_LIST:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.ptr1 = (unsigned long long)ctx->args[1];
+		break;
+	case NODE_SYSCALL_GET_ROBUST_LIST:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		break;
+	case NODE_SYSCALL_READV:
+	case NODE_SYSCALL_WRITEV:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		break;
+	case NODE_SYSCALL_PREADV:
+	case NODE_SYSCALL_PWRITEV:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		args.ptr2 = (unsigned long long)ctx->args[3];
+		break;
+	case NODE_SYSCALL_SPLICE:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.sarg1 = (int)ctx->args[2];
+		args.ptr1 = (unsigned long long)ctx->args[3];
+		args.ptr2 = (unsigned long long)ctx->args[4];
+		args.arg0 = (unsigned int)ctx->args[5];
+		break;
+	case NODE_SYSCALL_OPEN:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.arg0 = (unsigned int)ctx->args[1];
+		args.arg1 = (unsigned int)ctx->args[2];
+		break;
+	case NODE_SYSCALL_CREAT:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.arg0 = (unsigned int)ctx->args[1];
+		break;
+	case NODE_SYSCALL_RMDIR_2:
+	case NODE_SYSCALL_CHROOT:
+	case NODE_SYSCALL_BRK_4:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		break;
+	case NODE_SYSCALL_SEMGET:
+		args.sarg0 = (int)ctx->args[0];
+		args.arg0 = (unsigned int)ctx->args[1];
+		args.arg1 = (unsigned int)ctx->args[2];
+		break;
+	case NODE_SYSCALL_SEMOP:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		break;
+	case NODE_SYSCALL_SEMCTL:
+		args.sarg0 = (int)ctx->args[0];
+		args.arg0 = (unsigned int)ctx->args[1];
+		args.arg1 = (unsigned int)ctx->args[2];
+		args.ptr0 = (unsigned long long)ctx->args[3];
+		break;
+	case NODE_SYSCALL_SECCOMP:
+		args.arg0 = (unsigned int)ctx->args[0];
+		args.arg1 = (unsigned int)ctx->args[1];
+		args.ptr0 = (unsigned long long)ctx->args[2];
+		break;
+	case NODE_SYSCALL_USERFAULTFD:
+		args.arg0 = (unsigned int)ctx->args[0];
+		break;
+	case NODE_SYSCALL_COPY_FILE_RANGE:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.sarg1 = (int)ctx->args[2];
+		args.ptr1 = (unsigned long long)ctx->args[3];
+		args.ptr2 = (unsigned long long)ctx->args[4];
+		args.arg0 = (unsigned int)ctx->args[5];
+		break;
+	case NODE_SYSCALL_BPF:
+		args.arg0 = (unsigned int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.arg1 = (unsigned int)ctx->args[2];
+		break;
+	case NODE_SYSCALL_EPOLL_CREATE:
+	case NODE_SYSCALL_INOTIFY_INIT1:
+		args.arg0 = (unsigned int)ctx->args[0];
+		break;
+	case NODE_SYSCALL_EPOLL_CTL:
+		args.sarg0 = (int)ctx->args[0];
+		args.arg0 = (unsigned int)ctx->args[1];
+		args.sarg1 = (int)ctx->args[2];
+		args.ptr0 = (unsigned long long)ctx->args[3];
+		break;
+	case NODE_SYSCALL_INOTIFY_INIT:
+		break;
+	case NODE_SYSCALL_SENDFILE:
+		args.sarg0 = (int)ctx->args[0];
+		args.sarg1 = (int)ctx->args[1];
+		args.ptr0 = (unsigned long long)ctx->args[2];
+		args.ptr1 = (unsigned long long)ctx->args[3];
+		break;
+	case NODE_SYSCALL_SYSLOG:
+		args.arg0 = (unsigned int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.arg1 = (unsigned int)ctx->args[2];
+		break;
+	case NODE_SYSCALL_UMOUNT2:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.arg0 = (unsigned int)ctx->args[1];
+		break;
+	case NODE_SYSCALL_PTRACE:
+		args.arg0 = (unsigned int)ctx->args[0];
+		args.sarg0 = (int)ctx->args[1];
+		args.ptr0 = (unsigned long long)ctx->args[2];
+		args.ptr1 = (unsigned long long)ctx->args[3];
+		break;
+	case NODE_SYSCALL_LSTAT:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.ptr1 = (unsigned long long)ctx->args[1];
+		break;
+	case NODE_SYSCALL_MMAP:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.ptr1 = (unsigned long long)ctx->args[1];
+		args.arg0 = (unsigned int)ctx->args[2];
+		args.arg1 = (unsigned int)ctx->args[3];
+		args.sarg0 = (int)ctx->args[4];
+		args.ptr2 = (unsigned long long)ctx->args[5];
+		break;
+	case NODE_SYSCALL_MPROTECT:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.ptr1 = (unsigned long long)ctx->args[1];
+		args.arg0 = (unsigned int)ctx->args[2];
+		break;
+	case NODE_SYSCALL_MUNMAP:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.ptr1 = (unsigned long long)ctx->args[1];
+		break;
+	case NODE_SYSCALL_MOUNT:
+		args.ptr0 = (unsigned long long)ctx->args[0];
+		args.ptr1 = (unsigned long long)ctx->args[1];
+		args.ptr2 = (unsigned long long)ctx->args[2];
+		args.arg0 = (unsigned int)ctx->args[3];
+		args.sarg0 = (long long)ctx->args[4];
+		break;
+	case NODE_SYSCALL_SELECT:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		args.ptr2 = (unsigned long long)ctx->args[3];
+		args.sarg1 = (long long)ctx->args[4];
+		break;
+	case NODE_SYSCALL_PROCESS_VM_READV:
+	case NODE_SYSCALL_PROCESS_VM_WRITEV:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		args.ptr2 = (unsigned long long)ctx->args[3];
+		args.arg0 = (unsigned int)ctx->args[4];
+		args.arg1 = (unsigned int)ctx->args[5];
+		break;
+	case NODE_SYSCALL_QUOTACTL:
+		args.arg0 = (unsigned int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.arg1 = (unsigned int)ctx->args[2];
+		args.ptr1 = (unsigned long long)ctx->args[3];
+		break;
+	case NODE_SYSCALL_PAUSE:
+		break;
+	case NODE_SYSCALL_SCHED_SETPARAM:
+	case NODE_SYSCALL_SCHED_GETPARAM:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		break;
+	case NODE_SYSCALL_SCHED_SETSCHEDULER:
+		args.sarg0 = (int)ctx->args[0];
+		args.arg0 = (unsigned int)ctx->args[1];
+		args.ptr0 = (unsigned long long)ctx->args[2];
+		break;
+	case NODE_SYSCALL_SCHED_GETSCHEDULER:
+		args.sarg0 = (int)ctx->args[0];
+		break;
+	case NODE_SYSCALL_SCHED_GET_PRIORITY_MAX:
+		args.arg0 = (unsigned int)ctx->args[0];
+		break;
+	case NODE_SYSCALL_GETITIMER:
+		args.arg0 = (unsigned int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		break;
+	case NODE_SYSCALL_SETITIMER:
+		args.arg0 = (unsigned int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		args.ptr1 = (unsigned long long)ctx->args[2];
+		break;
+	case NODE_SYSCALL_ALARM:
+		args.arg0 = (unsigned int)ctx->args[0];
+		break;
+	case NODE_SYSCALL_SCHED_GET_PRIORITY_MIN:
+		args.arg0 = (unsigned int)ctx->args[0];
+		break;
+	case NODE_SYSCALL_SCHED_RR_GET_INTERVAL:
+		args.sarg0 = (int)ctx->args[0];
+		args.ptr0 = (unsigned long long)ctx->args[1];
+		break;
 	case NODE_SYSCALL_SCHED_YIELD:
 		break;
 	default:
@@ -1078,7 +1425,87 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		     args->event_type != NODE_SYSCALL_FDATASYNC &&
 		     args->event_type != NODE_SYSCALL_SYNC &&
 		     args->event_type != NODE_SYSCALL_SYNCFS &&
-		     args->event_type != NODE_SYSCALL_STATFS)) {
+		     args->event_type != NODE_SYSCALL_STATFS &&
+		     args->event_type != NODE_SYSCALL_FSTATFS &&
+		     args->event_type != NODE_SYSCALL_TRUNCATE &&
+		     args->event_type != NODE_SYSCALL_FTRUNCATE &&
+		     args->event_type != NODE_SYSCALL_FALLOCATE &&
+		     args->event_type != NODE_SYSCALL_SYNC_FILE_RANGE &&
+		     args->event_type != NODE_SYSCALL_ACCESS &&
+		     args->event_type != NODE_SYSCALL_FACCESSAT &&
+		     args->event_type != NODE_SYSCALL_CHOWN &&
+		     args->event_type != NODE_SYSCALL_FCHOWN &&
+		     args->event_type != NODE_SYSCALL_LCHOWN &&
+		     args->event_type != NODE_SYSCALL_MKNOD &&
+		     args->event_type != NODE_SYSCALL_MKNODAT &&
+		     args->event_type != NODE_SYSCALL_UTIME &&
+		     args->event_type != NODE_SYSCALL_UTIMES &&
+		     args->event_type != NODE_SYSCALL_UTIMENSAT &&
+		     args->event_type != NODE_SYSCALL_RENAME &&
+		     args->event_type != NODE_SYSCALL_RENAMEAT &&
+		     args->event_type != NODE_SYSCALL_SYMLINK &&
+		     args->event_type != NODE_SYSCALL_READLINK &&
+		     args->event_type != NODE_SYSCALL_FCHOWNAT &&
+		     args->event_type != NODE_SYSCALL_RENAMEAT2 &&
+		     args->event_type != NODE_SYSCALL_SYMLINKAT &&
+		     args->event_type != NODE_SYSCALL_READLINKAT &&
+		     args->event_type != NODE_SYSCALL_NEWFSTATAT &&
+		     args->event_type != NODE_SYSCALL_STATX &&
+		     args->event_type != NODE_SYSCALL_GETCPU &&
+		     args->event_type != NODE_SYSCALL_SYSINFO &&
+		     args->event_type != NODE_SYSCALL_GETGROUPS &&
+		     args->event_type != NODE_SYSCALL_SETGROUPS &&
+		     args->event_type != NODE_SYSCALL_CAPGET &&
+		     args->event_type != NODE_SYSCALL_SCHED_SETAFFINITY &&
+		     args->event_type != NODE_SYSCALL_SCHED_GETAFFINITY &&
+		     args->event_type != NODE_SYSCALL_SET_TID_ADDRESS &&
+		     args->event_type != NODE_SYSCALL_SET_ROBUST_LIST &&
+		     args->event_type != NODE_SYSCALL_GET_ROBUST_LIST &&
+		     args->event_type != NODE_SYSCALL_READV &&
+		     args->event_type != NODE_SYSCALL_WRITEV &&
+		     args->event_type != NODE_SYSCALL_PREADV &&
+		     args->event_type != NODE_SYSCALL_PWRITEV &&
+		     args->event_type != NODE_SYSCALL_SPLICE &&
+		     args->event_type != NODE_SYSCALL_OPEN &&
+		     args->event_type != NODE_SYSCALL_CREAT &&
+		     args->event_type != NODE_SYSCALL_RMDIR_2 &&
+		     args->event_type != NODE_SYSCALL_CHROOT &&
+		     args->event_type != NODE_SYSCALL_BRK_4 &&
+		     args->event_type != NODE_SYSCALL_SEMGET &&
+		     args->event_type != NODE_SYSCALL_SEMOP &&
+		     args->event_type != NODE_SYSCALL_SEMCTL &&
+		     args->event_type != NODE_SYSCALL_SECCOMP &&
+		     args->event_type != NODE_SYSCALL_USERFAULTFD &&
+		     args->event_type != NODE_SYSCALL_COPY_FILE_RANGE &&
+		     args->event_type != NODE_SYSCALL_BPF &&
+		     args->event_type != NODE_SYSCALL_EPOLL_CREATE &&
+		     args->event_type != NODE_SYSCALL_EPOLL_CTL &&
+		     args->event_type != NODE_SYSCALL_INOTIFY_INIT1 &&
+		     args->event_type != NODE_SYSCALL_INOTIFY_INIT &&
+		     args->event_type != NODE_SYSCALL_SENDFILE &&
+		     args->event_type != NODE_SYSCALL_SYSLOG &&
+		     args->event_type != NODE_SYSCALL_UMOUNT2 &&
+		     args->event_type != NODE_SYSCALL_PTRACE &&
+		     args->event_type != NODE_SYSCALL_LSTAT &&
+		     args->event_type != NODE_SYSCALL_MMAP &&
+		     args->event_type != NODE_SYSCALL_MPROTECT &&
+		     args->event_type != NODE_SYSCALL_MUNMAP &&
+		     args->event_type != NODE_SYSCALL_MOUNT &&
+		     args->event_type != NODE_SYSCALL_SELECT &&
+		     args->event_type != NODE_SYSCALL_PROCESS_VM_READV &&
+		     args->event_type != NODE_SYSCALL_PROCESS_VM_WRITEV &&
+		     args->event_type != NODE_SYSCALL_QUOTACTL &&
+		     args->event_type != NODE_SYSCALL_PAUSE &&
+		     args->event_type != NODE_SYSCALL_SCHED_SETPARAM &&
+		     args->event_type != NODE_SYSCALL_SCHED_GETPARAM &&
+		     args->event_type != NODE_SYSCALL_SCHED_SETSCHEDULER &&
+		     args->event_type != NODE_SYSCALL_SCHED_GETSCHEDULER &&
+		     args->event_type != NODE_SYSCALL_SCHED_GET_PRIORITY_MAX &&
+		     args->event_type != NODE_SYSCALL_GETITIMER &&
+		     args->event_type != NODE_SYSCALL_SETITIMER &&
+		     args->event_type != NODE_SYSCALL_ALARM &&
+		     args->event_type != NODE_SYSCALL_SCHED_GET_PRIORITY_MIN &&
+		     args->event_type != NODE_SYSCALL_SCHED_RR_GET_INTERVAL)) {
 		nod_bpf_count_skipped();
 		return -1;
 	}
@@ -1206,6 +1633,625 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 	case NODE_SYSCALL_STATFS:
 		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_FSTATFS:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_TRUNCATE:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_FTRUNCATE:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_FALLOCATE:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SYNC_FILE_RANGE:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_ACCESS:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_FACCESSAT:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_CHOWN:
+	case NODE_SYSCALL_LCHOWN:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_FCHOWN:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_MKNOD:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_MKNODAT:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_UTIME:
+	case NODE_SYSCALL_UTIMES:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_UTIMENSAT:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_RENAME:
+	case NODE_SYSCALL_SYMLINK:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_RENAMEAT:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, args->sarg1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_READLINK:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr2) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_FCHOWNAT:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, args->sarg1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_RENAMEAT2:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, args->sarg1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SYMLINKAT:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_READLINKAT:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr2) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_NEWFSTATAT:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_STATX:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_GETCPU:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr2) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SYSINFO:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_GETGROUPS:
+	case NODE_SYSCALL_SETGROUPS:
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_CAPGET:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SCHED_SETAFFINITY:
+	case NODE_SYSCALL_SCHED_GETAFFINITY:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SET_TID_ADDRESS:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SET_ROBUST_LIST:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_GET_ROBUST_LIST:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_READV:
+	case NODE_SYSCALL_WRITEV:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_PREADV:
+	case NODE_SYSCALL_PWRITEV:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr2) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SPLICE:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, args->sarg1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr2) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_OPEN:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_CREAT:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_RMDIR_2:
+	case NODE_SYSCALL_CHROOT:
+	case NODE_SYSCALL_BRK_4:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SEMGET:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SEMOP:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SEMCTL:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SECCOMP:
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_USERFAULTFD:
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_COPY_FILE_RANGE:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, args->sarg1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr2) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_BPF:
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_EPOLL_CREATE:
+	case NODE_SYSCALL_INOTIFY_INIT1:
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_INOTIFY_INIT:
+		if(nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_EPOLL_CTL:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, args->sarg1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SENDFILE:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, args->sarg1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SYSLOG:
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_UMOUNT2:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_PTRACE:
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_LSTAT:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_MMAP:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr2) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_MPROTECT:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_MUNMAP:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_MOUNT:
+		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr2) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, (unsigned long long)args->sarg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SELECT:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr2) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, (unsigned long long)args->sarg1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_PROCESS_VM_READV:
+	case NODE_SYSCALL_PROCESS_VM_WRITEV:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr2) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_QUOTACTL:
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_PAUSE:
+		if(nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SCHED_SETPARAM:
+	case NODE_SYSCALL_SCHED_GETPARAM:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SCHED_SETSCHEDULER:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SCHED_GETSCHEDULER:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SCHED_GET_PRIORITY_MAX:
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_GETITIMER:
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SETITIMER:
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_ALARM:
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SCHED_GET_PRIORITY_MIN:
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+			nod_bpf_count_dropped();
+			goto out;
+		}
+		break;
+	case NODE_SYSCALL_SCHED_RR_GET_INTERVAL:
+		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
 			nod_bpf_count_dropped();
 			goto out;

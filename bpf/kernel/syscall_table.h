@@ -928,6 +928,566 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
 		return true;
 #endif
+#ifdef __NR_fstatfs
+	case __NR_fstatfs:
+		out->event_type = NODE_SYSCALL_FSTATFS;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_truncate
+	case __NR_truncate:
+		out->event_type = NODE_SYSCALL_TRUNCATE;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_ftruncate
+	case __NR_ftruncate:
+		out->event_type = NODE_SYSCALL_FTRUNCATE;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_fallocate
+	case __NR_fallocate:
+		out->event_type = NODE_SYSCALL_FALLOCATE;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_sync_file_range
+	case __NR_sync_file_range:
+		out->event_type = NODE_SYSCALL_SYNC_FILE_RANGE;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_access
+	case __NR_access:
+		out->event_type = NODE_SYSCALL_ACCESS;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_faccessat
+	case __NR_faccessat:
+		out->event_type = NODE_SYSCALL_FACCESSAT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_chown
+	case __NR_chown:
+		out->event_type = NODE_SYSCALL_CHOWN;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_fchown
+	case __NR_fchown:
+		out->event_type = NODE_SYSCALL_FCHOWN;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_lchown
+	case __NR_lchown:
+		out->event_type = NODE_SYSCALL_LCHOWN;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_mknod
+	case __NR_mknod:
+		out->event_type = NODE_SYSCALL_MKNOD;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_mknodat
+	case __NR_mknodat:
+		out->event_type = NODE_SYSCALL_MKNODAT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_utime
+	case __NR_utime:
+		out->event_type = NODE_SYSCALL_UTIME;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_utimes
+	case __NR_utimes:
+		out->event_type = NODE_SYSCALL_UTIMES;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_utimensat
+	case __NR_utimensat:
+		out->event_type = NODE_SYSCALL_UTIMENSAT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_rename
+	case __NR_rename:
+		out->event_type = NODE_SYSCALL_RENAME;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_renameat
+	case __NR_renameat:
+		out->event_type = NODE_SYSCALL_RENAMEAT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_symlink
+	case __NR_symlink:
+		out->event_type = NODE_SYSCALL_SYMLINK;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_readlink
+	case __NR_readlink:
+		out->event_type = NODE_SYSCALL_READLINK;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_fchownat
+	case __NR_fchownat:
+		out->event_type = NODE_SYSCALL_FCHOWNAT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_renameat2
+	case __NR_renameat2:
+		out->event_type = NODE_SYSCALL_RENAMEAT2;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_symlinkat
+	case __NR_symlinkat:
+		out->event_type = NODE_SYSCALL_SYMLINKAT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_readlinkat
+	case __NR_readlinkat:
+		out->event_type = NODE_SYSCALL_READLINKAT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_newfstatat
+	case __NR_newfstatat:
+		out->event_type = NODE_SYSCALL_NEWFSTATAT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_statx
+	case __NR_statx:
+		out->event_type = NODE_SYSCALL_STATX;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_getcpu
+	case __NR_getcpu:
+		out->event_type = NODE_SYSCALL_GETCPU;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_sysinfo
+	case __NR_sysinfo:
+		out->event_type = NODE_SYSCALL_SYSINFO;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_getgroups
+	case __NR_getgroups:
+		out->event_type = NODE_SYSCALL_GETGROUPS;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_setgroups
+	case __NR_setgroups:
+		out->event_type = NODE_SYSCALL_SETGROUPS;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_capget
+	case __NR_capget:
+		out->event_type = NODE_SYSCALL_CAPGET;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_sched_setaffinity
+	case __NR_sched_setaffinity:
+		out->event_type = NODE_SYSCALL_SCHED_SETAFFINITY;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_sched_getaffinity
+	case __NR_sched_getaffinity:
+		out->event_type = NODE_SYSCALL_SCHED_GETAFFINITY;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_set_tid_address
+	case __NR_set_tid_address:
+		out->event_type = NODE_SYSCALL_SET_TID_ADDRESS;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_set_robust_list
+	case __NR_set_robust_list:
+		out->event_type = NODE_SYSCALL_SET_ROBUST_LIST;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_get_robust_list
+	case __NR_get_robust_list:
+		out->event_type = NODE_SYSCALL_GET_ROBUST_LIST;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_readv
+	case __NR_readv:
+		out->event_type = NODE_SYSCALL_READV;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_writev
+	case __NR_writev:
+		out->event_type = NODE_SYSCALL_WRITEV;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_preadv
+	case __NR_preadv:
+		out->event_type = NODE_SYSCALL_PREADV;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_pwritev
+	case __NR_pwritev:
+		out->event_type = NODE_SYSCALL_PWRITEV;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_splice
+	case __NR_splice:
+		out->event_type = NODE_SYSCALL_SPLICE;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_open
+	case __NR_open:
+		out->event_type = NODE_SYSCALL_OPEN;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_creat
+	case __NR_creat:
+		out->event_type = NODE_SYSCALL_CREAT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_rmdir
+	case __NR_rmdir:
+		out->event_type = NODE_SYSCALL_RMDIR_2;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_chroot
+	case __NR_chroot:
+		out->event_type = NODE_SYSCALL_CHROOT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_brk
+	case __NR_brk:
+		out->event_type = NODE_SYSCALL_BRK_4;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_semget
+	case __NR_semget:
+		out->event_type = NODE_SYSCALL_SEMGET;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_semop
+	case __NR_semop:
+		out->event_type = NODE_SYSCALL_SEMOP;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_semctl
+	case __NR_semctl:
+		out->event_type = NODE_SYSCALL_SEMCTL;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_seccomp
+	case __NR_seccomp:
+		out->event_type = NODE_SYSCALL_SECCOMP;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_userfaultfd
+	case __NR_userfaultfd:
+		out->event_type = NODE_SYSCALL_USERFAULTFD;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_copy_file_range
+	case __NR_copy_file_range:
+		out->event_type = NODE_SYSCALL_COPY_FILE_RANGE;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_bpf
+	case __NR_bpf:
+		out->event_type = NODE_SYSCALL_BPF;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_epoll_create
+	case __NR_epoll_create:
+		out->event_type = NODE_SYSCALL_EPOLL_CREATE;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_epoll_ctl
+	case __NR_epoll_ctl:
+		out->event_type = NODE_SYSCALL_EPOLL_CTL;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_inotify_init1
+	case __NR_inotify_init1:
+		out->event_type = NODE_SYSCALL_INOTIFY_INIT1;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_inotify_init
+	case __NR_inotify_init:
+		out->event_type = NODE_SYSCALL_INOTIFY_INIT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_sendfile
+	case __NR_sendfile:
+		out->event_type = NODE_SYSCALL_SENDFILE;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_syslog
+	case __NR_syslog:
+		out->event_type = NODE_SYSCALL_SYSLOG;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_umount2
+	case __NR_umount2:
+		out->event_type = NODE_SYSCALL_UMOUNT2;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_ptrace
+	case __NR_ptrace:
+		out->event_type = NODE_SYSCALL_PTRACE;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_lstat
+	case __NR_lstat:
+		out->event_type = NODE_SYSCALL_LSTAT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_mmap
+	case __NR_mmap:
+		out->event_type = NODE_SYSCALL_MMAP;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_mprotect
+	case __NR_mprotect:
+		out->event_type = NODE_SYSCALL_MPROTECT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_munmap
+	case __NR_munmap:
+		out->event_type = NODE_SYSCALL_MUNMAP;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_mount
+	case __NR_mount:
+		out->event_type = NODE_SYSCALL_MOUNT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_select
+	case __NR_select:
+		out->event_type = NODE_SYSCALL_SELECT;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_process_vm_readv
+	case __NR_process_vm_readv:
+		out->event_type = NODE_SYSCALL_PROCESS_VM_READV;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_process_vm_writev
+	case __NR_process_vm_writev:
+		out->event_type = NODE_SYSCALL_PROCESS_VM_WRITEV;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_quotactl
+	case __NR_quotactl:
+		out->event_type = NODE_SYSCALL_QUOTACTL;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_pause
+	case __NR_pause:
+		out->event_type = NODE_SYSCALL_PAUSE;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_sched_setparam
+	case __NR_sched_setparam:
+		out->event_type = NODE_SYSCALL_SCHED_SETPARAM;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_sched_getparam
+	case __NR_sched_getparam:
+		out->event_type = NODE_SYSCALL_SCHED_GETPARAM;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_sched_setscheduler
+	case __NR_sched_setscheduler:
+		out->event_type = NODE_SYSCALL_SCHED_SETSCHEDULER;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_sched_getscheduler
+	case __NR_sched_getscheduler:
+		out->event_type = NODE_SYSCALL_SCHED_GETSCHEDULER;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_sched_get_priority_max
+	case __NR_sched_get_priority_max:
+		out->event_type = NODE_SYSCALL_SCHED_GET_PRIORITY_MAX;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_getitimer
+	case __NR_getitimer:
+		out->event_type = NODE_SYSCALL_GETITIMER;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_setitimer
+	case __NR_setitimer:
+		out->event_type = NODE_SYSCALL_SETITIMER;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_alarm
+	case __NR_alarm:
+		out->event_type = NODE_SYSCALL_ALARM;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_sched_get_priority_min
+	case __NR_sched_get_priority_min:
+		out->event_type = NODE_SYSCALL_SCHED_GET_PRIORITY_MIN;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
+#ifdef __NR_sched_rr_get_interval
+	case __NR_sched_rr_get_interval:
+		out->event_type = NODE_SYSCALL_SCHED_RR_GET_INTERVAL;
+		out->enter_action = NOD_BPF_ENTER_PROC_MISC;
+		out->exit_action = NOD_BPF_EXIT_PROC_MISC;
+		return true;
+#endif
 #ifdef __NR_getresuid
 	case __NR_getresuid:
 		out->event_type = NODE_SYSCALL_GETRESUID;
