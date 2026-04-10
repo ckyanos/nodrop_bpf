@@ -115,6 +115,28 @@ static __always_inline void nod_bpf_store_recvfrom_args(struct nod_bpf_sys_enter
 	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
 }
 
+static __always_inline void nod_bpf_store_listen_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_net_args args = {};
+	uint32_t key = nod_bpf_tid();
+
+	args.event_type = NODE_SOCKET_LISTEN;
+	args.fd = (int)ctx->args[0];
+	args.arg0 = (unsigned int)ctx->args[1];
+	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
+}
+
+static __always_inline void nod_bpf_store_shutdown_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_net_args args = {};
+	uint32_t key = nod_bpf_tid();
+
+	args.event_type = NODE_SOCKET_SHUTDOWN;
+	args.fd = (int)ctx->args[0];
+	args.arg0 = (unsigned int)ctx->args[1];
+	bpf_map_update_elem(&inflight_net, &key, &args, BPF_ANY);
+}
+
 static __always_inline struct nod_bpf_net_sockaddr *
 nod_bpf_builder_reserve_netaddr(struct nod_bpf_event_builder *builder)
 {
@@ -471,6 +493,70 @@ static __always_inline void nod_bpf_emit_sendto_or_recvfrom_event(long ret)
 		goto out;
 	}
 
+out:
+	bpf_map_delete_elem(&inflight_net, &key);
+}
+
+static __always_inline void nod_bpf_emit_listen_event(long ret)
+{
+	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
+	struct nod_bpf_event_builder builder = {};
+	struct nod_bpf_net_args *args;
+	uint32_t key = nod_bpf_tid();
+
+	args = bpf_map_lookup_elem(&inflight_net, &key);
+	if(!scratch || !args || args->event_type != NODE_SOCKET_LISTEN) {
+		nod_bpf_count_skipped();
+		return;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
+	}
+
+	if(nod_bpf_builder_init(&builder, scratch, NODE_SOCKET_LISTEN) < 0) {
+		goto out;
+	}
+	if(nod_bpf_builder_push_s64(&builder, args->fd) < 0 ||
+	   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+	   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		goto out;
+	}
+	if(nod_bpf_builder_emit(&builder) < 0) {
+		goto out;
+	}
+out:
+	bpf_map_delete_elem(&inflight_net, &key);
+}
+
+static __always_inline void nod_bpf_emit_shutdown_event(long ret)
+{
+	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
+	struct nod_bpf_event_builder builder = {};
+	struct nod_bpf_net_args *args;
+	uint32_t key = nod_bpf_tid();
+
+	args = bpf_map_lookup_elem(&inflight_net, &key);
+	if(!scratch || !args || args->event_type != NODE_SOCKET_SHUTDOWN) {
+		nod_bpf_count_skipped();
+		return;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
+	}
+
+	if(nod_bpf_builder_init(&builder, scratch, NODE_SOCKET_SHUTDOWN) < 0) {
+		goto out;
+	}
+	if(nod_bpf_builder_push_s64(&builder, args->fd) < 0 ||
+	   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+	   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		goto out;
+	}
+	if(nod_bpf_builder_emit(&builder) < 0) {
+		goto out;
+	}
 out:
 	bpf_map_delete_elem(&inflight_net, &key);
 }

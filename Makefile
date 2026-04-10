@@ -3,7 +3,7 @@ SHELL := /bin/bash
 BUILD_DIR ?= build
 CMAKE ?= cmake
 
-.PHONY: bpf bpf_load bpf_verify bpf_bench bpf_coop_verify bpf_threadiso_poc bpf_threadiso_poc_run load_bpf configure clean help
+.PHONY: bpf bpf_load bpf_verify bpf_bench bpf_coop_verify bpf_threadiso_poc bpf_threadiso_poc_run nodrop_kmod_cli nodrop_kmod_cli_install nodrop_kmod_cli_uninstall load_bpf configure clean help
 
 help:
 	@echo "Targets:"
@@ -14,6 +14,9 @@ help:
 	@echo "  make bpf_coop_verify - run cooperative self-consume smoke"
 	@echo "  make bpf_threadiso_poc - build strict-thread-isolation capability PoC"
 	@echo "  make bpf_threadiso_poc_run - run strict-thread-isolation capability PoC"
+	@echo "  make nodrop_kmod_cli - build ioctl CLI (nodrop_kmod_ctl)"
+	@echo "  make nodrop_kmod_cli_install - install /usr/bin/nodrop_kmod_ctl"
+	@echo "  make nodrop_kmod_cli_uninstall - remove /usr/bin/nodrop_kmod_ctl"
 	@echo "  make clean     - remove build directory"
 
 configure:
@@ -39,6 +42,15 @@ bpf_threadiso_poc: configure
 
 bpf_threadiso_poc_run: bpf_threadiso_poc
 	@timeout 10s $(BUILD_DIR)/bpf_framework/threadiso_poc --duration-sec 3
+
+nodrop_kmod_cli: configure
+	@$(CMAKE) --build $(BUILD_DIR) --target nodrop_kmod_ctl -j2
+
+nodrop_kmod_cli_install: configure
+	@$(CMAKE) --build $(BUILD_DIR) --target install_nodrop_kmod_cli -j2
+
+nodrop_kmod_cli_uninstall:
+	@rm -f /usr/bin/nodrop_kmod_ctl
 
 load_bpf: configure
 	@$(CMAKE) --build $(BUILD_DIR) --target load_bpf

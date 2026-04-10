@@ -369,6 +369,216 @@ out:
 	return rc;
 }
 
+static __always_inline int nod_bpf_store_close_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_close_args args = {};
+	uint32_t tid = nod_bpf_tid();
+
+	args.event_type = NODE_SYSCALL_CLOSE;
+	args.fd = (int)ctx->args[0];
+	return bpf_map_update_elem(&inflight_close, &tid, &args, BPF_ANY);
+}
+
+static __always_inline int nod_bpf_emit_close_event(long ret)
+{
+	struct nod_bpf_close_args *args;
+	struct nod_bpf_scratch *scratch;
+	struct nod_event_hdr *hdr;
+	unsigned short *lengths;
+	unsigned char *payload;
+	uint32_t tid = nod_bpf_tid();
+	unsigned int off = 0;
+	unsigned int event_size;
+	int rc = -1;
+
+	args = bpf_map_lookup_elem(&inflight_close, &tid);
+	if(!args) {
+		nod_bpf_count_skipped();
+		return -1;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
+	}
+
+	scratch = nod_bpf_get_scratch();
+	if(!scratch) {
+		nod_bpf_count_dropped();
+		goto out;
+	}
+
+	hdr = (struct nod_event_hdr *)scratch->data;
+	lengths = (unsigned short *)(scratch->data + sizeof(*hdr));
+	payload = scratch->data + sizeof(*hdr) + 2 * sizeof(*lengths);
+
+	nod_bpf_fill_header(hdr, NODE_SYSCALL_CLOSE);
+	hdr->nargs = 2;
+
+	*(long long *)(payload + off) = args->fd;
+	lengths[0] = sizeof(long long);
+	off += sizeof(long long);
+
+	*(long long *)(payload + off) = ret;
+	lengths[1] = sizeof(long long);
+	off += sizeof(long long);
+
+	event_size = sizeof(*hdr) + 2 * sizeof(*lengths) + off;
+	hdr->len = event_size;
+	if(nod_bpf_emit_event_data(scratch->data, event_size) != NOD_BPF_EMIT_OK) {
+		goto out;
+	}
+	rc = 0;
+
+out:
+	bpf_map_delete_elem(&inflight_close, &tid);
+	return rc;
+}
+
+static __always_inline int nod_bpf_store_fcntl_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_fcntl_args args = {};
+	uint32_t tid = nod_bpf_tid();
+
+	args.event_type = NODE_SYSCALL_FCNTL;
+	args.fd = (int)ctx->args[0];
+	args.cmd = (unsigned int)ctx->args[1];
+	return bpf_map_update_elem(&inflight_fcntl, &tid, &args, BPF_ANY);
+}
+
+static __always_inline int nod_bpf_emit_fcntl_event(long ret)
+{
+	struct nod_bpf_fcntl_args *args;
+	struct nod_bpf_scratch *scratch;
+	struct nod_event_hdr *hdr;
+	unsigned short *lengths;
+	unsigned char *payload;
+	uint32_t tid = nod_bpf_tid();
+	unsigned int off = 0;
+	unsigned int event_size;
+	int rc = -1;
+
+	args = bpf_map_lookup_elem(&inflight_fcntl, &tid);
+	if(!args) {
+		nod_bpf_count_skipped();
+		return -1;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
+	}
+
+	scratch = nod_bpf_get_scratch();
+	if(!scratch) {
+		nod_bpf_count_dropped();
+		goto out;
+	}
+
+	hdr = (struct nod_event_hdr *)scratch->data;
+	lengths = (unsigned short *)(scratch->data + sizeof(*hdr));
+	payload = scratch->data + sizeof(*hdr) + 3 * sizeof(*lengths);
+
+	nod_bpf_fill_header(hdr, NODE_SYSCALL_FCNTL);
+	hdr->nargs = 3;
+
+	*(long long *)(payload + off) = args->fd;
+	lengths[0] = sizeof(long long);
+	off += sizeof(long long);
+
+	*(unsigned int *)(payload + off) = args->cmd;
+	lengths[1] = sizeof(unsigned int);
+	off += sizeof(unsigned int);
+
+	*(long long *)(payload + off) = ret;
+	lengths[2] = sizeof(long long);
+	off += sizeof(long long);
+
+	event_size = sizeof(*hdr) + 3 * sizeof(*lengths) + off;
+	hdr->len = event_size;
+	if(nod_bpf_emit_event_data(scratch->data, event_size) != NOD_BPF_EMIT_OK) {
+		goto out;
+	}
+	rc = 0;
+
+out:
+	bpf_map_delete_elem(&inflight_fcntl, &tid);
+	return rc;
+}
+
+static __always_inline int nod_bpf_store_ioctl_args(struct nod_bpf_sys_enter_args *ctx)
+{
+	struct nod_bpf_ioctl_args args = {};
+	uint32_t tid = nod_bpf_tid();
+
+	args.event_type = NODE_SYSCALL_IOCTL_3;
+	args.fd = (int)ctx->args[0];
+	args.request = (unsigned long long)ctx->args[1];
+	args.argument = (unsigned long long)ctx->args[2];
+	return bpf_map_update_elem(&inflight_ioctl, &tid, &args, BPF_ANY);
+}
+
+static __always_inline int nod_bpf_emit_ioctl_event(long ret)
+{
+	struct nod_bpf_ioctl_args *args;
+	struct nod_bpf_scratch *scratch;
+	struct nod_event_hdr *hdr;
+	unsigned short *lengths;
+	unsigned char *payload;
+	uint32_t tid = nod_bpf_tid();
+	unsigned int off = 0;
+	unsigned int event_size;
+	int rc = -1;
+
+	args = bpf_map_lookup_elem(&inflight_ioctl, &tid);
+	if(!args) {
+		nod_bpf_count_skipped();
+		return -1;
+	}
+	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
+		nod_bpf_count_isolated();
+		goto out;
+	}
+
+	scratch = nod_bpf_get_scratch();
+	if(!scratch) {
+		nod_bpf_count_dropped();
+		goto out;
+	}
+
+	hdr = (struct nod_event_hdr *)scratch->data;
+	lengths = (unsigned short *)(scratch->data + sizeof(*hdr));
+	payload = scratch->data + sizeof(*hdr) + 4 * sizeof(*lengths);
+
+	nod_bpf_fill_header(hdr, NODE_SYSCALL_IOCTL_3);
+	hdr->nargs = 4;
+
+	*(long long *)(payload + off) = args->fd;
+	lengths[0] = sizeof(long long);
+	off += sizeof(long long);
+
+	*(unsigned long long *)(payload + off) = args->request;
+	lengths[1] = sizeof(unsigned long long);
+	off += sizeof(unsigned long long);
+
+	*(unsigned long long *)(payload + off) = args->argument;
+	lengths[2] = sizeof(unsigned long long);
+	off += sizeof(unsigned long long);
+
+	*(long long *)(payload + off) = ret;
+	lengths[3] = sizeof(long long);
+	off += sizeof(long long);
+
+	event_size = sizeof(*hdr) + 4 * sizeof(*lengths) + off;
+	hdr->len = event_size;
+	if(nod_bpf_emit_event_data(scratch->data, event_size) != NOD_BPF_EMIT_OK) {
+		goto out;
+	}
+	rc = 0;
+
+out:
+	bpf_map_delete_elem(&inflight_ioctl, &tid);
+	return rc;
+}
+
 static __always_inline int nod_bpf_store_rw_args(unsigned short event_type,
 						 struct nod_bpf_sys_enter_args *ctx)
 {

@@ -5,17 +5,26 @@
 
 static __always_inline unsigned int nod_bpf_event_nparams(unsigned short event_type)
 {
-		switch(event_type) {
-		case NODE_GENERIC:
-			return 1;
-		case NODE_SYSCALL_EXIT:
-		case NODE_SYSCALL_EXIT_GROUP:
-			return 1;
+			switch(event_type) {
+			case NODE_GENERIC:
+				return 1;
+			case NODE_SYSCALL_CLOSE:
+				return 2;
+			case NODE_SYSCALL_EXIT:
+			case NODE_SYSCALL_EXIT_GROUP:
+				return 1;
 		case NODE_SOCKET_SOCKET:
 			return 4;
-		case NODE_SOCKET_BIND:
-		case NODE_SOCKET_CONNECT:
+			case NODE_SOCKET_BIND:
+			case NODE_SOCKET_CONNECT:
+				return 3;
+			case NODE_SOCKET_LISTEN:
+			case NODE_SOCKET_SHUTDOWN:
+				return 3;
+		case NODE_SYSCALL_FCNTL:
 			return 3;
+		case NODE_SYSCALL_IOCTL_3:
+			return 4;
 		case NODE_SOCKET_ACCEPT_5:
 			return 5;
 		case NODE_SOCKET_ACCEPT4_5:

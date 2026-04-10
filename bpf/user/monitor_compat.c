@@ -87,6 +87,96 @@ struct nod_user_net_sockaddr {
 	char unix_path[48];
 };
 
+static void nod_json_escape_write(FILE *out, const char *s);
+static void nod_json_escape_write_n(FILE *out, const unsigned char *s, size_t len);
+
+static enum nod_monitor_data_format g_nod_data_format = NOD_MONITOR_DATA_TEXT_PLAIN;
+
+void nod_monitor_compat_set_data_format(enum nod_monitor_data_format format)
+{
+	switch(format) {
+	case NOD_MONITOR_DATA_TEXT_PLAIN:
+	case NOD_MONITOR_DATA_RAW:
+		g_nod_data_format = format;
+		break;
+	default:
+		g_nod_data_format = NOD_MONITOR_DATA_TEXT_PLAIN;
+		break;
+	}
+}
+
+static int nod_data_enabled(void)
+{
+	return 1;
+}
+
+static int nod_is_printable_byte(unsigned char ch)
+{
+	return ch >= 0x20 && ch <= 0x7e;
+}
+
+static size_t nod_encode_data_text_plain(const unsigned char *in, size_t len, char *out, size_t out_sz)
+{
+	size_t wi = 0;
+	size_t printable = 0;
+
+	if(out_sz == 0) {
+		return 0;
+	}
+	for(size_t i = 0; i < len; ++i) {
+		unsigned char ch = in[i];
+
+		if(nod_is_printable_byte(ch)) {
+			if(wi + 1 >= out_sz) {
+				break;
+			}
+			out[wi++] = (char)ch;
+			printable += 1;
+			continue;
+		}
+		/* Keep one-line logs readable: map control bytes to a single space. */
+		if(wi + 1 >= out_sz) {
+			break;
+		}
+		out[wi++] = ' ';
+	}
+	/* If mostly binary, treat as binary payload and hide in text-plain mode. */
+	if(len > 0 && printable * 100 < len * 70) {
+		out[0] = '\0';
+		return 0;
+	}
+	out[wi] = '\0';
+	return wi;
+}
+
+static size_t nod_write_data_encoded(FILE *out, const unsigned char *data, size_t len, int json_escape)
+{
+	char encoded[NOD_BPF_MAX_DATA_SNAPLEN * 4 + 8];
+	size_t out_len = 0;
+
+	if(!data || len == 0) {
+		return 0;
+	}
+	if(g_nod_data_format == NOD_MONITOR_DATA_RAW) {
+		if(json_escape) {
+			nod_json_escape_write_n(out, data, len);
+			return len;
+		}
+		fprintf(out, "%.*s", (int)len, (const char *)data);
+		return len;
+	}
+	out_len = nod_encode_data_text_plain(data, len, encoded, sizeof(encoded));
+	if(out_len == 0) {
+		return 0;
+	}
+	if(json_escape) {
+		nod_json_escape_write(out, encoded);
+	} else {
+		fputs(encoded, out);
+	}
+	return out_len;
+}
+
 static int nod_payload_bounds_ok(size_t off, size_t need, size_t payload_sz)
 {
 	if(off > payload_sz) {
@@ -262,11 +352,46 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 			fd,
 			dirfd);
 		nod_json_escape_write_n(out, name, lengths[2]);
-		fprintf(out, "\",\"flags\":%u,\"mode\":%u,\"resolve\":%u", flags, mode, resolve);
-		handled = 1;
-	} else if((hdr->type == NODE_SYSCALL_READ || hdr->type == NODE_SYSCALL_WRITE ||
-		   hdr->type == 3 || hdr->type == 4) &&
-		  hdr->nargs == 4) {
+			fprintf(out, "\",\"flags\":%u,\"mode\":%u,\"resolve\":%u", flags, mode, resolve);
+			handled = 1;
+		} else if((hdr->type == NODE_SYSCALL_CLOSE || hdr->type == 2) && hdr->nargs == 2) {
+			long long fd;
+			long long res;
+
+			__builtin_memcpy(&fd, payload, sizeof(fd));
+			__builtin_memcpy(&res, payload + lengths[0], sizeof(res));
+			fprintf(out, ",\"name\":\"close\",\"fd\":%lld,\"res\":%lld", fd, res);
+			handled = 1;
+		} else if((hdr->type == NODE_SYSCALL_FCNTL || hdr->type == 73) && hdr->nargs == 3) {
+			long long fd;
+			unsigned int cmd;
+			long long res;
+
+			__builtin_memcpy(&fd, payload, sizeof(fd));
+			__builtin_memcpy(&cmd, payload + lengths[0], sizeof(cmd));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+			fprintf(out, ",\"name\":\"fcntl\",\"fd\":%lld,\"cmd\":%u,\"res\":%lld", fd, cmd, res);
+			handled = 1;
+		} else if((hdr->type == NODE_SYSCALL_IOCTL_3 || hdr->type == 82) && hdr->nargs == 4) {
+			long long fd;
+			unsigned long long request;
+			unsigned long long argument;
+			long long res;
+
+			__builtin_memcpy(&fd, payload, sizeof(fd));
+			__builtin_memcpy(&request, payload + lengths[0], sizeof(request));
+			__builtin_memcpy(&argument, payload + lengths[0] + lengths[1], sizeof(argument));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
+			fprintf(out,
+				",\"name\":\"ioctl\",\"fd\":%lld,\"request\":%llu,\"argument\":%llu,\"res\":%lld",
+				fd,
+				request,
+				argument,
+				res);
+			handled = 1;
+		} else if((hdr->type == NODE_SYSCALL_READ || hdr->type == NODE_SYSCALL_WRITE ||
+			   hdr->type == 3 || hdr->type == 4) &&
+			  hdr->nargs == 4) {
 		long long fd;
 		long long res;
 		unsigned int size;
@@ -278,16 +403,43 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 		__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
 		data_ptr = payload + lengths[0] + lengths[1] + lengths[2];
 		data_len = lengths[3];
-		fprintf(out,
-			",\"name\":\"%s\",\"fd\":%lld,\"size\":%u,\"res\":%lld,\"data\":\"",
-			hdr->type == NODE_SYSCALL_READ ? "read" : "write",
-			fd,
-			size,
-			res);
-		nod_json_escape_write_n(out, data_ptr, data_len);
-		fputs("\"", out);
-		handled = 1;
-	} else if((hdr->type == NODE_SOCKET_SENDTO || hdr->type == 16) && hdr->nargs == 5) {
+			fprintf(out,
+				",\"name\":\"%s\",\"fd\":%lld,\"size\":%u,\"res\":%lld",
+				hdr->type == NODE_SYSCALL_READ ? "read" : "write",
+				fd,
+				size,
+				res);
+			if(nod_data_enabled()) {
+				fputs(",\"data\":\"", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 1);
+				fputs("\"", out);
+			}
+			handled = 1;
+		} else if((hdr->type == NODE_SOCKET_LISTEN || hdr->type == 13) && hdr->nargs == 3) {
+			long long fd;
+			unsigned int backlog;
+			long long res;
+
+			__builtin_memcpy(&fd, payload, sizeof(fd));
+			__builtin_memcpy(&backlog, payload + lengths[0], sizeof(backlog));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+			fprintf(out,
+				",\"name\":\"listen\",\"fd\":%lld,\"backlog\":%u,\"res\":%lld",
+				fd,
+				backlog,
+				res);
+			handled = 1;
+		} else if((hdr->type == NODE_SOCKET_SHUTDOWN || hdr->type == 19) && hdr->nargs == 3) {
+			long long fd;
+			unsigned int how;
+			long long res;
+
+			__builtin_memcpy(&fd, payload, sizeof(fd));
+			__builtin_memcpy(&how, payload + lengths[0], sizeof(how));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+			fprintf(out, ",\"name\":\"shutdown\",\"fd\":%lld,\"how\":%u,\"res\":%lld", fd, how, res);
+			handled = 1;
+		} else if((hdr->type == NODE_SOCKET_SENDTO || hdr->type == 16) && hdr->nargs == 5) {
 		long long fd;
 		unsigned int size;
 		struct nod_user_net_sockaddr addr = {};
@@ -310,10 +462,13 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 			fd,
 			size);
 		nod_json_escape_write(out, format_net_addr(&addr, addr_buf, sizeof(addr_buf)));
-		fprintf(out, "\",\"res\":%lld,\"data\":\"", res);
-		nod_json_escape_write_n(out, data_ptr, data_len);
-		fputs("\"", out);
-		handled = 1;
+			fprintf(out, "\",\"res\":%lld", res);
+			if(nod_data_enabled()) {
+				fputs(",\"data\":\"", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 1);
+				fputs("\"", out);
+			}
+			handled = 1;
 	} else if((hdr->type == NODE_SOCKET_RECVFROM || hdr->type == 18) && hdr->nargs == 5) {
 		long long fd;
 		unsigned int size;
@@ -334,15 +489,19 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 		   nod_payload_bounds_ok((size_t)(addr_ptr - payload), sizeof(addr), payload_sz)) {
 			__builtin_memcpy(&addr, addr_ptr, sizeof(addr));
 		}
-		fprintf(out,
-			",\"name\":\"recvfrom\",\"fd\":%lld,\"size\":%u,\"res\":%lld,\"data\":\"",
-			fd,
-			size,
-			res);
-		nod_json_escape_write_n(out, data_ptr, data_len);
-		fputs("\",\"addr\":\"", out);
-		nod_json_escape_write(out, format_net_addr(&addr, addr_buf, sizeof(addr_buf)));
-		fputs("\"", out);
+			fprintf(out,
+				",\"name\":\"recvfrom\",\"fd\":%lld,\"size\":%u,\"res\":%lld",
+				fd,
+				size,
+				res);
+			if(nod_data_enabled()) {
+				fputs(",\"data\":\"", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 1);
+				fputs("\"", out);
+			}
+			fputs(",\"addr\":\"", out);
+			nod_json_escape_write(out, format_net_addr(&addr, addr_buf, sizeof(addr_buf)));
+			fputs("\"", out);
 		handled = 1;
 	}
 
@@ -498,16 +657,48 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 				 payload + lengths[0] + lengths[1] + lengths[2] + lengths[3] +
 					 lengths[4],
 				 sizeof(resolve));
-		fprintf(out,
-			"openat2(fd=%lld, dirfd=%lld, name=%s, flags=0x%x, mode=0%o, resolve=0x%x)",
-			fd,
-			dirfd,
-			name,
-			flags,
-			mode,
-			resolve);
-	} else if((hdr->type == NODE_SYSCALL_READ || hdr->type == NODE_SYSCALL_WRITE) &&
-		  hdr->nargs == 4) {
+			fprintf(out,
+				"openat2(fd=%lld, dirfd=%lld, name=%s, flags=0x%x, mode=0%o, resolve=0x%x)",
+				fd,
+				dirfd,
+				name,
+				flags,
+				mode,
+				resolve);
+		} else if(hdr->type == NODE_SYSCALL_CLOSE && hdr->nargs == 2) {
+			long long fd;
+			long long res;
+
+			__builtin_memcpy(&fd, payload, sizeof(fd));
+			__builtin_memcpy(&res, payload + lengths[0], sizeof(res));
+			fprintf(out, "close(fd=%lld, res=%lld)", fd, res);
+		} else if(hdr->type == NODE_SYSCALL_FCNTL && hdr->nargs == 3) {
+			long long fd;
+			unsigned int cmd;
+			long long res;
+
+			__builtin_memcpy(&fd, payload, sizeof(fd));
+			__builtin_memcpy(&cmd, payload + lengths[0], sizeof(cmd));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+			fprintf(out, "fcntl(fd=%lld, cmd=%u, res=%lld)", fd, cmd, res);
+		} else if(hdr->type == NODE_SYSCALL_IOCTL_3 && hdr->nargs == 4) {
+			long long fd;
+			unsigned long long request;
+			unsigned long long argument;
+			long long res;
+
+			__builtin_memcpy(&fd, payload, sizeof(fd));
+			__builtin_memcpy(&request, payload + lengths[0], sizeof(request));
+			__builtin_memcpy(&argument, payload + lengths[0] + lengths[1], sizeof(argument));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
+			fprintf(out,
+				"ioctl(fd=%lld, request=0x%llx, argument=0x%llx, res=%lld)",
+				fd,
+				request,
+				argument,
+				res);
+		} else if((hdr->type == NODE_SYSCALL_READ || hdr->type == NODE_SYSCALL_WRITE) &&
+			  hdr->nargs == 4) {
 		long long fd;
 		long long res;
 		unsigned int size;
@@ -519,16 +710,17 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 		__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
 		data_ptr = payload + lengths[0] + lengths[1] + lengths[2];
 		data_len = lengths[3];
-		fprintf(out,
-			"%s(fd=%lld, size=%u, res=%lld, data=",
-			hdr->type == NODE_SYSCALL_READ ? "read" : "write",
-			fd,
-			size,
-			res);
-		if(data_len) {
-			fprintf(out, "%.*s", (int)data_len, (const char *)data_ptr);
-		}
-		fputc(')', out);
+			fprintf(out,
+				"%s(fd=%lld, size=%u, res=%lld",
+				hdr->type == NODE_SYSCALL_READ ? "read" : "write",
+				fd,
+				size,
+				res);
+			if(nod_data_enabled()) {
+				fputs(", data=", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 0);
+			}
+			fputc(')', out);
 	} else if(hdr->type == NODE_SOCKET_SOCKET && hdr->nargs == 4) {
 		unsigned int domain;
 		unsigned int type;
@@ -633,16 +825,17 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 		__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
 		data_ptr = payload + lengths[0] + lengths[1] + lengths[2] + lengths[3];
 		data_len = lengths[4];
-		fprintf(out,
-			"sendto(fd=%lld, size=%u, addr=%s, res=%lld, data=",
-			fd,
-			size,
-			format_net_addr(&addr, addr_buf, sizeof(addr_buf)),
-			res);
-		if(data_len) {
-			fprintf(out, "%.*s", (int)data_len, (const char *)data_ptr);
-		}
-		fputc(')', out);
+			fprintf(out,
+				"sendto(fd=%lld, size=%u, addr=%s, res=%lld",
+				fd,
+				size,
+				format_net_addr(&addr, addr_buf, sizeof(addr_buf)),
+				res);
+			if(nod_data_enabled()) {
+				fputs(", data=", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 0);
+			}
+			fputc(')', out);
 	} else if(hdr->type == NODE_SOCKET_RECVFROM && hdr->nargs == 5) {
 		long long fd;
 		unsigned int size;
@@ -663,17 +856,36 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 		   nod_payload_bounds_ok((size_t)(addr_ptr - payload), sizeof(addr), payload_sz)) {
 			__builtin_memcpy(&addr, addr_ptr, sizeof(addr));
 		}
-		fprintf(out,
-			"recvfrom(fd=%lld, size=%u, res=%lld, data=",
-			fd,
-			size,
-			res);
-		if(data_len) {
-			fprintf(out, "%.*s", (int)data_len, (const char *)data_ptr);
-		}
-		fprintf(out, ", addr=%s)", format_net_addr(&addr, addr_buf, sizeof(addr_buf)));
-	} else if((hdr->type == NODE_SYSCALL_PREAD || hdr->type == NODE_SYSCALL_PWRITE) &&
-		  hdr->nargs == 5) {
+			fprintf(out,
+				"recvfrom(fd=%lld, size=%u, res=%lld",
+				fd,
+				size,
+				res);
+			if(nod_data_enabled()) {
+				fputs(", data=", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 0);
+			}
+			fprintf(out, ", addr=%s)", format_net_addr(&addr, addr_buf, sizeof(addr_buf)));
+		} else if(hdr->type == NODE_SOCKET_LISTEN && hdr->nargs == 3) {
+			long long fd;
+			unsigned int backlog;
+			long long res;
+
+			__builtin_memcpy(&fd, payload, sizeof(fd));
+			__builtin_memcpy(&backlog, payload + lengths[0], sizeof(backlog));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+			fprintf(out, "listen(fd=%lld, backlog=%u, res=%lld)", fd, backlog, res);
+		} else if(hdr->type == NODE_SOCKET_SHUTDOWN && hdr->nargs == 3) {
+			long long fd;
+			unsigned int how;
+			long long res;
+
+			__builtin_memcpy(&fd, payload, sizeof(fd));
+			__builtin_memcpy(&how, payload + lengths[0], sizeof(how));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+			fprintf(out, "shutdown(fd=%lld, how=%u, res=%lld)", fd, how, res);
+		} else if((hdr->type == NODE_SYSCALL_PREAD || hdr->type == NODE_SYSCALL_PWRITE) &&
+			  hdr->nargs == 5) {
 		long long fd;
 		long long res;
 		unsigned int size;
@@ -687,17 +899,18 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 		__builtin_memcpy(&res, payload + lengths[0] + lengths[1] + lengths[2], sizeof(res));
 		data_ptr = payload + lengths[0] + lengths[1] + lengths[2] + lengths[3];
 		data_len = lengths[4];
-		fprintf(out,
-			"%s(fd=%lld, size=%u, pos=%llu, res=%lld, data=",
-			hdr->type == NODE_SYSCALL_PREAD ? "pread64" : "pwrite64",
-			fd,
-			size,
-			pos,
-			res);
-		if(data_len) {
-			fprintf(out, "%.*s", (int)data_len, (const char *)data_ptr);
-		}
-		fputc(')', out);
+			fprintf(out,
+				"%s(fd=%lld, size=%u, pos=%llu, res=%lld",
+				hdr->type == NODE_SYSCALL_PREAD ? "pread64" : "pwrite64",
+				fd,
+				size,
+				pos,
+				res);
+			if(nod_data_enabled()) {
+				fputs(", data=", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 0);
+			}
+			fputc(')', out);
 	} else if((hdr->type == NODE_SYSCALL_EXIT || hdr->type == NODE_SYSCALL_EXIT_GROUP) &&
 		  hdr->nargs == 1) {
 		int code;

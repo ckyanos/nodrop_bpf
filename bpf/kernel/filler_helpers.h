@@ -26,7 +26,7 @@ static __always_inline void nod_bpf_zero_lengths(unsigned short *lengths)
 static __always_inline void nod_bpf_fill_header(struct nod_event_hdr *hdr, unsigned short type)
 {
 	hdr->ts = bpf_ktime_get_ns();
-	hdr->pid = nod_bpf_pid();
+	hdr->pid = nod_bpf_tid();
 	hdr->cpuid = bpf_get_smp_processor_id();
 	hdr->type = type;
 	hdr->len = 0;

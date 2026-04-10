@@ -34,6 +34,13 @@ make load
 ```
 Then the kernel module is loaded. You can find the kernel module file called `nodrop.ko` in project root directory.
 
+### eBPF Startup Guide
+For eBPF startup and shutdown commands, see:
+
+```text
+docs/STARTUP.md
+```
+
 ### Configuration
 In NoDrop, there are 3 variables can be configured with cmake.
 

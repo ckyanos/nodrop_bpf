@@ -68,13 +68,24 @@ struct nod_runtime_config {
 	uint32_t duration_sec;
 	uint32_t stats_interval_sec;
 	enum nod_monitor_output_format format;
+	enum nod_monitor_data_format data_format;
 	const char *output_path;
 	const char *coop_thread_rings_pin_path;
 };
 
-struct nod_event_sink {
+struct nod_tid_file_entry {
+	uint32_t tid;
 	FILE *out;
+	char path[PATH_MAX];
+};
+
+struct nod_event_sink {
+	char output_dir[PATH_MAX];
+	FILE *fallback_out;
 	enum nod_monitor_output_format format;
+	struct nod_tid_file_entry *tid_files;
+	size_t tid_file_count;
+	size_t tid_file_cap;
 	pthread_mutex_t lock;
 	bool lock_initialized;
 };
@@ -177,6 +188,22 @@ static int parse_cli_u32(const char *flag, const char *value, uint32_t *out)
 	return 0;
 }
 
+static int parse_data_format(const char *value, enum nod_monitor_data_format *out)
+{
+	if(!value || !out) {
+		return -1;
+	}
+	if(strcmp(value, "text-plain") == 0) {
+		*out = NOD_MONITOR_DATA_TEXT_PLAIN;
+		return 0;
+	}
+	if(strcmp(value, "raw") == 0) {
+		*out = NOD_MONITOR_DATA_RAW;
+		return 0;
+	}
+	return -1;
+}
+
 static int ensure_store_dir(const char *path)
 {
 	if(mkdir(path, 0755) == 0) {
@@ -242,46 +269,105 @@ static int resolve_output_dir(const char *output_hint, char *dir_buf, size_t dir
 	return 0;
 }
 
-static int open_nodrop_output_file(FILE **out,
-				   char *path_buf,
-				   size_t path_buf_sz,
-				   const char *output_hint,
-				   char *dir_buf,
-				   size_t dir_buf_sz)
+static int init_event_sink(struct nod_event_sink *sink,
+			   enum nod_monitor_output_format format,
+			   const char *output_hint)
+{
+	if(!sink) {
+		return -1;
+	}
+
+	memset(sink, 0, sizeof(*sink));
+	sink->fallback_out = stdout;
+	sink->format = format;
+
+	if(resolve_output_dir(output_hint, sink->output_dir, sizeof(sink->output_dir)) != 0) {
+		return -1;
+	}
+	if(ensure_store_dir(sink->output_dir) != 0) {
+		return -1;
+	}
+	if(pthread_mutex_init(&sink->lock, NULL) != 0) {
+		return -1;
+	}
+	sink->lock_initialized = true;
+	return 0;
+}
+
+static void destroy_event_sink(struct nod_event_sink *sink)
+{
+	if(!sink) {
+		return;
+	}
+	for(size_t i = 0; i < sink->tid_file_count; ++i) {
+		if(sink->tid_files[i].out) {
+			fclose(sink->tid_files[i].out);
+			sink->tid_files[i].out = NULL;
+		}
+	}
+	free(sink->tid_files);
+	sink->tid_files = NULL;
+	sink->tid_file_count = 0;
+	sink->tid_file_cap = 0;
+	if(sink->lock_initialized) {
+		(void)pthread_mutex_destroy(&sink->lock);
+		sink->lock_initialized = false;
+	}
+}
+
+static FILE *get_event_output_for_tid(struct nod_event_sink *sink, uint32_t tid)
 {
 	struct timeval tv = {};
-	unsigned int tid;
 	long long ts_us;
+	struct nod_tid_file_entry *new_arr;
+	FILE *fp;
 
-	if(!out || !path_buf || path_buf_sz == 0 || !dir_buf || dir_buf_sz == 0) {
-		return -1;
+	if(!sink || tid == 0) {
+		return sink ? sink->fallback_out : stdout;
 	}
 
-	if(resolve_output_dir(output_hint, dir_buf, dir_buf_sz) != 0) {
-		return -1;
+	for(size_t i = 0; i < sink->tid_file_count; ++i) {
+		if(sink->tid_files[i].tid == tid) {
+			return sink->tid_files[i].out;
+		}
 	}
 
-	if(ensure_store_dir(dir_buf) != 0) {
-		return -1;
+	if(sink->tid_file_count == sink->tid_file_cap) {
+		size_t new_cap = sink->tid_file_cap ? sink->tid_file_cap * 2 : 64;
+		new_arr = realloc(sink->tid_files, new_cap * sizeof(*new_arr));
+		if(!new_arr) {
+			return sink->fallback_out;
+		}
+		sink->tid_files = new_arr;
+		sink->tid_file_cap = new_cap;
 	}
 
 	if(gettimeofday(&tv, NULL) != 0) {
-		return -1;
+		return sink->fallback_out;
 	}
-
-	tid = (unsigned int)syscall(SYS_gettid);
 	ts_us = (long long)tv.tv_sec * 1000000LL + (long long)tv.tv_usec;
-	if(snprintf(path_buf, path_buf_sz, "%s/%u-%lld.buf", dir_buf, tid, ts_us) >=
-	   (int)path_buf_sz) {
-		return -1;
+	if(snprintf(sink->tid_files[sink->tid_file_count].path,
+		    sizeof(sink->tid_files[sink->tid_file_count].path),
+		    "%s/%u-%lld.buf",
+		    sink->output_dir,
+		    tid,
+		    ts_us) >= (int)sizeof(sink->tid_files[sink->tid_file_count].path)) {
+		return sink->fallback_out;
 	}
 
-	*out = fopen(path_buf, "w");
-	if(!*out) {
-		return -1;
+	fp = fopen(sink->tid_files[sink->tid_file_count].path, "w");
+	if(!fp) {
+		return sink->fallback_out;
 	}
 
-	return 0;
+	sink->tid_files[sink->tid_file_count].tid = tid;
+	sink->tid_files[sink->tid_file_count].out = fp;
+	fprintf(stderr,
+		"event output (tid=%u): %s\n",
+		tid,
+		sink->tid_files[sink->tid_file_count].path);
+	sink->tid_file_count += 1;
+	return fp;
 }
 
 static void *thread_channel_worker_main(void *arg)
@@ -868,16 +954,21 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
 	FILE *out = stdout;
 	enum nod_monitor_output_format format = NOD_MONITOR_FMT_TEXT;
 	int rc;
+	uint32_t event_tid = 0;
+	const struct nod_event_hdr *hdr = data;
 
 	if(sink) {
-		if(sink->out) {
-			out = sink->out;
-		}
 		format = sink->format;
+	}
+	if(hdr && data_sz >= sizeof(*hdr) && hdr->magic == NOD_EVENT_HDR_MAGIC) {
+		event_tid = hdr->pid;
 	}
 
 	if(sink && sink->lock_initialized) {
 		(void)pthread_mutex_lock(&sink->lock);
+	}
+	if(sink) {
+		out = get_event_output_for_tid(sink, event_tid);
 	}
 	rc = nod_monitor_compat_print_event_ex(out, data, data_sz, format);
 	if(sink && sink->lock_initialized) {
@@ -1035,7 +1126,7 @@ static void print_runtime_stats(FILE *out, const char *tag, const struct nod_run
 static void print_usage(const char *prog)
 {
 	fprintf(stderr,
-		"Usage: %s --live [--self] [--pid N] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--coop-self-consume-enable 0|1] [--coop-thread-rings-pin PATH] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--format text|jsonl] [--output PATH]\n"
+		"Usage: %s --live [--self] [--pid N] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--data-format text-plain|raw] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--coop-self-consume-enable 0|1] [--coop-thread-rings-pin PATH] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--format text|jsonl] [--output PATH]\n"
 		"  --live             load/attach eBPF and start ringbuf consumer\n"
 		"  --self             trace only this nodrop process\n"
 		"  --pid N            trace only target pid\n"
@@ -1044,6 +1135,7 @@ static void print_usage(const char *prog)
 		"  --protected-pid N  bypass thread budget for this pid (repeatable)\n"
 		"  --protected-tid N  bypass thread budget for this tid (repeatable)\n"
 		"  --data-snaplen N   max bytes captured for data params (0..80)\n"
+		"  --data-format F    data rendering: text-plain (default) | raw\n"
 		"  --drop-policy P    prefer-detail (default) | prefer-integrity (transitional)\n"
 		"  --thread-isolation-enable 0|1  enable thread-level budget isolation\n"
 		"  --thread-budget-events N  per-thread budget events per window (default 1000)\n"
@@ -1077,10 +1169,6 @@ int main(int argc, char **argv)
 	struct timespec last_stats_at = {};
 	struct timespec last_thread_sync_at = {};
 	struct nod_event_sink sink = {};
-	char auto_output_path[256] = {};
-	char output_dir_buf[PATH_MAX] = {};
-	FILE *event_out = stdout;
-	int close_event_out = 0;
 	bool use_strict_thread_isolation = false;
 	bool use_coop_self_consume = false;
 	bool coop_thread_rings_pinned = false;
@@ -1089,6 +1177,7 @@ int main(int argc, char **argv)
 	int err = 0;
 
 	runtime.format = NOD_MONITOR_FMT_TEXT;
+	runtime.data_format = NOD_MONITOR_DATA_TEXT_PLAIN;
 	runtime.data_snaplen = parse_env_u32("NODROP_DATA_SNAPLEN", NOD_BPF_DEFAULT_DATA_SNAPLEN);
 	runtime.drop_policy =
 		parse_env_u32("NODROP_DROP_POLICY", NOD_BPF_DROP_POLICY_PREFER_DETAIL);
@@ -1114,6 +1203,15 @@ int main(int argc, char **argv)
 		runtime.coop_thread_rings_pin_path = NOD_DEFAULT_COOP_THREAD_RINGS_PIN;
 	}
 	runtime.thread_window_ms = parse_env_u32("NODROP_THREAD_WINDOW_MS", 1000);
+	{
+		const char *fmt = getenv("NODROP_DATA_FORMAT");
+		if(fmt && fmt[0] != '\0' && parse_data_format(fmt, &runtime.data_format) != 0) {
+			fprintf(stderr,
+				"invalid NODROP_DATA_FORMAT value: %s (expected text-plain|raw)\n",
+				fmt);
+			return 2;
+		}
+	}
 
 	for(int i = 1; i < argc; ++i) {
 		if(strcmp(argv[i], "--live") == 0) {
@@ -1175,7 +1273,7 @@ int main(int argc, char **argv)
 					NOD_BPF_MAX_DATA_SNAPLEN);
 				return 2;
 			}
-		} else if(strcmp(argv[i], "--drop-policy") == 0) {
+			} else if(strcmp(argv[i], "--drop-policy") == 0) {
 			if(i + 1 >= argc) {
 				fprintf(stderr, "missing value for --drop-policy\n");
 				return 2;
@@ -1189,9 +1287,20 @@ int main(int argc, char **argv)
 				fprintf(stderr,
 					"invalid --drop-policy value: %s (expected prefer-detail|prefer-integrity)\n",
 					argv[i]);
-				return 2;
-			}
-		} else if(strcmp(argv[i], "--thread-isolation-enable") == 0) {
+					return 2;
+				}
+			} else if(strcmp(argv[i], "--data-format") == 0) {
+				if(i + 1 >= argc) {
+					fprintf(stderr, "missing value for --data-format\n");
+					return 2;
+				}
+				if(parse_data_format(argv[++i], &runtime.data_format) != 0) {
+					fprintf(stderr,
+						"invalid --data-format value: %s (expected text-plain|raw)\n",
+						argv[i]);
+					return 2;
+				}
+			} else if(strcmp(argv[i], "--thread-isolation-enable") == 0) {
 			if(i + 1 >= argc ||
 			   parse_cli_u32("--thread-isolation-enable",
 					 argv[++i],
@@ -1374,41 +1483,27 @@ int main(int argc, char **argv)
 		fprintf(stderr, "No action taken.\n");
 		return 0;
 	}
+	nod_monitor_compat_set_data_format(runtime.data_format);
 
-	if(open_nodrop_output_file(&event_out,
-				   auto_output_path,
-				   sizeof(auto_output_path),
-				   runtime.output_path,
-				   output_dir_buf,
-				   sizeof(output_dir_buf)) != 0) {
+	if(init_event_sink(&sink, runtime.format, runtime.output_path) != 0) {
 		if(runtime.output_path) {
 			fprintf(stderr,
-				"failed to open nodrop output under hint %s: %s\n",
+				"failed to initialize nodrop output under hint %s: %s\n",
 				runtime.output_path,
 				strerror(errno));
 		} else {
-			fprintf(stderr, "failed to open default output under %s: %s\n",
+			fprintf(stderr, "failed to initialize default output under %s: %s\n",
 				NOD_DEFAULT_STORE_PATH,
 				strerror(errno));
 		}
 		return 1;
 	}
-	close_event_out = 1;
-	fprintf(stderr, "event output: %s\n", auto_output_path);
+	fprintf(stderr, "event output dir: %s\n", sink.output_dir);
 	if(runtime.output_path) {
 		fprintf(stderr,
 			"note: enforced nodrop naming (<tid>-<timestamp_us>.buf), --output is treated as a directory hint\n");
 	}
-	sink.out = event_out;
-	sink.format = runtime.format;
 	thread_iso.thread_rings_fd = -1;
-	if(pthread_mutex_init(&sink.lock, NULL) == 0) {
-		sink.lock_initialized = true;
-	} else {
-		fprintf(stderr, "failed to initialize output lock\n");
-		err = -1;
-		goto cleanup;
-	}
 
 	libbpf_set_print(libbpf_print_fn);
 	signal(SIGINT, handle_signal);
@@ -1598,12 +1693,6 @@ cleanup:
 	}
 	destroy_thread_isolation(&thread_iso);
 	nodrop_bpf__destroy(skel);
-	if(sink.lock_initialized) {
-		(void)pthread_mutex_destroy(&sink.lock);
-		sink.lock_initialized = false;
-	}
-	if(close_event_out) {
-		fclose(event_out);
-	}
+	destroy_event_sink(&sink);
 	return err < 0 ? -err : 0;
 }

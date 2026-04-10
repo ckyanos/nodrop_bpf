@@ -3,4 +3,4 @@ add_subdirectory(mkfig)
 add_subdirectory(StressTesting)
 add_subdirectory(tests)
 add_custom_target(scripts
-        DEPENDS ctrl mkfig attack stress tests)
+        DEPENDS ctrl nodrop_kmod_ctl mkfig attack stress tests)

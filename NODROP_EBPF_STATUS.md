@@ -2031,3 +2031,298 @@ make -C /root/bpf2/nodrop_bpf bpf_verify
 
 说明:
 - 本次仅做目录分层与构建路径重定向，不改变事件语义与运行参数行为。
+
+## 47. kmodule ioctl 命令独立化（与 eBPF 入口分离，2026-04-09）
+
+目标:
+- 增加独立于 eBPF 的 ioctl 控制命令，支持:
+  - `nodrop_kmod_ctl start`
+  - `nodrop_kmod_ctl stop`
+- 安装到 `/usr/bin/nodrop_kmod_ctl`。
+- 明确分离:
+  - kmodule 控制面（ioctl）不与 eBPF 入口命名混用。
+
+实现:
+- 保留 `scripts/ctrl/nodrop-ctl.c` 原样（兼容原始 ctrl 代码和行为）。
+- 新增独立文件 `scripts/ctrl/nodrop-kmod-ctl.c` 承载新 CLI 能力:
+  - `--help/-h` 用法输出
+  - 强化 `/proc/nodrop` 打开失败提示（提示先加载模块）
+  - `fetch` 在空缓冲时返回明确提示
+  - 完整 `close(fd)` / 内存释放
+- 构建系统:
+  - `scripts/ctrl/CMakeLists.txt` 新增可执行目标 `nodrop_kmod_ctl`
+  - 新增目标 `install_nodrop_kmod_cli`，复制到 `/usr/bin/nodrop_kmod_ctl`
+  - 保留原 `ctrl` 目标，兼容历史脚本
+- 根 `Makefile` 新增:
+  - `make nodrop_kmod_cli`
+  - `make nodrop_kmod_cli_install`
+  - `make nodrop_kmod_cli_uninstall`
+
+文档:
+- 新建 `docs/STARTUP.md`，提供:
+  - kmodule ioctl 命令启停
+  - eBPF 独立运行入口
+- `README.md` 增加该文档入口。
+
+## 48. docs 启动教程收敛为 eBPF-only（2026-04-09）
+
+按当前开发目标，文档层面去掉 kmodule/ioctl 指南，仅保留 eBPF 启停教程。
+
+变更:
+- `docs/STARTUP.md`:
+  - 移除全部 `nodrop_kmod_ctl` 与 kmodule 前置步骤
+  - 保留 eBPF 必要内容:
+    - `make bpf`
+    - `nodrop --live` 启动方式（全局/`--self`/`--pid`）
+    - 停止方式（`Ctrl+C` 或 `--duration-sec`）
+    - 默认日志路径 `/tmp/nodrop_bpf/<tid>-<timestamp_us>.buf`
+- `README.md`:
+  - 文案调整为 eBPF 启动入口说明，不再指向 kmodule start/stop 语义。
+
+## 49. docs 增加 `/usr/bin` 复制教程（2026-04-09）
+
+按“仅 eBPF”方向补充全局命令安装说明:
+
+- 更新文件: `docs/STARTUP.md`
+- 新增章节: `可选：复制到 /usr/bin`
+- 内容包含:
+  - 安装: `cp ./build/bpf_framework/nodrop /usr/bin/nodrop_ebpf`
+  - 验证: `nodrop_ebpf --help`
+  - 更新覆盖
+  - 卸载: `rm -f /usr/bin/nodrop_ebpf`
+
+说明:
+- 使用命令名 `nodrop_ebpf`，避免与仓库内其他 `nodrop`/历史组件命名混淆。
+
+## 50. docs 命令统一为 build 目录执行（2026-04-09）
+
+需求:
+- 启动教程要求在 `build` 文件夹中执行，不使用项目根目录命令。
+
+调整:
+- 更新 `docs/STARTUP.md` 的全部命令路径与上下文:
+  - 构建改为:
+    - `mkdir -p .../build && cd .../build`
+    - `cmake ..`
+    - `make bpf`
+  - 运行改为:
+    - `./bpf_framework/nodrop ...`
+  - `/usr/bin` 复制改为在 `build` 目录执行:
+    - `cp ./bpf_framework/nodrop /usr/bin/nodrop_ebpf`
+
+结果:
+- 教程已完全对齐“在 build 目录执行”的使用习惯。
+
+## 51. 事件日志改为“按事件来源 tid 分文件”（2026-04-10）
+
+问题:
+- 之前 `nodrop` 用户态只在启动时打开一个输出文件，所有事件汇总到同一 `.buf`。
+- 文件名中的 tid 实际是 `nodrop` 进程自身 tid，不是事件来源线程 tid。
+
+本次改动:
+- `bpf/kernel/filler_helpers.h`
+  - 事件头 `hdr->pid` 改为记录 `nod_bpf_tid()`（来源线程 tid）。
+- `bpf/user/nodrop.c`
+  - 重构 `nod_event_sink` 为按 tid 懒创建输出文件:
+    - 目录仍由 `--output`（目录提示）或默认 `/tmp/nodrop_bpf` 决定。
+    - 收到事件后读取头部 tid，自动路由到 `<tid>-<timestamp_us>.buf`。
+    - 首次为某 tid 建文件时打印:
+      - `event output (tid=<tid>): <path>`
+  - 启动提示从单文件改为目录:
+    - `event output dir: <dir>`
+  - 退出时统一关闭全部 tid 文件句柄。
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+make -C /root/bpf2/nodrop_bpf bpf_verify
+```
+- 均通过。
+
+多线程验证（额外）:
+- 运行 `nodrop --live --duration-sec 6` + 多线程样例后，`/tmp/nodrop_bpf` 生成多个 `.buf`:
+  - 统计到 `23` 个文件，文件名 tid 各不相同（示例: `24072-...buf`, `24073-...buf`, `24074-...buf`）。
+
+结论:
+- 当前已实现“每个事件来源 tid 独立日志文件”。
+
+## 52. 内核采集改为“集中式 syscall 分发表 + 双入口分发”（2026-04-10）
+
+目标:
+- 参考 nodrop kmodule 的 `syscall_table/fillers_table` 思路与 sysdig eBPF 的集中分发风格，
+  将 eBPF 侧从“每个 syscall 一个 tracepoint 函数”改为“集中映射 + 统一 dispatch”。
+
+本次实现:
+- 新增 `bpf/kernel/syscall_table.h`:
+  - 定义集中分发表查询 `nod_bpf_lookup_syscall_dispatch()`
+  - 统一维护 `syscall id -> event_type + enter_action + exit_action` 映射
+  - 覆盖当前已实现主事件: open/read-write/socket/bind-connect/accept/sendto-recvfrom/
+    exec/clone/exit
+- 重写 `bpf/kernel/nodrop.bpf.c`:
+  - 改为两个入口:
+    - `SEC("tp/raw_syscalls/sys_enter")`
+    - `SEC("tp/raw_syscalls/sys_exit")`
+  - 在入口中根据分发表执行统一 dispatch:
+    - enter 侧: store/exit-event emit
+    - exit 侧: emit + `nod_bpf_count_seen()`
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行验证（实际产生日志，而非仅编译）:
+```bash
+timeout 10s ./build/bpf_framework/nodrop --live --duration-sec 3
+```
+- 在 `/tmp/nodrop_bpf` 看到新生成的多 tid `.buf` 文件（示例: `21530-...buf`, `26369-...buf`）。
+- `stderr` 输出包含多条 `event output (tid=...): /tmp/nodrop_bpf/<tid>-<ts>.buf`。
+
+说明:
+- `make bpf_verify` 脚本在当前环境仍因其内部环境依赖提前退出，故本次以“实际 live 运行 + 文件生成”作为通过依据。
+
+## 53. data 字段编码模式（text-safe/base64/hex）（2026-04-10）
+
+背景:
+- `read/pread/sendto/...` 的 `data` 可能是二进制内容，直接按字符串打印会出现乱码或控制字符污染。
+
+本次改动:
+- `bpf/user/monitor_compat.h`
+  - 新增 `enum nod_monitor_data_format`
+  - 新增接口 `nod_monitor_compat_set_data_format(...)`
+- `bpf/user/monitor_compat.c`
+  - 新增三种编码:
+    - `text-safe`（默认）: 可打印字符原样，其他字节转 `\xNN`
+    - `base64`
+    - `hex`
+  - 统一用于 text/jsonl 输出中的 `data` 字段
+- `bpf/user/nodrop.c`
+  - 新增 CLI 参数:
+    - `--data-format text-safe|base64|hex`
+  - 新增环境变量:
+    - `NODROP_DATA_FORMAT=text-safe|base64|hex`
+  - 启动时将该配置下发给 monitor compat。
+- `docs/STARTUP.md`
+  - 补充 `--data-format` 使用示例
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行验证:
+```bash
+./build/bpf_framework/nodrop --live --duration-sec 3 --data-format text-safe
+./build/bpf_framework/nodrop --live --duration-sec 2 --data-format base64
+```
+- `text-safe` 示例: `data=\x01\x00...`（无控制字符直出）
+- `base64` 示例: `data=AQAK...=`。
+
+## 54. 默认关闭 data 字段输出（2026-04-10）
+
+需求:
+- 默认日志不再包含 `data=...`，避免二进制内容污染与日志膨胀。
+
+本次改动:
+- `bpf/user/monitor_compat.h/.c`
+  - 新增 `NOD_MONITOR_DATA_NONE`。
+  - `none` 模式下完全不输出 `data` 字段（text/jsonl 都生效）。
+- `bpf/user/nodrop.c`
+  - `--data-format` 增加 `none`。
+  - 默认从 `text-safe` 改为 `none`。
+  - 环境变量 `NODROP_DATA_FORMAT` 也支持 `none`。
+
+验证:
+```bash
+./build/bpf_framework/nodrop --live --duration-sec 2
+```
+- 日志示例已变为:
+  - `read(fd=..., size=..., res=...)`
+  - 不再出现 `data=...`。
+
+修复补充（同日）:
+- 问题: `--data-format text-safe` 误被降级为 `none`，导致显式开启后仍看不到 `data`。
+- 原因: `nod_monitor_compat_set_data_format()` 的 `switch` 漏掉 `NOD_MONITOR_DATA_TEXT_SAFE` 分支。
+- 修复: 增加 `case NOD_MONITOR_DATA_TEXT_SAFE`。
+- 结果: `--data-format text-safe` 已恢复正常，可看到 `data=...`。
+
+## 55. 新增 text-plain（保留文本，自动忽略二进制 data）（2026-04-10）
+
+需求:
+- 想看到 `data`，但不想看到 `\xNN` 或二进制“乱码”。
+
+实现:
+- 新增 `--data-format text-plain`。
+- 行为:
+  - 对可打印文本：保留显示（控制字符映射为空格，保持单行）。
+  - 对二进制占比高的数据：直接隐藏 `data` 字段（仅保留 `fd/size/res`）。
+
+验证:
+- `helloworld` 循环写文本:
+  - `write(..., data=30850, Hello, world! )`（文本可见）
+- ELF `pread64` 等二进制读取:
+  - `pread64(..., res=68)`（自动省略 `data`）。
+
+## 56. 默认 data-format 调整为 text-plain（2026-04-10）
+
+调整:
+- `nodrop --live` 的默认 `data-format` 从 `none` 改为 `text-plain`。
+- 默认行为变为:
+  - 文本 data 显示
+  - 二进制 data 保留 `data=` 键但内容为空（`data=`）。
+
+涉及:
+- `bpf/user/nodrop.c`（默认值与 help 文案）
+- `docs/STARTUP.md`（默认模式说明）
+
+## 57. data-format 收敛为两种模式（2026-04-10）
+
+按使用诉求，保留两种:
+- `text-plain`（默认）: 文本显示，二进制 `data=` 置空
+- `raw`: 二进制原始显示（最开始行为）
+
+移除:
+- `none` / `text-safe` / `base64` / `hex`（CLI 不再暴露）
+
+## 58. 事件覆盖补全第二批：`fcntl` / `ioctl`（2026-04-10）
+
+目标:
+- 把高频 `syscall(ID=...)` 里的 `fcntl/ioctl` 从 generic 提升为具名事件，减少“只见 syscall id 不见语义”。
+
+本次实现:
+- 内核态新增事件类型:
+  - `NODE_SYSCALL_FCNTL = 73`
+  - `NODE_SYSCALL_IOCTL_3 = 82`
+- 采集链路补齐:
+  - `bpf/kernel/syscall_table.h`: 增加 `__NR_fcntl` / `__NR_ioctl` 分发
+  - `bpf/kernel/fillers/fs.h`: 增加 enter 缓存与 exit emit
+  - `bpf/kernel/maps.h`: 新增 `inflight_fcntl` / `inflight_ioctl`
+  - `bpf/kernel/helpers.h`: 线程退出 cleanup 新增这两个 inflight map 清理
+  - `bpf/kernel/event_abi.h`: 参数个数补齐（`fcntl=3`, `ioctl=4`）
+  - `bpf/kernel/nodrop.bpf.c`: enter/exit dispatch 接入
+- 用户态解析补齐:
+  - `bpf/user/monitor_compat.c`: text/jsonl 都支持
+    - `fcntl(fd=..., cmd=..., res=...)`
+    - `ioctl(fd=..., request=0x..., argument=0x..., res=...)`
+
+验证:
+```bash
+make -C /root/bpf2/nodrop_bpf bpf
+```
+- 编译通过。
+
+运行级验证（非仅编译）:
+```bash
+cd /root/bpf2/nodrop_bpf/build/bpf_framework
+./nodrop --live --duration-sec 6
+```
+- 在 `/tmp/nodrop_bpf/*.buf` 实际看到新事件，例如:
+  - `fcntl(fd=3, cmd=2, res=0)`
+  - `ioctl(fd=3, request=0x5401, argument=0x..., res=-25)`
+
+下一步（继续事件覆盖主线）:
+1. `dup/dup2/dup3`
+2. `lseek`
+3. `poll/ppoll/epoll_wait`（先做基础参数版本）

@@ -85,6 +85,24 @@ struct nod_bpf_rw_args {
 	unsigned long long pos;
 };
 
+struct nod_bpf_close_args {
+	unsigned short event_type;
+	int fd;
+};
+
+struct nod_bpf_fcntl_args {
+	unsigned short event_type;
+	int fd;
+	unsigned int cmd;
+};
+
+struct nod_bpf_ioctl_args {
+	unsigned short event_type;
+	int fd;
+	unsigned long long request;
+	unsigned long long argument;
+};
+
 struct nod_bpf_exec_args {
 	unsigned short event_type;
 	int dirfd;
@@ -151,6 +169,27 @@ struct {
 	__type(key, uint32_t);
 	__type(value, struct nod_bpf_rw_args);
 } inflight_rw SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, uint32_t);
+	__type(value, struct nod_bpf_close_args);
+} inflight_close SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, uint32_t);
+	__type(value, struct nod_bpf_fcntl_args);
+} inflight_fcntl SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 16384);
+	__type(key, uint32_t);
+	__type(value, struct nod_bpf_ioctl_args);
+} inflight_ioctl SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
