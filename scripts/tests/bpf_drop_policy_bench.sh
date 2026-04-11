@@ -80,7 +80,11 @@ for case_item in "${CASES[@]}"; do
   "${PRODUCER}" "${DURATION_SEC}" "${PRODUCER_WORKERS}" "${PRODUCER_BLOCK_SIZE}" "${PRODUCER_BLOCK_COUNT}" >/dev/null || true
   wait "${nodrop_pid}"
 
-  event_log="$(sed -n -E 's/^event output: (.*)$/\1/p' "${stderr_log}" | tail -n1 || true)"
+  # Compatible with both old format:
+  #   event output: /path/to/file
+  # and current per-thread format:
+  #   event output (tid=123): /path/to/file
+  event_log="$(sed -n -E 's/^event output(:| \(tid=[0-9]+\):) (.*)$/\2/p' "${stderr_log}" | tail -n1 || true)"
   if [[ -z "${event_log}" ]]; then
     echo "FAIL: event log path was not reported for policy=${policy} snaplen=${snaplen}" >&2
     exit 1
