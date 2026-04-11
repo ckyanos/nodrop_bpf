@@ -19,6 +19,7 @@
 #define NOD_TEST(task) if (!(task->cred->uid.val == 1000))
 // #define NOD_TEST(task) if (!uid_eq(task->cred->uid, current_uid()))
 // #define NOD_TEST(task) if (!(STR_EQU(current->comm, "stress")))
+// #define NOD_TEST(task) if (!(STR_EQU(current->comm, "helloworld")))
 #define STR_EQU(s1, s2) (strcmp(s1, s2) == 0)
 #define ASSERT(expr) BUG_ON(!(expr))
 

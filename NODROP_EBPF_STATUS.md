@@ -4467,3 +4467,34 @@ python3 /root/bpf2/nodrop_bpf/scripts/check_event_table_alignment.py
 - 对齐脚本保持:
   - `missing_in_defs=0`
   - `nparams_mismatch=0`
+
+## 102. 论文/源码特色功能差距结论（除 `threadlet` 外，2026-04-10）
+
+结论口径:
+- 当前 eBPF 线在事件定义与参数语义上已接近对齐 `kmodule`；
+- 但若按论文与原版源码“机制级特色能力”衡量，除 `threadlet` 外仍有以下缺口。
+
+### 102.1 仍缺的特色机制（高优先级）
+
+1) `prepare/restore security + context` 完整链路
+- 原版在 monitor 切换前后有安全上下文与寄存器上下文准备/恢复链路（`loader/privil/trace`）。
+- eBPF 线当前无同等级切换恢复机制。
+
+2) “缓冲满/线程退出 -> force 进入消费”的机制闭环
+- 原版语义是 per-thread buffer 触发强制处理，再回到原执行路径。
+- eBPF 线为 ringbuf 消费模型，行为目标接近，但机制不等价。
+
+3) 原版 per-thread 私有 buffer + overflow page 的底层缓冲模型
+- eBPF 当前是 ringbuf/多通道隔离，不是原版该缓冲实现形态。
+
+4) 强制型同线程消费（非协作可选）
+- 当前已有协作式自消费路线，但不是系统级强制“所有目标线程必须同机制消费”。
+
+5) 机制级零丢失保障链路
+- 当前是抗丢策略组合（隔离/预算/保留）；
+- 但还不是原版注入+恢复链路上的机制级 no-drop 闭环。
+
+### 102.2 当前定位
+
+- 若按“eBPF 化 NoDrop 的目标语义对齐”衡量：主线已较完整。
+- 若按“论文/源码机制 1:1 对齐”衡量：除 `threadlet` 外，上述 5 项仍是关键差距。

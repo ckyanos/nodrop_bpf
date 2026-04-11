@@ -18,9 +18,6 @@
 #include <linux/tty.h>
 #include <linux/uaccess.h>
 #include <linux/audit.h>
-#include <linux/fs.h>
-#include <linux/mm.h>
-#include <linux/sched.h>
 
 #if LINUX_VERSION_CODE <= KERNEL_VERSION(2, 6, 20)
 #include "syscall.h"
@@ -676,323 +673,6 @@ static u16 fd_to_socktuple(int fd,
     sockfd_put(sock);
 
     return size;
-}
-int current_event_fdname_to_ring(struct event_filler_arguments *args)
-{
-    u16 *psize = (u16 *)(args->buf_ptr + args->curarg * sizeof(u16));
-    struct task_struct *task = current; // 当前任务
-    struct files_struct *files;
-    struct fdtable *fdt;
-    struct file *file;
-    char *name_buf;
-    char *file_name = "(null)";  // 默认设为 "(null)"，如果文件描述符无效
-    size_t name_len = 0;
-    size_t max_arg_size;
-    int target_fd;
-
-    *psize = 0;
-
-    if (!args || !args->buf_ptr || args->arg_data_size == 0) {
-        printk(KERN_ERR "Invalid arguments passed to fdname function.\n");
-        return -EINVAL;
-    }
-
-    max_arg_size = args->arg_data_size;
-
-    // 获取当前事件的文件描述符（从 args 中获取）
-    target_fd = args->fd; // 假设 args 中包含当前操作文件的 fd 信息
-
-    // 获取当前任务的文件表
-    files = task->files;
-    if (!files) {
-        printk(KERN_ERR "Failed to get files_struct for current task.\n");
-        return -EINVAL;
-    }
-
-    // 获取文件描述符表
-    spin_lock(&files->file_lock);
-    fdt = files_fdtable(files);
-
-    if (target_fd < 0 || target_fd >= fdt->max_fds) {
-        spin_unlock(&files->file_lock);
-        printk(KERN_ERR "Invalid or out-of-bounds file descriptor: %d\n", target_fd);
-        // 如果无效文件描述符，直接写入 "(null)"
-        file_name = "(null)";
-        name_len = strlen(file_name);
-    } else {
-        file = fdt->fd[target_fd];
-        spin_unlock(&files->file_lock);
-
-        if (!file) {
-            // 文件描述符无效，直接设置为 "(null)"
-            file_name = "(null)";
-            name_len = strlen(file_name);
-            printk(KERN_INFO "File descriptor %d is not associated with any file.\n", target_fd);
-        } else {
-            struct path *path = &file->f_path;
-
-            // 分配缓冲区存储路径名
-            name_buf = (char *)kmalloc(PAGE_SIZE, GFP_KERNEL);
-            if (!name_buf) {
-                printk(KERN_ERR "Failed to allocate memory for file path.\n");
-                return -ENOMEM;
-            }
-
-            // 获取完整路径名
-            file_name = d_path(path, name_buf, PAGE_SIZE);
-            if (IS_ERR(file_name)) {
-                printk(KERN_ERR "Failed to get file path for FD %d. Error: %ld\n", target_fd, PTR_ERR(file_name));
-                file_name = "(null)";
-                name_len = strlen(file_name);
-            } else {
-                // 获取路径名长度
-                name_len = strlen(file_name);
-            }
-
-            kfree(name_buf); // 释放路径缓冲区
-        }
-    }
-
-    // 限制写入长度，避免缓冲区溢出
-    if (name_len >= max_arg_size) {
-        printk(KERN_WARNING "File name length exceeds max_arg_size. Truncating.\n");
-        name_len = max_arg_size - 1;
-    }
-
-    // 写入到事件缓冲区
-    memcpy(args->buf_ptr + args->arg_data_offset, file_name, name_len);
-
-    // 确保以 NULL 结尾
-    args->buf_ptr[args->arg_data_offset + name_len] = '\0';
-
-    // 更新缓冲区状态
-    *psize += (u16)(name_len + 1);
-    args->arg_data_offset += name_len + 1; // 包括 NULL 结尾
-    args->arg_data_size -= name_len + 1;
-    args->curarg++;
-
-    return NOD_SUCCESS; // 返回实际写入的字节数
-}
-
-int current_get_procname_to_ring(struct event_filler_arguments *args)
-{
-	u16 *psize = (u16 *)(args->buf_ptr + args->curarg * sizeof(u16));
-    const char *proc_name;
-    size_t proc_name_len;
-    size_t max_arg_size;
-	*psize = 0;
-    if (!args || !args->buf_ptr || args->arg_data_size == 0)
-        return -EINVAL;
-
-    max_arg_size = args->arg_data_size;
-
-    // 获取当前任务的名称
-    proc_name = current->comm;
-
-    // 确定名称长度并限制写入长度
-    proc_name_len = strnlen(proc_name, TASK_COMM_LEN);
-
-    if (proc_name_len >= max_arg_size)
-        proc_name_len = max_arg_size - 1;
-
-    // 写入到事件缓冲区
-    memcpy(args->buf_ptr + args->arg_data_offset, proc_name, proc_name_len);
-
-    // 确保以 NULL 结尾
-    args->buf_ptr[args->arg_data_offset + proc_name_len] = '\0';
-
-    // 更新缓冲区状态
-	*psize += (u16)(proc_name_len + 1);
-    args->arg_data_offset += proc_name_len + 1; // 包括 NULL 结尾
-    args->arg_data_size -= proc_name_len + 1;
-	args->curarg++;
-    return NOD_SUCCESS; // 返回实际写入的字节数
-}
-
-int parent_get_procname_to_ring(struct event_filler_arguments *args)
-{
-    u16 *psize = (u16 *)(args->buf_ptr + args->curarg * sizeof(u16));
-    const char *parent_proc_name;
-    size_t parent_proc_name_len;
-    size_t max_arg_size;
-
-    *psize = 0;
-
-    if (!args || !args->buf_ptr || args->arg_data_size == 0)
-        return -EINVAL;
-
-    max_arg_size = args->arg_data_size;
-
-    // 获取当前任务的父任务
-    struct task_struct *parent_task = current->real_parent;
-    if (!parent_task)
-        return -ESRCH; // 父任务不存在
-
-    // 获取父任务的名称
-    parent_proc_name = parent_task->comm;
-
-    // 确定名称长度并限制写入长度
-    parent_proc_name_len = strnlen(parent_proc_name, TASK_COMM_LEN);
-
-    if (parent_proc_name_len >= max_arg_size)
-        parent_proc_name_len = max_arg_size - 1;
-
-    // 写入到事件缓冲区
-    memcpy(args->buf_ptr + args->arg_data_offset, parent_proc_name, parent_proc_name_len);
-
-    // 确保以 NULL 结尾
-    args->buf_ptr[args->arg_data_offset + parent_proc_name_len] = '\0';
-
-    // 更新缓冲区状态
-    *psize += (u16)(parent_proc_name_len + 1);
-    args->arg_data_offset += parent_proc_name_len + 1; // 包括 NULL 结尾
-    args->arg_data_size -= parent_proc_name_len + 1;
-    args->curarg++;
-
-    return NOD_SUCCESS; // 返回实际写入的字节数
-}
-
-int current_get_commandline_to_ring(struct event_filler_arguments *args)
-{
-	u16 *psize = (u16 *)(args->buf_ptr + args->curarg * sizeof(u16));
-    struct task_struct *task = current; // 使用当前任务
-    struct mm_struct *mm;
-    unsigned long arg_start, arg_end;
-    size_t read_size = 0, max_arg_size;
-    char *temp_buf;
-	*psize = 0;
-    if (!args || !args->buf_ptr || args->arg_data_size == 0)
-        return -EINVAL;
-
-    max_arg_size = args->arg_data_size;
-
-    // 直接获取当前任务的 mm_struct
-    mm = task->mm;
-    if (!mm)
-        return -EINVAL; // 当前任务没有用户内存空间（如内核线程）
-
-    // 获取命令行的起始和结束地址
-	mmap_read_lock(mm);
-    // down_read(&mm->mmap_sem);
-    arg_start = mm->arg_start;	
-    arg_end = mm->arg_end;
-    // up_read(&mm->mmap_sem);
-	mmap_read_unlock(mm);
-    if (arg_start >= arg_end) {
-        return -EINVAL; // 命令行范围无效
-    }
-
-    // 分配临时缓冲区
-    temp_buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
-    if (!temp_buf) {
-        return -ENOMEM; // 内存分配失败
-    }
-
-    // 从用户空间拷贝命令行
-    while (arg_start < arg_end && read_size < max_arg_size) {
-        size_t chunk_size = min((size_t)(arg_end - arg_start), PAGE_SIZE);
-
-        if (nod_copy_from_user(temp_buf, (const void __user *)arg_start, chunk_size)) {
-            kfree(temp_buf);
-            return -EFAULT; // 用户空间拷贝失败
-        }
-	//size_t i = 0;
-	// while (i < chunk_size) {
-    //     printk(KERN_INFO "temp_buf[%zu] = 0x%x (%c)\n", i, temp_buf[i], temp_buf[i]);
-	// 	i++;
-    // }
-        // 将临时缓冲区内容写入 args->buf_ptr
-        chunk_size = min(chunk_size, max_arg_size - read_size);
-        memcpy(args->buf_ptr + args->arg_data_offset + read_size, temp_buf, chunk_size);
-        read_size += chunk_size;
-        arg_start += chunk_size;
-    }
-
-    kfree(temp_buf);
-
-    // 确保缓冲区以 NULL 结尾
-    if (read_size < max_arg_size)
-        args->buf_ptr[args->arg_data_offset + read_size] = '\0';
-    else
-        args->buf_ptr[args->arg_data_offset + max_arg_size - 1] = '\0';
-
-    // 更新 args 的缓冲区状态
-	*psize += (u16)read_size;
-    args->arg_data_offset += read_size;
-    args->arg_data_size -= read_size;
-	args->curarg++;
-    return NOD_SUCCESS; // 返回实际写入的字节数
-}
-int parent_get_commandline_to_ring(struct event_filler_arguments *args)
-{
-	u16 *psize = (u16 *)(args->buf_ptr + args->curarg * sizeof(u16));
-    struct task_struct *parent_task;
-    struct mm_struct *parent_mm;
-    unsigned long arg_start, arg_end;
-    size_t read_size = 0, max_arg_size;
-    char *temp_buf;
-	*psize = 0;
-    if (!args || !args->buf_ptr || args->arg_data_size == 0)
-        return -EINVAL;
-
-    max_arg_size = args->arg_data_size;
-
-    // 获取当前任务的父任务
-    parent_task = current->real_parent;
-    if (!parent_task)
-        return -ESRCH; // 无法找到父任务
-
-    // 获取父任务的 mm_struct
-    parent_mm = parent_task->mm;
-    if (!parent_mm)
-        return -EINVAL; // 父任务没有用户内存空间（可能是内核线程）
-
-    // 获取命令行的起始和结束地址
-    // down_read(&parent_mm->mmap_sem);
-	mmap_read_lock(parent_mm);
-    arg_start = parent_mm->arg_start;
-    arg_end = parent_mm->arg_end;
-    // up_read(&parent_mm->mmap_sem);
-	mmap_read_unlock(parent_mm);
-    if (arg_start >= arg_end)
-        return -EINVAL; // 命令行范围无效
-
-    // 分配临时缓冲区
-    temp_buf = kmalloc(PAGE_SIZE, GFP_KERNEL);
-    if (!temp_buf)
-        return -ENOMEM; // 内存分配失败
-
-    // 从用户空间拷贝命令行
-    while (arg_start < arg_end && read_size < max_arg_size) {
-        size_t chunk_size = min((size_t)(arg_end - arg_start), PAGE_SIZE);
-
-        if (nod_copy_from_user(temp_buf, (const void __user *)arg_start, chunk_size)) {
-            printk(KERN_ERR "copy_from_user failed at address %lx \n", arg_start);
-            kfree(temp_buf);
-            return -EFAULT; // 用户空间拷贝失败
-        }
-
-        // 将临时缓冲区内容写入 args->buf_ptr
-        chunk_size = min(chunk_size, max_arg_size - read_size);
-        memcpy(args->buf_ptr + args->arg_data_offset + read_size, temp_buf, chunk_size);
-        read_size += chunk_size;
-        arg_start += chunk_size;
-    }
-
-    kfree(temp_buf);
-
-    // 确保缓冲区以 NULL 结尾
-    if (read_size < max_arg_size)
-        args->buf_ptr[args->arg_data_offset + read_size] = '\0';
-    else
-        args->buf_ptr[args->arg_data_offset + max_arg_size - 1] = '\0';
-
-    // 更新 args 的缓冲区状态
-	*psize += (u16)read_size;
-    args->arg_data_offset += read_size;
-    args->arg_data_size -= read_size;
-	args->curarg++;
-    return NOD_SUCCESS; // 返回实际写入的字节数
 }
 
 static int val_to_ring(struct event_filler_arguments *args, uint64_t val, u32 val_len, bool fromuser, u8 dyn_idx)
@@ -2362,21 +2042,7 @@ cgroups_error:
 #endif
 		if (unlikely(res != NOD_SUCCESS))
 			return res;
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
+
 	} else if (args->event_type == NODE_SYSCALL_EXECVE_19 || 
 			   args->event_type == NODE_SYSCALL_EXECVEAT) {
 		/*
@@ -2504,91 +2170,13 @@ cgroups_error:
 		res = val_to_ring(args, flags, 0, false, 0);
 		if (unlikely(res != NOD_SUCCESS))
 			return res;
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
 	}
 
 	return NOD_SUCCESS;
 }
 
-// int f_proc_startupdateclone(struct event_filler_arguments *args)
-// {
-// 	int res;
-// 	res = f_proc_startupdate(args);
-// 	res = current_get_commandline_to_ring(args);
-// 	res = parent_get_commandline_to_ring(args);
-// 	res = current_get_procname_to_ring(args);
-// 	res = parent_get_procname_to_ring(args);
-// 	res = current_event_fdname_to_ring(args);
-// 	return NOD_SUCCESS;
-// }
-// int f_proc_fork(struct event_filler_arguments *args)
-// {
-// 	int res;
-// 	res = f_proc_startupdate(args);
-// 	res = current_get_commandline_to_ring(args);
-// 	res = parent_get_commandline_to_ring(args);
-// 	res = current_get_procname_to_ring(args);
-// 	res = parent_get_procname_to_ring(args);
-// 	res = current_event_fdname_to_ring(args);
-// 	return NOD_SUCCESS;
-// }
-
 int f_sys_empty(struct event_filler_arguments *args)
 {
-	return NOD_SUCCESS;
-}
-int f_sys_rmdir(struct event_filler_arguments *args)
-{
-	int res;
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	return NOD_SUCCESS;
-}
-int f_sys_rename(struct event_filler_arguments *args)
-{
-	int res;
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
 	return NOD_SUCCESS;
 }
 
@@ -2713,22 +2301,6 @@ int f_sys_read(struct event_filler_arguments *args)
 	if (unlikely(res != NOD_SUCCESS))
 		return res;
 
-	
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
 	return NOD_SUCCESS;
 }
 
@@ -2767,21 +2339,7 @@ int f_sys_write(struct event_filler_arguments *args)
 	res = val_to_ring(args, val, bufsize, true, 0);
 	if (unlikely(res != NOD_SUCCESS))
 		return res;
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
+
 	return NOD_SUCCESS;
 }
 
@@ -2804,6 +2362,7 @@ int f_sys_execve(struct event_filler_arguments *args)
 
 	if (unlikely(res != NOD_SUCCESS))
 		return res;
+
 	return f_proc_startupdate(args);
 }
 
@@ -3100,21 +2659,6 @@ int f_sys_send_x_common(struct event_filler_arguments *args)
 	if (unlikely(res != NOD_SUCCESS))
 		return res;
 
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
 	return NOD_SUCCESS;
 }
 
@@ -3349,22 +2893,6 @@ int f_sys_recvfrom(struct event_filler_arguments *args)
 			    0);
 	if (unlikely(res != NOD_SUCCESS))
 		return res;
-
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
 
 	return NOD_SUCCESS;
 }
@@ -3699,21 +3227,7 @@ int f_sys_sendmsg(struct event_filler_arguments *args)
 	res = parse_readv_writev_bufs(args, iov, iovcnt, args->snaplen, PRB_FLAG_PUSH_DATA | PRB_FLAG_IS_WRITE);
 	if (unlikely(res != NOD_SUCCESS))
 		return res;
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
+
 	return NOD_SUCCESS;
 }
 
@@ -3815,21 +3329,7 @@ int f_sys_recvmsg(struct event_filler_arguments *args)
 			    0);
 	if (unlikely(res != NOD_SUCCESS))
 		return res;
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
+
 	return NOD_SUCCESS;
 }
 
@@ -3922,21 +3422,7 @@ int f_sys_pipe(struct event_filler_arguments *args)
 	res = val_to_ring(args, val, 0, false, 0);
 	if (unlikely(res != NOD_SUCCESS))
 		return res;
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
+
 	return NOD_SUCCESS;
 }
 
@@ -4269,22 +3755,7 @@ int f_sys_readv_preadv(struct event_filler_arguments *args)
 	
 	if (unlikely(res != NOD_SUCCESS))
 		return res;
-    //@@@
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
+
 	return NOD_SUCCESS;
 }
 
@@ -4322,21 +3793,6 @@ int f_sys_writev_pwritev(struct event_filler_arguments *args)
 	if (unlikely(res != NOD_SUCCESS))
 		return res;
 
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
 	return NOD_SUCCESS;
 }
 
@@ -4691,21 +4147,7 @@ int f_sys_fcntl(struct event_filler_arguments *args)
 	res = val_to_ring(args, fcntl_cmd_to_scap(val), 0, false, 0);
 	if (unlikely(res != NOD_SUCCESS))
 		return res;
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
+
 	return NOD_SUCCESS;
 }
 
@@ -5463,21 +4905,7 @@ static int f_sys_accept_common(struct event_filler_arguments *args)
     res = val_to_ring(args, max_ack_backlog, 0, false, 0);
     if (res != NOD_SUCCESS)
         return res;
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
+
     return NOD_SUCCESS;
 }
 
@@ -6048,21 +5476,7 @@ int f_sys_chmod(struct event_filler_arguments *args)
 	res = val_to_ring(args, chmod_mode_to_scap(val), 0, false, 0);
 	if (unlikely(res != NOD_SUCCESS))
 		return res;
-	res = current_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_commandline_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = parent_get_procname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
-	res = current_event_fdname_to_ring(args);
-	if (unlikely(res != NOD_SUCCESS))
-			return res;
+
 	return NOD_SUCCESS;
 }
 
