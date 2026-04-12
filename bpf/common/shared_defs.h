@@ -23,10 +23,27 @@
 #define NOD_BPF_NET_ADDR_MAX 64
 #define NOD_BPF_BOOTSTRAP_PID_UNSET 0
 #define NOD_BPF_BOOTSTRAP_UID_UNSET ((unsigned int)-1)
+#define NOD_BPF_CHANNEL_UNBOUND ((unsigned int)-1)
 #define NOD_EVENT_HDR_MAGIC 0xCAFEBABE
 #define NOD_AT_FDCWD (-100)
 #define NOD_BPF_DROP_POLICY_PREFER_DETAIL 0
 #define NOD_BPF_DROP_POLICY_PREFER_INTEGRITY 1
+#define NOD_BPF_DEFAULT_HYBRID_THREADLET_FULL_ENABLE 0
+
+enum nod_bpf_thread_state {
+	NOD_BPF_THREAD_STATE_UNBOUND = 0,
+	NOD_BPF_THREAD_STATE_READY = 1,
+	NOD_BPF_THREAD_STATE_ACTIVE = 2,
+	NOD_BPF_THREAD_STATE_FAILED = 3,
+	NOD_BPF_THREAD_STATE_STOPPING = 4,
+};
+
+struct nod_bpf_thread_state_info {
+	unsigned int state;
+	int last_err;
+	unsigned long long attach_ts_ns;
+	unsigned long long last_seen_ts_ns;
+};
 
 #define NOD_O_NONE 0
 #define NOD_O_RDONLY (1U << 0)
@@ -334,6 +351,7 @@ struct nod_bpf_rodata {
 	unsigned int thread_bucket_budget_events;
 	unsigned int isolation_channels;
 	unsigned int strict_thread_isolation_enable;
+	unsigned int hybrid_threadlet_full_enable;
 	unsigned long long thread_window_ns;
 };
 

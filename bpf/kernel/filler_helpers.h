@@ -268,6 +268,17 @@ static __always_inline void nod_bpf_count_dropped(void)
 
 	if(stats) {
 		__sync_fetch_and_add(&stats->dropped, 1);
+		__sync_fetch_and_add(&stats->dropped_ring_full, 1);
+	}
+}
+
+static __always_inline void nod_bpf_count_dropped_not_ready(void)
+{
+	struct nod_bpf_stats *stats = nod_bpf_get_stats();
+
+	if(stats) {
+		__sync_fetch_and_add(&stats->dropped, 1);
+		__sync_fetch_and_add(&stats->dropped_not_ready, 1);
 	}
 }
 
@@ -287,7 +298,6 @@ static __always_inline void nod_bpf_count_isolated(void)
 	if(stats) {
 		__sync_fetch_and_add(&stats->isolated, 1);
 	}
-	nod_bpf_count_skipped();
 }
 
 static __always_inline unsigned int nod_bpf_builder_finalize(struct nod_bpf_event_builder *builder)
@@ -339,13 +349,28 @@ static __always_inline enum nod_bpf_emit_result nod_bpf_emit_event_data(void *da
 	uint32_t tid = nod_bpf_tid();
 	long rc;
 
-	if(nod_bpf_strict_thread_isolation_enabled()) {
-		void *thread_ring = bpf_map_lookup_elem(&thread_rings, &tid);
+	if(nod_bpf_hybrid_threadlet_full_enabled()) {
+		/*
+		 * Hybrid threadlet-full mode forbids userspace ring fallback and dual-write.
+		 * Relay to threadlet data-plane is handled by kmodule side; eBPF ring output
+		 * stays disabled in this mode.
+		 */
+		nod_bpf_count_skipped();
+		return NOD_BPF_EMIT_ISOLATED;
+	}
 
-		if(!thread_ring) {
-			nod_bpf_count_isolated();
-			return NOD_BPF_EMIT_ISOLATED;
+	if(nod_bpf_strict_thread_isolation_enabled()) {
+		uint32_t *channel = bpf_map_lookup_elem(&tid_channel_map, &tid);
+		struct nod_bpf_thread_state_info *state =
+			bpf_map_lookup_elem(&thread_state_map, &tid);
+		void *thread_ring = bpf_map_lookup_elem(&thread_rings, &tid);
+		uint64_t now_ns = bpf_ktime_get_ns();
+
+		if(!channel || !state || state->state != NOD_BPF_THREAD_STATE_ACTIVE || !thread_ring) {
+			nod_bpf_count_dropped_not_ready();
+			return NOD_BPF_EMIT_DROPPED;
 		}
+		state->last_seen_ts_ns = now_ns;
 		rc = bpf_ringbuf_output(thread_ring, data, event_size, 0);
 	} else {
 		uint32_t channel = nod_bpf_output_channel_for_tid(tid);

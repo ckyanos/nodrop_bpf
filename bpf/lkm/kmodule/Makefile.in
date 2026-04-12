@@ -1,0 +1,17 @@
+nodrop_hybrid-y := \
+	nod_hybrid_main.o \
+	nod_hybrid_proc.o \
+	nod_hybrid_runtime.o \
+
+obj-m += nodrop_hybrid.o
+ccflags-y += @KBUID_FLAGS@
+
+KDIR ?= /lib/modules/@KERNEL_RELEASE@/build
+
+TOP := $(shell pwd)
+all:
+	$(MAKE) -C $(KDIR) M=$(TOP) modules
+
+.PHONY: clean
+clean:
+	$(MAKE) -C $(KDIR) M=$(TOP) clean

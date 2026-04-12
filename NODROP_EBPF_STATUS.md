@@ -4638,3 +4638,390 @@ P4（并行，论文创新点补齐）
 - osquery process auditing: https://osquery.readthedocs.io/en/stable/deployment/process-auditing/
 - Tracee architecture: https://aquasecurity.github.io/tracee/v0.18/contributing/architecture/
 - Tracee caching events: https://aquasecurity.github.io/tracee/v0.8.1/deep-dive/caching-events/
+
+## 104. `eBPF + kmodule` 联动（threadlet 强制自消费）路径（2026-04-12）
+
+目标:
+- 实现“eBPF 负责采集，threadlet 负责同线程强制消费”。
+- 重点是“强制同线程切换+恢复”能力，不能退化为纯用户态异步消费。
+
+### 104.1 现有基础（代码已具备）
+
+1) kmodule threadlet 主链路（已存在）
+- monitor 注入与切换: `kmodule/loader.c`（`nod_load_monitor`、`nod_prepare_*`）
+- tracepoint 恢复路径: `kmodule/trace.c`（`nod_restore_*`）
+- monitor 返回内核恢复: `monitor/src/startup.c`（`NOD_IOCTL_RESTORE_CONTEXT`）
+
+2) eBPF 线程通道基础（已存在）
+- `thread_rings` map: `bpf/kernel/maps.h`
+- strict thread ring 投递: `bpf/kernel/filler_helpers.h`
+- 用户态 `tid -> thread_rings` 绑定: `bpf/user/nodrop.c`
+
+结论:
+- “注入/恢复能力”与“按 TID 分流能力”两侧都在；
+- 缺的是“稳定的数据交接契约”和“统一 outcome 口径”。
+
+### 104.2 三条实现路径对比
+
+路径 A（Map Relay，PoC 快）
+- eBPF 直接写 `thread_rings`，threadlet 在 monitor 侧读 map 并消费。
+- 优点: 改动小、见效快。
+- 风险: monitor 侧需要补 ringbuf 读取栈，长期维护复杂。
+
+路径 B（kfunc Relay，推荐主线）
+- eBPF 在采集点调用 kmodule 暴露的 kfunc（reserve/submit/drop），事件进入 kmodule 线程私有缓冲；
+- 由 kmodule 触发 threadlet 同线程同步消费并恢复。
+- 优点: threadlet 主链路更干净，机制上最接近论文。
+- 风险: 需要一次性设计好 kfunc ABI 与 verifier 约束。
+
+路径 C（Dual Plane，灰度稳妥）
+- 关键线程走 threadlet，普通线程留在 eBPF 用户态消费。
+- 优点: 迁移风险低。
+- 风险: 不是“全量 threadlet”。
+
+决策:
+- 主线采用路径 B（kfunc Relay）。
+- 路径 A仅用于短期验证，不作为最终架构。
+
+### 104.3 推荐目标架构（路径 B）
+
+数据流:
+- eBPF producer -> kfunc relay -> kmodule per-thread buffer -> threadlet monitor -> 统一日志输出
+
+职责边界:
+- eBPF: 负责广覆盖采集与轻量过滤，不负责最终消费。
+- kmodule: 负责线程上下文切换、threadlet 调度、恢复。
+- monitor(threadlet): 负责同线程同步消费与落盘。
+
+强约束:
+- 单事件单结果（互斥）:
+  - `emitted`
+  - `dropped`
+  - `isolated`
+  - `skipped`
+- 禁止同一事件在多个计数中重复入账。
+
+### 104.4 落地里程碑（执行顺序）
+
+M1. 定义 `threadlet_event_abi`（先覆盖高频 10~15 事件）
+- 固定头: `event_id/timestamp/tgid/tid/cpu/len/flags`
+- 固定参数区 + 变长区
+
+M2. kmodule 暴露最小 kfunc 集
+- `nod_threadbuf_reserve(tid, size)`
+- `nod_threadbuf_submit(ptr, size)`
+- `nod_threadbuf_drop(reason)`
+
+M3. eBPF 采集点改造
+- 优先投递到 kfunc relay；
+- 失败按策略记 `dropped/skipped`；
+- 保证与 legacy 输出不双写。
+
+M4. threadlet 消费闭环
+- syscall 触发点与线程退出点都可触发一次强制消费；
+- 恢复路径必须无寄存器/安全上下文残留。
+
+M5. 统计与基准收敛
+- 强制通过:
+  - `userspace_success <= driver_seen`
+  - `dropped_total <= driver_seen`
+  - ratio in `[0,1]`
+- 基准产物继续输出:
+  - `raw_runs.tsv`
+  - `summary_primary.tsv`
+  - `summary_extended.tsv`
+  - `unified_merged.csv`
+
+### 104.5 风险与边界
+
+1) 纯 eBPF 不可替代的部分
+- 强制同线程切换执行与恢复必须由 kmodule 承担。
+
+2) 兼容性风险
+- kfunc 生命周期与内核版本差异需要专门适配层。
+
+3) 观测一致性风险
+- 若保留旧用户态消费链路，容易出现双写/重复计数，必须在模式层硬隔离。
+
+### 104.6 外部依据（本路线所依赖）
+
+- NoDrop 论文（threadlet/per-thread/synchronous）:
+  - https://www.usenix.org/system/files/usenixsecurity23-jiang-peng.pdf
+- Linux BPF ringbuf 语义（空间不足 reservation fail）:
+  - https://www.kernel.org/doc/html/next/bpf/ringbuf.html
+- BPF 设计边界（helper/kfunc 调用边界）:
+  - https://docs.kernel.org/bpf/bpf_design_QA.html
+- kfunc 注册机制（模块可注册 kfunc）:
+  - https://docs.kernel.org/bpf/kfuncs.html
+
+## 105. Hybrid 目录隔离（2026-04-12）
+
+目的:
+- 为 `eBPF + kmodule + threadlet` 联动路线单独预留代码空间，避免影响纯 `kmodule` 路径。
+
+本轮改动:
+- 新增目录与说明文件:
+  - `bpf/lkm/README.md`
+
+约束:
+- hybrid 专用桥接代码放 `bpf/lkm/`；
+- 纯 `kmodule/` 代码不迁移、不混放，保持原功能边界。
+
+## 106. Hybrid V1 已落地（2026-04-12）
+
+### 106.1 本轮目标
+
+实现 `eBPF + kmodule + threadlet` 的 Hybrid V1 主干，范围锁定 Linux 5.15，保留双开关：
+- `targeted(pid)`（默认）
+- `global`
+
+### 106.2 已完成项
+
+1) Hybrid 控制面（新二进制）
+- 新增 `nodrop_hybrid_ctl`：
+  - `start`
+  - `stop`
+  - `status`
+- 支持参数：
+  - `--mode targeted|global`
+  - `--pid`
+  - `--ring-size-mb`
+  - `--max-channels`
+  - `--bpffs-dir`
+  - `--state-file`
+  - `--stats-file`
+  - `--log-file`
+  - `--output-dir`
+- 代码位置：
+  - `bpf/lkm/nodrop_hybrid_ctl.c`
+  - `bpf/lkm/hybrid_abi.h`
+
+2) kmodule Hybrid ioctl 桥接（不改原 ctrl 语义）
+- 新增 ioctl：
+  - `NOD_IOCTL_HYBRID_ENABLE`
+  - `NOD_IOCTL_HYBRID_DISABLE`
+  - `NOD_IOCTL_HYBRID_QUERY`
+- 新增 kmodule Hybrid 计数桥：
+  - attach 成功/失败计数
+  - active thread 统计
+  - query 输出统一状态结构
+- 代码位置：
+  - `bpf/lkm/hybrid_kmod.c`
+  - `bpf/lkm/hybrid_kmod.h`
+  - `kmodule/proc.c`
+  - `kmodule/trace.c`
+  - `kmodule/CMakeLists.txt`
+  - `kmodule/Makefile.in`
+
+3) eBPF 严格线程隔离控制面（机制级约束）
+- 新增 map：
+  - `tid_channel_map`（`tid -> channel_id`）
+  - `thread_state_map`（`UNBOUND/READY/ACTIVE/FAILED/STOPPING`）
+- strict 路径改为“必须命中绑定 + ACTIVE”才允许投递；
+- 未绑定/未就绪不再回退共享通道，统一记 `dropped_not_ready`。
+- 代码位置：
+  - `bpf/common/shared_defs.h`
+  - `bpf/kernel/maps.h`
+  - `bpf/kernel/filler_helpers.h`
+  - `bpf/user/nodrop.c`
+
+4) outcome 口径增强（可证性）
+- stats 增加：
+  - `dropped_ring_full`
+  - `dropped_not_ready`
+- `isolated` 与 `skipped` 取消隐式联动累计（避免重复入账）。
+
+5) 运行状态文件
+- `nodrop` 新增 `--stats-file PATH`，周期/结束写出：
+  - `seen/emitted/dropped/skipped/isolated`
+  - `dropped_ring_full/dropped_not_ready`
+  - `attach_ok/attach_fail/active_threads`
+- 供 `nodrop_hybrid_ctl status` 聚合展示。
+
+6) 文档
+- 新增 Hybrid 专用启动文档：
+  - `docs/HYBRID_STARTUP.md`
+
+### 106.3 验证结果
+
+已通过：
+- `cmake --build build --target bpf`
+- `cmake --build build --target nodrop_hybrid_ctl`
+- `cmake --build build --target kmodule`
+- `./build/bpf_framework/monitor_compat_selftest`
+- 运行态 smoke：
+  - 普通 live 模式可产生日志与 stats 文件；
+  - strict targeted 模式可建立线程通道并输出 `attach_ok=1`。
+
+### 106.4 已知边界（明确标注）
+
+1) Hybrid ioctl 已接入，但当前 `status` 的主统计仍以 eBPF stats 文件为准；
+2) kmodule 侧 attach 计数已可观测，作为 threadlet 注入链路的可观测信号；
+3) threadlet 对 eBPF 数据面的“同线程直接消费”仍是下一阶段收敛重点（V1 完成了控制面与隔离状态机，不是终态）。
+
+## 107. V2 基准迭代（单次轮转版）
+
+日期：2026-04-12
+
+> 状态更新（策略变更）：
+> 本节数据保留为“探索性记录”，不作为 threadlet 完整实现后的最终性能结论。  
+> 从现在开始，执行策略切换为：
+> **未完成 threadlet(kmod + eBPF) 全链路门禁前，不再执行全量 benchmark。**  
+> 统一以 `docs/TEST_FLOW.md` 为准。
+
+### 107.1 执行策略（按最新要求）
+
+- 每轮仅执行 1 次（`--repeats 1`）：
+  - `iter0_baseline`
+  - `iter1_stability`
+  - `iter2_tuned`
+  - `final_locked`
+- 每轮都启用 invariant 守门：`--strict-invariants`。
+- 每轮前后都清理日志与临时抓包，避免磁盘满造成假性 drop：
+  - 清理 `benchmark/nginx/nginx_/logs/*`
+  - 清理 `/tmp/nodrop_bpf/*`
+  - 清理迭代目录内 `*.buf/*.scap`
+
+### 107.2 结果产物路径
+
+- Iter-0：`/root/bpf2/bench/hybrid_v2_iter0`
+- Iter-1：`/root/bpf2/bench/hybrid_v2_iter1`
+- Iter-2：`/root/bpf2/bench/hybrid_v2_iter2`
+- Final：`/root/bpf2/bench/hybrid_v2_final`
+- 四轮合并 CSV：
+  - `/root/bpf2/bench/hybrid_v2_merged/unified_all_iterations.csv`
+
+每轮均输出：
+- `raw_runs.tsv`
+- `summary_primary.tsv`
+- `summary_extended.tsv`
+- `iteration_delta.tsv`
+- `unified_merged.csv`
+- `invariant_violations.tsv`
+
+### 107.3 守门结论
+
+- 四轮 `invariant_violations.tsv` 均为 0 行（通过）。
+- 关键口径约束已稳定：
+  - `userspace_success <= driver_seen`
+  - `dropped_total <= driver_seen`
+  - `capture_success_ratio ∈ [0,1]`
+
+### 107.4 调参结论（iter2 作为锁参）
+
+- 锁参组合：
+  - `--thread-sync-interval-ms 20`
+  - `--thread-ring-size-mb 16`
+  - `--hybrid-max-channels 8`
+- 对比 `iter0`，`iter2` 在 eBPF 侧总体表现为：
+  - 平均 success ratio 略升
+  - 总 dropped 下降（聚合视角）
+- 因此 Final 采用该组参数并完成复测。
+
+### 107.5 当前暴露问题（下一阶段）
+
+- `nodrop_kmodule` 在本轮统一脚本下呈现 `driver_seen=0`（io/nginx/redis），需单独排查统计映射或启动链路。
+- `nodrop_ebpf:hybrid_global` 在本轮数据下 `seen/success=0`，需排查 global 模式统计链路（控制面已可运行，但有效采集未打通）。
+
+## 108. Hybrid Threadlet-Full 门禁与控制面强化（2026-04-12）
+
+### 108.1 本轮目标
+
+- 把 `hybrid_threadlet_full` 模式固化成默认启动路径；
+- 禁止未通过 full-gate 时执行 benchmark；
+- 补齐 `status --json` 供自动化脚本强门禁消费。
+
+### 108.2 已落地改动
+
+1) Hybrid ABI 增强
+- `bpf/lkm/hybrid_abi.h` 增加：
+  - `relay_mode`
+  - `hybrid_threadlet_full_enable`
+  - `kfunc_ready`
+  - `relay_ready`
+  - `threadlet_active_threads`
+  - `dual_write_detected`
+  - `hybrid_full_gate`
+- 增加 Hybrid 标志位：
+  - `NOD_HYBRID_FLAG_THREADLET_FULL`
+  - `NOD_HYBRID_FLAG_NO_FALLBACK`
+  - `NOD_HYBRID_FLAG_NO_DUAL_WRITE`
+
+2) kmodule Hybrid 运行态增强
+- `bpf/lkm/hybrid_kmod.c` 增加 readiness 计算与 gate 输出；
+- 增加 hot-path 过滤接口：
+  - `nod_hybrid_enabled()`
+  - `nod_hybrid_threadlet_full_enabled()`
+  - `nod_hybrid_should_trace_task()`
+- `kmodule/trace.c` 接入 targeted/global 过滤（Hybrid 开启时生效）。
+
+3) eBPF userspace collector 行为调整
+- `bpf/user/nodrop.c` 新增参数：
+  - `--hybrid-threadlet-full-enable 0|1`
+- 当该参数为 `1`：
+  - 禁止 userspace ring consumer 初始化与轮询；
+  - 设置 rodata `hybrid_threadlet_full_enable=1`；
+  - 输出运行态标记 `hybrid-threadlet-full=1`。
+
+4) eBPF kernel 发射路径约束
+- `bpf/kernel/filler_helpers.h` 在 `hybrid_threadlet_full` 下禁用 ring 输出，避免 fallback/dual-write。
+- `bpf/common/shared_defs.h` / `bpf/kernel/helpers.h` / `bpf/kernel/nodrop.bpf.c` 已增加对应开关字段。
+
+5) Hybrid 控制器增强
+- `bpf/lkm/nodrop_hybrid_ctl.c`：
+  - `start` 默认 `hybrid-threadlet-full=1`；
+  - 新增 `--hybrid-threadlet-full 0|1`；
+  - `status` 新增 `--json`；
+  - `start` 后执行 full-gate 检查（`hybrid_full_gate=1 && dual_write_detected=0`）。
+
+6) benchmark 脚本门禁
+- `scripts/tests/unified_capture_bench.py`：
+  - Hybrid 启动后强制读取 `status --json`；
+  - full-gate 不通过直接报错退出（不进入压测）；
+  - Hybrid 停止前状态采样改为 JSON 路径。
+
+### 108.3 说明
+
+- 本轮优先把“先功能后压测”的门禁机制做硬化；
+- `threadlet_relay_abi` 头文件已新增（`bpf/lkm/threadlet_relay_abi.h`），为后续 relay 数据面对齐预留统一结构。
+
+## 109. Hybrid 独立 kmod 拆分（不再复用 nodrop 原 kmodule，2026-04-12）
+
+### 109.1 目标
+
+- 按新要求将 `lkm` 控制面与原 `nodrop` kmodule 解耦；
+- Hybrid 线路使用独立内核模块与独立 `/proc` 入口，避免影响原 `nodrop` 模块语义。
+
+### 109.2 已实现
+
+1) 新增独立 Hybrid kmodule（最小可运行控制面）
+- 新目录：`bpf/lkm/kmodule/`
+- 新模块产物：`nodrop_hybrid.ko`
+- 模块源码：
+  - `bpf/lkm/kmodule/nod_hybrid_main.c`
+  - `bpf/lkm/kmodule/nod_hybrid_proc.c`
+  - `bpf/lkm/kmodule/nod_hybrid_runtime.c`
+- 独立 proc/ioctl 入口：
+  - `/proc/nodrop_hybrid`
+  - 支持：`HYBRID_ENABLE / HYBRID_DISABLE / HYBRID_QUERY`
+  - 兼容接收：`START_RECORDING / STOP_RECORDING`（当前为 no-op，占位）
+
+2) 构建链路
+- 新增构建目标：`nodrop_hybrid_kmodule`
+- 根 `make bpf` 现包含 `nodrop_hybrid_kmodule` 依赖。
+
+3) 控制器切换
+- `bpf/lkm/nodrop_hybrid_ctl.c` 默认 ioctl 路径已改为：
+  - `NOD_HYBRID_IOCTL_PATH = /proc/nodrop_hybrid`
+- 不再依赖 `/proc/nodrop`。
+
+4) 文档同步
+- `docs/HYBRID_STARTUP.md` 已改为：
+  - `make nodrop_hybrid_kmodule`
+  - `insmod nodrop_hybrid.ko`
+  - 检查 `/proc/nodrop_hybrid`
+
+### 109.3 当前边界
+
+- 本次拆分先完成“控制面独立”和“模块解耦”；
+- 线程注入/恢复的数据面尚在继续迁移中（下一步把 threadlet relay 全量切到独立 `nodrop_hybrid.ko` 数据面）。

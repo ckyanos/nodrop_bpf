@@ -77,6 +77,9 @@ set(BPF_KERNEL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/kernel)
 set(BPF_USER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/user)
 set(BPF_COMMON_DIR ${CMAKE_CURRENT_SOURCE_DIR}/common)
 
+add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/lkm/kmodule
+                 ${CMAKE_CURRENT_BINARY_DIR}/lkm_kmodule)
+
 # Create an executable for each application
 file(GLOB apps RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} kernel/*.bpf.c)
 if(NOT CARGO_EXISTS)
@@ -138,4 +141,19 @@ target_link_libraries(coop_self_consume_demo
   elf
   z
   pthread
+)
+
+add_executable(nodrop_hybrid_ctl
+  ${CMAKE_CURRENT_SOURCE_DIR}/lkm/nodrop_hybrid_ctl.c
+)
+target_include_directories(nodrop_hybrid_ctl PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/lkm
+  ${CMAKE_CURRENT_SOURCE_DIR}/../include
+)
+
+add_custom_target(install_nodrop_hybrid_ctl
+  COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:nodrop_hybrid_ctl>" "/usr/bin/nodrop_hybrid_ctl"
+  DEPENDS nodrop_hybrid_ctl
+  COMMENT "Install nodrop_hybrid_ctl to /usr/bin/nodrop_hybrid_ctl"
+  VERBATIM
 )

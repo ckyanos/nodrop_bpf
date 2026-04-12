@@ -7,6 +7,8 @@
 #include "common.h"
 #include "events.h"
 #include "procinfo.h"
+#include "hybrid_kmod.h"
+#include "threadlet_relay_kmod.h"
 
 #ifndef CONFIG_HAVE_SYSCALL_TRACEPOINTS
  #error The kernel must have HAVE_SYSCALL_TRACEPOINTS in order to be useful
@@ -77,6 +79,8 @@ syscall_probe(struct nod_proc_info *p, struct pt_regs *regs, long id, int force)
     // pr_info("syscall_probe called\n");
     table_index = id - SYSCALL_TABLE_ID0;
     if (likely(table_index >= 0 && table_index < SYSCALL_TABLE_SIZE)) {
+		nod_threadlet_u64 relay_flags = 0;
+		enum nod_threadlet_relay_result relay_result;
         type = g_syscall_event_table[table_index].event_type;
 
         event_data.category = NODC_SYSCALL;
@@ -84,8 +88,36 @@ syscall_probe(struct nod_proc_info *p, struct pt_regs *regs, long id, int force)
         event_data.event_info.syscall_data.id = id;
 
         event_data.force = force;
-        
-        retval = record_one_event(p, type, &event_data);
+
+		if(force) {
+			relay_flags |= NOD_THREADLET_SUBMIT_F_FORCE_FLUSH;
+		}
+		if(SYSCALL_EXIT_FAMILY(id)) {
+			relay_flags |= NOD_THREADLET_SUBMIT_F_FROM_EXIT;
+		}
+
+		if(nod_hybrid_threadlet_full_enabled()) {
+			relay_result = nod_threadlet_submit_syscall(p, type, &event_data, relay_flags);
+			switch(relay_result) {
+			case NOD_THREADLET_RELAY_OK:
+				retval = NOD_SUCCESS;
+				break;
+			case NOD_THREADLET_RELAY_DROP_RING_FULL:
+				retval = NOD_FAILURE_BUFFER_FULL;
+				break;
+			case NOD_THREADLET_RELAY_SKIPPED:
+			case NOD_THREADLET_RELAY_ISOLATED:
+				retval = NOD_SUCCESS;
+				break;
+			case NOD_THREADLET_RELAY_DROP_NOT_READY:
+			case NOD_THREADLET_RELAY_EINVAL:
+			default:
+				retval = NOD_FAILURE_BUG;
+				break;
+			}
+		} else {
+			retval = record_one_event(p, type, &event_data);
+		}
     } else {
         retval = NOD_FAILURE_INVALID_EVENT;
     }
@@ -130,6 +162,9 @@ TRACEPOINT_PROBE(syscall_exit_probe, struct pt_regs *regs, long ret)
         // }
     }
 #endif
+    if (nod_hybrid_enabled() && !nod_hybrid_should_trace_task(current)) {
+        return;
+    }
     // pr_info("TRACEPOINT_PROBE called\n");
     /* 
      * Since some syscalls are not supported yet, those syscalls will be filtered here.
@@ -220,6 +255,13 @@ TRACEPOINT_PROBE(syscall_procexit_probe, struct task_struct *tsk)
         return;
     }
 #endif
+    if (nod_hybrid_enabled() && !nod_hybrid_should_trace_task(tsk)) {
+        return;
+    }
+
+	if(nod_hybrid_threadlet_full_enabled() && tsk == current) {
+		(void)nod_threadlet_flush_current(NOD_THREADLET_FLUSH_PROCESS_EXIT);
+	}
 
     nod_proc_release(tsk);
 }
@@ -227,9 +269,14 @@ TRACEPOINT_PROBE(syscall_procexit_probe, struct task_struct *tsk)
 static int
 exit_filter(struct nod_proc_info *p, struct pt_regs *regs)
 {
+    int load_ret;
+
     if (!p) {
         p = nod_proc_acquire(NOD_OUT, NULL, -1, current);
         if (!p) return 0;
+    }
+    if (nod_hybrid_enabled() && !nod_hybrid_should_trace_task(current)) {
+        return 0;
     }
 
     // pr_info("exit_filter\n");
@@ -237,8 +284,18 @@ exit_filter(struct nod_proc_info *p, struct pt_regs *regs)
     case NOD_OUT:
     case NOD_CLONE:
     case NOD_SHARE:
-        if (likely(syscall_probe(p, regs, syscall_get_nr(current, regs), 1) == NOD_SUCCESS_LOAD))
+        load_ret = syscall_probe(p, regs, syscall_get_nr(current, regs), 1);
+		if(nod_hybrid_threadlet_full_enabled()) {
+			(void)nod_threadlet_flush_current(NOD_THREADLET_FLUSH_EVENT_EXIT);
+			return 0;
+		}
+        if (load_ret == NOD_SUCCESS_LOAD) {
+            nod_hybrid_note_attach_ok();
             return -EAGAIN;
+        }
+        if (load_ret < 0) {
+            nod_hybrid_note_attach_fail();
+        }
         
         break;
     

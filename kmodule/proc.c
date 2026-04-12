@@ -13,6 +13,7 @@
 #include "common.h"
 #include "events.h"
 #include "ioctl.h"
+#include "hybrid_kmod.h"
 
 #define BUFSIZE 30
 
@@ -98,6 +99,8 @@ nod_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
     struct fetch_buffer_struct fetch;
     struct nod_stack_info stack;
     struct nod_event_statistic tot_stat, *stat;
+    struct nod_hybrid_enable_req hybrid_req;
+    struct nod_hybrid_status hybrid_status;
     struct nod_proc_info *p = filp->private_data;
 
     switch(cmd) {
@@ -201,6 +204,27 @@ nod_dev_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
         p->stack.ioctl_fd = -1;
 
         break;
+    case NOD_IOCTL_HYBRID_ENABLE:
+        if (nod_copy_from_user((void *)&hybrid_req, (void *)arg, sizeof(hybrid_req))) {
+            ret = -EFAULT;
+            goto out;
+        }
+        ret = nod_hybrid_ioctl_enable(&hybrid_req);
+        goto out;
+    case NOD_IOCTL_HYBRID_DISABLE:
+        ret = nod_hybrid_ioctl_disable();
+        goto out;
+    case NOD_IOCTL_HYBRID_QUERY:
+        ret = nod_hybrid_ioctl_query(&hybrid_status);
+        if (ret) {
+            goto out;
+        }
+        if (copy_to_user((void *)arg, (void *)&hybrid_status, sizeof(hybrid_status))) {
+            ret = -EFAULT;
+            goto out;
+        }
+        ret = 0;
+        goto out;
     default:
         ret = -EINVAL;
         goto out;

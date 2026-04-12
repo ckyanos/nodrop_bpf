@@ -75,7 +75,7 @@ add_subdirectory(bpf ${PROJECT_BINARY_DIR}/bpf_framework)
 #   make bpf        -> build nodrop + monitor_compat_selftest
 #   make load_bpf   -> run nodrop in short self-tracing mode
 add_custom_target(bpf
-        DEPENDS nodrop monitor_compat_selftest
+        DEPENDS nodrop monitor_compat_selftest nodrop_hybrid_ctl nodrop_hybrid_kmodule
 )
 
 add_custom_target(load_bpf

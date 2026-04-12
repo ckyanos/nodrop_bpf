@@ -1,0 +1,29 @@
+#include <linux/init.h>
+#include <linux/module.h>
+
+#include "nod_hybrid_proc.h"
+
+MODULE_LICENSE("GPL");
+MODULE_AUTHOR("NoDrop eBPF Hybrid");
+MODULE_DESCRIPTION("Independent Hybrid kmodule for nodrop_hybrid_ctl");
+
+static int nod_hybrid_init(void)
+{
+	int rc = nod_hybrid_proc_init();
+
+	if(rc != 0) {
+		pr_err("nodrop_hybrid: proc init failed (%d)\n", rc);
+		return rc;
+	}
+	pr_info("nodrop_hybrid: installed\n");
+	return 0;
+}
+
+static void nod_hybrid_exit(void)
+{
+	nod_hybrid_proc_destroy();
+	pr_info("nodrop_hybrid: uninstalled\n");
+}
+
+module_init(nod_hybrid_init);
+module_exit(nod_hybrid_exit);

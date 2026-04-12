@@ -56,10 +56,26 @@ struct {
 	__array(values, struct nod_bpf_thread_ring_inner);
 } thread_rings SEC(".maps");
 
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, NOD_BPF_MAX_THREAD_RING_MAPS);
+	__type(key, uint32_t);
+	__type(value, uint32_t);
+} tid_channel_map SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, NOD_BPF_MAX_THREAD_RING_MAPS);
+	__type(key, uint32_t);
+	__type(value, struct nod_bpf_thread_state_info);
+} thread_state_map SEC(".maps");
+
 struct nod_bpf_stats {
 	uint64_t seen;
 	uint64_t emitted;
 	uint64_t dropped;
+	uint64_t dropped_ring_full;
+	uint64_t dropped_not_ready;
 	uint64_t skipped;
 	uint64_t isolated;
 };

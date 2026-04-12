@@ -27,9 +27,11 @@
 
 #define NOD_DEFAULT_STORE_PATH "/tmp/nodrop_bpf"
 #define NOD_PROTECTED_SET_MAX NOD_BPF_PROTECTED_SET_MAX
-#define NOD_THREAD_SYNC_INTERVAL_NS 100000000ULL
 #define NOD_THREAD_FINAL_DRAIN_MAX_ROUNDS 64
 #define NOD_DEFAULT_COOP_THREAD_RINGS_PIN "/sys/fs/bpf/nodrop_thread_rings"
+#define NOD_DEFAULT_THREAD_SYNC_INTERVAL_MS 100U
+#define NOD_DEFAULT_THREAD_RING_SIZE_MB (NOD_BPF_THREAD_RINGBUF_BYTES >> 20)
+#define NOD_MAX_THREAD_RING_SIZE_MB 1024U
 
 static volatile sig_atomic_t g_stop;
 
@@ -63,13 +65,17 @@ struct nod_runtime_config {
 	uint32_t thread_bucket_budget_events;
 	uint32_t isolation_channels;
 	uint32_t strict_thread_isolation_enable;
+	uint32_t hybrid_threadlet_full_enable;
 	uint32_t coop_self_consume_enable;
 	uint32_t thread_window_ms;
+	uint32_t thread_sync_interval_ms;
+	uint32_t thread_ring_size_mb;
 	uint32_t duration_sec;
 	uint32_t stats_interval_sec;
 	enum nod_monitor_output_format format;
 	enum nod_monitor_data_format data_format;
 	const char *output_path;
+	const char *stats_file_path;
 	const char *coop_thread_rings_pin_path;
 };
 
@@ -92,6 +98,7 @@ struct nod_event_sink {
 
 struct nod_thread_channel {
 	uint32_t tid;
+	uint32_t channel_id;
 	int ring_fd;
 	struct ring_buffer *rb;
 	pthread_t worker;
@@ -105,7 +112,12 @@ struct nod_thread_isolation_ctx {
 	size_t count;
 	size_t capacity;
 	int thread_rings_fd;
+	int tid_channel_fd;
+	int thread_state_fd;
+	uint64_t attach_ok;
+	uint64_t attach_fail;
 	uint32_t target_pid;
+	uint32_t thread_ring_size_bytes;
 	bool global_mode;
 	bool global_tid_cap_warned;
 };
@@ -114,6 +126,8 @@ struct nod_runtime_stats {
 	uint64_t seen;
 	uint64_t emitted;
 	uint64_t dropped;
+	uint64_t dropped_ring_full;
+	uint64_t dropped_not_ready;
 	uint64_t skipped;
 	uint64_t isolated;
 };
@@ -122,6 +136,8 @@ struct nod_percpu_stats {
 	uint64_t seen;
 	uint64_t emitted;
 	uint64_t dropped;
+	uint64_t dropped_ring_full;
+	uint64_t dropped_not_ready;
 	uint64_t skipped;
 	uint64_t isolated;
 };
@@ -206,6 +222,11 @@ static int parse_data_format(const char *value, enum nod_monitor_data_format *ou
 	return -1;
 }
 
+static int is_power_of_two_u32(uint32_t v)
+{
+	return v != 0 && (v & (v - 1U)) == 0;
+}
+
 static int ensure_store_dir(const char *path)
 {
 	if(mkdir(path, 0755) == 0) {
@@ -217,6 +238,28 @@ static int ensure_store_dir(const char *path)
 	}
 
 	return -1;
+}
+
+static int ensure_parent_dir(const char *path)
+{
+	char dir[PATH_MAX];
+	char *slash;
+
+	if(!path || path[0] == '\0') {
+		return -1;
+	}
+	if(strlen(path) >= sizeof(dir)) {
+		return -1;
+	}
+
+	snprintf(dir, sizeof(dir), "%s", path);
+	slash = strrchr(dir, '/');
+	if(!slash || slash == dir) {
+		return 0;
+	}
+
+	*slash = '\0';
+	return ensure_store_dir(dir);
 }
 
 static int resolve_output_dir(const char *output_hint, char *dir_buf, size_t dir_buf_sz)
@@ -433,6 +476,41 @@ static ssize_t find_thread_channel_index(const struct nod_thread_isolation_ctx *
 	return -1;
 }
 
+static uint64_t monotonic_now_ns(void)
+{
+	struct timespec ts = {};
+
+	if(clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+		return 0;
+	}
+	return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+static void upsert_thread_binding(struct nod_thread_isolation_ctx *ctx,
+				  uint32_t tid,
+				  uint32_t channel_id,
+				  unsigned int state,
+				  int last_err,
+				  uint64_t attach_ts_ns,
+				  uint64_t last_seen_ts_ns)
+{
+	struct nod_bpf_thread_state_info info = {};
+
+	if(ctx->tid_channel_fd >= 0 && channel_id != NOD_BPF_CHANNEL_UNBOUND) {
+		(void)bpf_map_update_elem(ctx->tid_channel_fd, &tid, &channel_id, BPF_ANY);
+	}
+
+	if(ctx->thread_state_fd < 0) {
+		return;
+	}
+
+	info.state = state;
+	info.last_err = last_err;
+	info.attach_ts_ns = attach_ts_ns;
+	info.last_seen_ts_ns = last_seen_ts_ns;
+	(void)bpf_map_update_elem(ctx->thread_state_fd, &tid, &info, BPF_ANY);
+}
+
 static int create_thread_channel(struct nod_thread_isolation_ctx *ctx,
 				 uint32_t tid,
 				 struct nod_event_sink *sink)
@@ -441,27 +519,55 @@ static int create_thread_channel(struct nod_thread_isolation_ctx *ctx,
 	int thread_err;
 	int ring_fd = -1;
 	struct ring_buffer *rb = NULL;
+	uint64_t attach_ts_ns = monotonic_now_ns();
+	uint32_t channel_id = tid;
 
 	if(ensure_thread_channel_capacity(ctx, ctx->count + 1) != 0) {
 		return -1;
 	}
+
+	upsert_thread_binding(ctx,
+			      tid,
+			      channel_id,
+			      NOD_BPF_THREAD_STATE_READY,
+			      0,
+			      attach_ts_ns,
+			      0);
+
 	channel = calloc(1, sizeof(*channel));
 	if(!channel) {
+		upsert_thread_binding(ctx,
+			      tid,
+			      channel_id,
+			      NOD_BPF_THREAD_STATE_FAILED,
+			      -ENOMEM,
+			      attach_ts_ns,
+			      0);
+		ctx->attach_fail += 1;
 		return -1;
 	}
 	channel->ring_fd = -1;
+	channel->channel_id = channel_id;
 
 	ring_fd = bpf_map_create(BPF_MAP_TYPE_RINGBUF,
 				 "nod_thr_ring",
 				 0,
 				 0,
-				 NOD_BPF_THREAD_RINGBUF_BYTES,
+				 ctx->thread_ring_size_bytes,
 				 NULL);
 	if(ring_fd < 0) {
 		fprintf(stderr,
 			"failed to create inner ring for tid=%u: %s\n",
 			tid,
 			strerror(errno));
+		upsert_thread_binding(ctx,
+			      tid,
+			      channel_id,
+			      NOD_BPF_THREAD_STATE_FAILED,
+			      -errno,
+			      attach_ts_ns,
+			      0);
+		ctx->attach_fail += 1;
 		free(channel);
 		return -1;
 	}
@@ -471,6 +577,14 @@ static int create_thread_channel(struct nod_thread_isolation_ctx *ctx,
 			"failed to bind tid=%u to thread_rings: %s\n",
 			tid,
 			strerror(errno));
+		upsert_thread_binding(ctx,
+			      tid,
+			      channel_id,
+			      NOD_BPF_THREAD_STATE_FAILED,
+			      -errno,
+			      attach_ts_ns,
+			      0);
+		ctx->attach_fail += 1;
 		close(ring_fd);
 		free(channel);
 		return -1;
@@ -483,6 +597,14 @@ static int create_thread_channel(struct nod_thread_isolation_ctx *ctx,
 			tid,
 			strerror(errno));
 		(void)bpf_map_delete_elem(ctx->thread_rings_fd, &tid);
+		upsert_thread_binding(ctx,
+			      tid,
+			      channel_id,
+			      NOD_BPF_THREAD_STATE_FAILED,
+			      -errno,
+			      attach_ts_ns,
+			      0);
+		ctx->attach_fail += 1;
 		close(ring_fd);
 		free(channel);
 		return -1;
@@ -500,12 +622,28 @@ static int create_thread_channel(struct nod_thread_isolation_ctx *ctx,
 			strerror(thread_err));
 		ring_buffer__free(rb);
 		(void)bpf_map_delete_elem(ctx->thread_rings_fd, &tid);
+		upsert_thread_binding(ctx,
+			      tid,
+			      channel_id,
+			      NOD_BPF_THREAD_STATE_FAILED,
+			      -thread_err,
+			      attach_ts_ns,
+			      0);
+		ctx->attach_fail += 1;
 		close(ring_fd);
 		free(channel);
 		return -1;
 	}
 
 	channel->worker_started = true;
+	upsert_thread_binding(ctx,
+			      tid,
+			      channel_id,
+			      NOD_BPF_THREAD_STATE_ACTIVE,
+			      0,
+			      attach_ts_ns,
+			      0);
+	ctx->attach_ok += 1;
 	ctx->channels[ctx->count] = channel;
 	ctx->count += 1;
 	return 0;
@@ -561,6 +699,13 @@ static void remove_thread_channel_at(struct nod_thread_isolation_ctx *ctx, size_
 	}
 
 	tid = (*channel)->tid;
+	upsert_thread_binding(ctx,
+			      tid,
+			      (*channel)->channel_id,
+			      NOD_BPF_THREAD_STATE_STOPPING,
+			      0,
+			      monotonic_now_ns(),
+			      monotonic_now_ns());
 	(*channel)->stop = 1;
 	if((*channel)->worker_started) {
 		(void)pthread_join((*channel)->worker, NULL);
@@ -575,6 +720,12 @@ static void remove_thread_channel_at(struct nod_thread_isolation_ctx *ctx, size_
 	ring_buffer__free((*channel)->rb);
 	if(ctx->thread_rings_fd >= 0 && tid != 0) {
 		(void)bpf_map_delete_elem(ctx->thread_rings_fd, &tid);
+	}
+	if(ctx->tid_channel_fd >= 0 && tid != 0) {
+		(void)bpf_map_delete_elem(ctx->tid_channel_fd, &tid);
+	}
+	if(ctx->thread_state_fd >= 0 && tid != 0) {
+		(void)bpf_map_delete_elem(ctx->thread_state_fd, &tid);
 	}
 	if((*channel)->ring_fd >= 0) {
 		close((*channel)->ring_fd);
@@ -810,9 +961,21 @@ static int setup_strict_thread_isolation(struct nodrop_bpf *skel,
 		fprintf(stderr, "failed to find thread_rings map\n");
 		return -1;
 	}
+	ctx->tid_channel_fd = bpf_object__find_map_fd_by_name(skel->obj, "tid_channel_map");
+	ctx->thread_state_fd = bpf_object__find_map_fd_by_name(skel->obj, "thread_state_map");
+	if(ctx->tid_channel_fd < 0 || ctx->thread_state_fd < 0) {
+		fprintf(stderr,
+			"failed to find strict isolation control maps (tid_channel_fd=%d thread_state_fd=%d)\n",
+			ctx->tid_channel_fd,
+			ctx->thread_state_fd);
+		return -1;
+	}
 
 	ctx->target_pid = target_pid;
 	ctx->global_mode = global_mode;
+	if(ctx->thread_ring_size_bytes == 0) {
+		ctx->thread_ring_size_bytes = NOD_BPF_THREAD_RINGBUF_BYTES;
+	}
 	rc = sync_thread_isolation_channels(ctx, sink);
 	if(rc == 1 && !ctx->global_mode) {
 		fprintf(stderr, "target pid=%u exited before isolation setup\n", target_pid);
@@ -856,6 +1019,10 @@ static void destroy_thread_isolation(struct nod_thread_isolation_ctx *ctx)
 	ctx->channels = NULL;
 	ctx->capacity = 0;
 	ctx->thread_rings_fd = -1;
+	ctx->tid_channel_fd = -1;
+	ctx->thread_state_fd = -1;
+	ctx->attach_ok = 0;
+	ctx->attach_fail = 0;
 	ctx->target_pid = 0;
 	ctx->global_mode = false;
 	ctx->global_tid_cap_warned = false;
@@ -1119,6 +1286,7 @@ static int process_alive(uint32_t pid)
 }
 
 static int thread_sync_interval_reached(const struct timespec *last_sync_at,
+					uint64_t interval_ns,
 					struct timespec *now_out)
 {
 	struct timespec now;
@@ -1140,7 +1308,7 @@ static int thread_sync_interval_reached(const struct timespec *last_sync_at,
 		return 0;
 	}
 	elapsed_ns = (uint64_t)sec_delta * 1000000000ULL + (uint64_t)nsec_delta;
-	if(elapsed_ns < NOD_THREAD_SYNC_INTERVAL_NS) {
+	if(elapsed_ns < interval_ns) {
 		return 0;
 	}
 	if(now_out) {
@@ -1155,6 +1323,7 @@ static int read_runtime_stats(struct nodrop_bpf *skel, struct nod_runtime_stats 
 	int ncpus;
 	size_t values_sz;
 	struct nod_percpu_stats *values;
+	uint64_t outcome_total;
 	uint32_t key = 0;
 
 	if(!skel || !out) {
@@ -1185,14 +1354,22 @@ static int read_runtime_stats(struct nodrop_bpf *skel, struct nod_runtime_stats 
 	out->seen = 0;
 	out->emitted = 0;
 	out->dropped = 0;
+	out->dropped_ring_full = 0;
+	out->dropped_not_ready = 0;
 	out->skipped = 0;
 	out->isolated = 0;
 	for(int i = 0; i < ncpus; ++i) {
 		out->seen += values[i].seen;
 		out->emitted += values[i].emitted;
 		out->dropped += values[i].dropped;
+		out->dropped_ring_full += values[i].dropped_ring_full;
+		out->dropped_not_ready += values[i].dropped_not_ready;
 		out->skipped += values[i].skipped;
 		out->isolated += values[i].isolated;
+	}
+	outcome_total = out->emitted + out->dropped + out->skipped + out->isolated;
+	if(out->seen < outcome_total) {
+		out->seen = outcome_total;
 	}
 
 	free(values);
@@ -1221,22 +1398,81 @@ static int stats_interval_reached(uint32_t interval_sec,
 	return sec >= (time_t)interval_sec;
 }
 
-static void print_runtime_stats(FILE *out, const char *tag, const struct nod_runtime_stats *stats)
+static int write_runtime_stats_file(const char *path,
+				    const char *tag,
+				    const struct nod_runtime_stats *stats,
+				    uint64_t attach_ok,
+				    uint64_t attach_fail,
+				    uint64_t active_threads)
+{
+	char tmp_path[PATH_MAX];
+	FILE *fp;
+
+	if(!path || path[0] == '\0' || !stats || !tag) {
+		return 0;
+	}
+	if(snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path) >= (int)sizeof(tmp_path)) {
+		return -1;
+	}
+	if(ensure_parent_dir(path) != 0) {
+		return -1;
+	}
+
+	fp = fopen(tmp_path, "w");
+	if(!fp) {
+		return -1;
+	}
+
+	fprintf(fp, "tag=%s\n", tag);
+	fprintf(fp, "seen=%llu\n", (unsigned long long)stats->seen);
+	fprintf(fp, "emitted=%llu\n", (unsigned long long)stats->emitted);
+	fprintf(fp, "dropped=%llu\n", (unsigned long long)stats->dropped);
+	fprintf(fp,
+		"dropped_ring_full=%llu\n",
+		(unsigned long long)stats->dropped_ring_full);
+	fprintf(fp,
+		"dropped_not_ready=%llu\n",
+		(unsigned long long)stats->dropped_not_ready);
+	fprintf(fp, "skipped=%llu\n", (unsigned long long)stats->skipped);
+	fprintf(fp, "isolated=%llu\n", (unsigned long long)stats->isolated);
+	fprintf(fp, "attach_ok=%llu\n", (unsigned long long)attach_ok);
+	fprintf(fp, "attach_fail=%llu\n", (unsigned long long)attach_fail);
+	fprintf(fp, "active_threads=%llu\n", (unsigned long long)active_threads);
+	fclose(fp);
+
+	if(rename(tmp_path, path) != 0) {
+		(void)unlink(tmp_path);
+		return -1;
+	}
+	return 0;
+}
+
+static void print_runtime_stats(FILE *out,
+				const char *tag,
+				const struct nod_runtime_stats *stats,
+				uint64_t attach_ok,
+				uint64_t attach_fail,
+				uint64_t active_threads)
 {
 	fprintf(out,
-		"%s stats seen=%llu emitted=%llu dropped=%llu skipped=%llu isolated=%llu\n",
+		"%s stats seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu active_threads=%llu\n",
 		tag,
 		(unsigned long long)stats->seen,
 		(unsigned long long)stats->emitted,
 		(unsigned long long)stats->dropped,
+		(unsigned long long)stats->dropped_ring_full,
+		(unsigned long long)stats->dropped_not_ready,
 		(unsigned long long)stats->skipped,
-		(unsigned long long)stats->isolated);
+		(unsigned long long)stats->isolated,
+		(unsigned long long)attach_ok,
+		(unsigned long long)attach_fail,
+		(unsigned long long)active_threads);
 }
 
 static void print_usage(const char *prog)
 {
 	fprintf(stderr,
-		"Usage: %s --live [--self] [--pid N] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--data-format text-plain|raw] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--coop-self-consume-enable 0|1] [--coop-thread-rings-pin PATH] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--format text|jsonl] [--output PATH]\n"
+		"Usage: %s --live [--self] [--pid N] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--data-format text-plain|raw] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--hybrid-threadlet-full-enable 0|1] [--thread-sync-interval-ms N] [--thread-ring-size-mb N] [--coop-self-consume-enable 0|1] [--coop-thread-rings-pin PATH] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH] [--format text|jsonl] [--output PATH]\n"
 		"  --live             load/attach eBPF and start ringbuf consumer\n"
 		"  --self             trace only this nodrop process\n"
 		"  --pid N            trace only target pid\n"
@@ -1254,11 +1490,15 @@ static void print_usage(const char *prog)
 		"  --thread-bucket-budget-events N  per-bucket budget events per window (default 4000)\n"
 		"  --isolation-channels N  number of ringbuf channels for isolated output (default 1, max 8)\n"
 		"  --strict-thread-isolation-enable 0|1  enable per-thread dedicated ring channels (with --pid: targeted; without --pid: global)\n"
+		"  --hybrid-threadlet-full-enable 0|1   disable userspace ring consumers; reserve eBPF for hybrid threadlet-full control plane\n"
+		"  --thread-sync-interval-ms N  strict mode thread discovery sync interval (default 100)\n"
+		"  --thread-ring-size-mb N   strict mode per-thread ring size in MiB (power-of-two, default 8)\n"
 		"  --coop-self-consume-enable 0|1  cooperative mode: pin thread_rings for target process self-consumption\n"
 		"  --coop-thread-rings-pin PATH    bpffs pin path for thread_rings (default /sys/fs/bpf/nodrop_thread_rings)\n"
 		"  --thread-window-ms N      per-thread budget window in ms (default 1000)\n"
 		"  --duration-sec N   auto-stop after N seconds (0 means no limit)\n"
 		"  --stats-interval-sec N  print runtime stats every N seconds (0 to disable)\n"
+		"  --stats-file PATH  write latest runtime stats to PATH (for hybrid control plane)\n"
 		"  --format FMT       output format: text (default) or jsonl\n"
 		"  --output PATH      directory hint for output location (file name is always <tid>-<timestamp_us>.buf)\n"
 		"\n"
@@ -1307,8 +1547,20 @@ int main(int argc, char **argv)
 		parse_env_u32("NODROP_ISOLATION_CHANNELS", NOD_BPF_DEFAULT_ISOLATION_CHANNELS);
 	runtime.strict_thread_isolation_enable =
 		parse_env_u32("NODROP_STRICT_THREAD_ISOLATION_ENABLE", 1);
+	runtime.hybrid_threadlet_full_enable =
+		parse_env_u32("NODROP_HYBRID_THREADLET_FULL_ENABLE",
+			      NOD_BPF_DEFAULT_HYBRID_THREADLET_FULL_ENABLE);
 	runtime.coop_self_consume_enable =
 		parse_env_u32("NODROP_COOP_SELF_CONSUME_ENABLE", 0);
+	runtime.thread_sync_interval_ms =
+		parse_env_u32("NODROP_THREAD_SYNC_INTERVAL_MS",
+			      NOD_DEFAULT_THREAD_SYNC_INTERVAL_MS);
+	runtime.thread_ring_size_mb =
+		parse_env_u32("NODROP_THREAD_RING_SIZE_MB", NOD_DEFAULT_THREAD_RING_SIZE_MB);
+	runtime.stats_file_path = getenv("NODROP_STATS_FILE");
+	if(runtime.stats_file_path && runtime.stats_file_path[0] == '\0') {
+		runtime.stats_file_path = NULL;
+	}
 	runtime.coop_thread_rings_pin_path = getenv("NODROP_COOP_THREAD_RINGS_PIN");
 	if(!runtime.coop_thread_rings_pin_path || runtime.coop_thread_rings_pin_path[0] == '\0') {
 		runtime.coop_thread_rings_pin_path = NOD_DEFAULT_COOP_THREAD_RINGS_PIN;
@@ -1459,6 +1711,27 @@ int main(int argc, char **argv)
 					 &runtime.strict_thread_isolation_enable) != 0) {
 				return 2;
 			}
+		} else if(strcmp(argv[i], "--hybrid-threadlet-full-enable") == 0) {
+			if(i + 1 >= argc ||
+			   parse_cli_u32("--hybrid-threadlet-full-enable",
+					 argv[++i],
+					 &runtime.hybrid_threadlet_full_enable) != 0) {
+				return 2;
+			}
+		} else if(strcmp(argv[i], "--thread-sync-interval-ms") == 0) {
+			if(i + 1 >= argc ||
+			   parse_cli_u32("--thread-sync-interval-ms",
+					 argv[++i],
+					 &runtime.thread_sync_interval_ms) != 0) {
+				return 2;
+			}
+		} else if(strcmp(argv[i], "--thread-ring-size-mb") == 0) {
+			if(i + 1 >= argc ||
+			   parse_cli_u32("--thread-ring-size-mb",
+					 argv[++i],
+					 &runtime.thread_ring_size_mb) != 0) {
+				return 2;
+			}
 		} else if(strcmp(argv[i], "--coop-self-consume-enable") == 0) {
 			if(i + 1 >= argc ||
 			   parse_cli_u32("--coop-self-consume-enable",
@@ -1488,6 +1761,12 @@ int main(int argc, char **argv)
 				   0) {
 				return 2;
 			}
+		} else if(strcmp(argv[i], "--stats-file") == 0) {
+			if(i + 1 >= argc) {
+				fprintf(stderr, "missing value for --stats-file\n");
+				return 2;
+			}
+			runtime.stats_file_path = argv[++i];
 		} else if(strcmp(argv[i], "--output") == 0) {
 			if(i + 1 >= argc) {
 				fprintf(stderr, "missing value for --output\n");
@@ -1574,19 +1853,54 @@ int main(int argc, char **argv)
 			runtime.strict_thread_isolation_enable);
 		return 2;
 	}
+	if(runtime.hybrid_threadlet_full_enable > 1) {
+		fprintf(stderr,
+			"invalid hybrid threadlet full enable: %u (expected 0 or 1)\n",
+			runtime.hybrid_threadlet_full_enable);
+		return 2;
+	}
 	if(runtime.coop_self_consume_enable > 1) {
 		fprintf(stderr,
 			"invalid cooperative self-consume enable: %u (expected 0 or 1)\n",
 			runtime.coop_self_consume_enable);
 		return 2;
 	}
+	if(runtime.thread_sync_interval_ms == 0) {
+		fprintf(stderr, "invalid thread sync interval ms: 0 (expected >=1)\n");
+		return 2;
+	}
+	if(runtime.thread_ring_size_mb == 0 || runtime.thread_ring_size_mb > NOD_MAX_THREAD_RING_SIZE_MB) {
+		fprintf(stderr,
+			"invalid thread ring size mb: %u (expected 1..%u)\n",
+			runtime.thread_ring_size_mb,
+			NOD_MAX_THREAD_RING_SIZE_MB);
+		return 2;
+	}
+	if(!is_power_of_two_u32(runtime.thread_ring_size_mb)) {
+		fprintf(stderr,
+			"invalid thread ring size mb: %u (expected power-of-two)\n",
+			runtime.thread_ring_size_mb);
+		return 2;
+	}
 	if(!runtime.coop_thread_rings_pin_path || runtime.coop_thread_rings_pin_path[0] == '\0') {
 		fprintf(stderr, "invalid coop thread rings pin path\n");
+		return 2;
+	}
+	if(runtime.stats_file_path && runtime.stats_file_path[0] == '\0') {
+		fprintf(stderr, "invalid stats file path\n");
 		return 2;
 	}
 	if(runtime.thread_window_ms == 0) {
 		fprintf(stderr, "invalid thread window ms: 0 (expected >=1)\n");
 		return 2;
+	}
+	if(runtime.hybrid_threadlet_full_enable) {
+		use_strict_thread_isolation = false;
+		use_coop_self_consume = false;
+		strict_global_mode = false;
+		runtime.thread_isolation_enable = 0;
+		runtime.strict_thread_isolation_enable = 0;
+		runtime.coop_self_consume_enable = 0;
 	}
 
 	if(!runtime.live) {
@@ -1596,25 +1910,33 @@ int main(int argc, char **argv)
 	}
 	nod_monitor_compat_set_data_format(runtime.data_format);
 
-	if(init_event_sink(&sink, runtime.format, runtime.output_path) != 0) {
+	if(runtime.hybrid_threadlet_full_enable == 0) {
+		if(init_event_sink(&sink, runtime.format, runtime.output_path) != 0) {
+			if(runtime.output_path) {
+				fprintf(stderr,
+					"failed to initialize nodrop output under hint %s: %s\n",
+					runtime.output_path,
+					strerror(errno));
+			} else {
+				fprintf(stderr, "failed to initialize default output under %s: %s\n",
+					NOD_DEFAULT_STORE_PATH,
+					strerror(errno));
+			}
+			return 1;
+		}
+		fprintf(stderr, "event output dir: %s\n", sink.output_dir);
 		if(runtime.output_path) {
 			fprintf(stderr,
-				"failed to initialize nodrop output under hint %s: %s\n",
-				runtime.output_path,
-				strerror(errno));
-		} else {
-			fprintf(stderr, "failed to initialize default output under %s: %s\n",
-				NOD_DEFAULT_STORE_PATH,
-				strerror(errno));
+				"note: enforced nodrop naming (<tid>-<timestamp_us>.buf), --output is treated as a directory hint\n");
 		}
-		return 1;
-	}
-	fprintf(stderr, "event output dir: %s\n", sink.output_dir);
-	if(runtime.output_path) {
+	} else {
 		fprintf(stderr,
-			"note: enforced nodrop naming (<tid>-<timestamp_us>.buf), --output is treated as a directory hint\n");
+			"hybrid threadlet-full mode enabled: userspace ring consumers are disabled\n");
 	}
 	thread_iso.thread_rings_fd = -1;
+	thread_iso.tid_channel_fd = -1;
+	thread_iso.thread_state_fd = -1;
+	thread_iso.thread_ring_size_bytes = runtime.thread_ring_size_mb << 20;
 
 	libbpf_set_print(libbpf_print_fn);
 	signal(SIGINT, handle_signal);
@@ -1687,6 +2009,7 @@ int main(int argc, char **argv)
 	skel->rodata->thread_bucket_budget_events = runtime.thread_bucket_budget_events;
 	skel->rodata->isolation_channels = runtime.isolation_channels;
 	skel->rodata->strict_thread_isolation_enable = runtime.strict_thread_isolation_enable;
+	skel->rodata->hybrid_threadlet_full_enable = runtime.hybrid_threadlet_full_enable;
 	skel->rodata->thread_window_ns = (uint64_t)runtime.thread_window_ms * 1000000ULL;
 
 	err = nodrop_bpf__load(skel);
@@ -1706,7 +2029,9 @@ int main(int argc, char **argv)
 		goto cleanup;
 	}
 
-	if(use_coop_self_consume) {
+	if(runtime.hybrid_threadlet_full_enable) {
+		/* No userspace ring consumption in hybrid threadlet-full mode. */
+	} else if(use_coop_self_consume) {
 		err = setup_cooperative_self_consume(skel, runtime.coop_thread_rings_pin_path);
 		if(err) {
 			fprintf(stderr, "failed to setup cooperative self-consume mode: %d\n", err);
@@ -1731,7 +2056,7 @@ int main(int argc, char **argv)
 	(void)clock_gettime(CLOCK_MONOTONIC, &started_at);
 	last_stats_at = started_at;
 	last_thread_sync_at = started_at;
-	printf("nodrop eBPF framework running, pid filter=%u tid filter=%u uid filter=%u protected-pid(first)=%u protected-tid(first)=%u protected-pid-count=%zu protected-tid-count=%zu snaplen=%u drop-policy=%s thread-isolation=%u budget=%u reserved=%u buckets=%u bucket-budget=%u channels=%u strict=%u coop=%u managed-thread-channels=%zu window-ms=%u\n",
+	printf("nodrop eBPF framework running, pid filter=%u tid filter=%u uid filter=%u protected-pid(first)=%u protected-tid(first)=%u protected-pid-count=%zu protected-tid-count=%zu snaplen=%u drop-policy=%s thread-isolation=%u budget=%u reserved=%u buckets=%u bucket-budget=%u channels=%u strict=%u coop=%u managed-thread-channels=%zu window-ms=%u strict-sync-ms=%u thread-ring-mb=%u\n",
 	       filter.pid,
 	       filter.tid,
 	       filter.uid,
@@ -1751,14 +2076,26 @@ int main(int argc, char **argv)
 	       runtime.strict_thread_isolation_enable,
 	       runtime.coop_self_consume_enable,
 	       thread_iso.count,
-	       runtime.thread_window_ms);
+	       runtime.thread_window_ms,
+	       runtime.thread_sync_interval_ms,
+	       runtime.thread_ring_size_mb);
+	if(runtime.hybrid_threadlet_full_enable) {
+		fprintf(stderr, "hybrid-threadlet-full=1\n");
+	}
 	if(use_strict_thread_isolation && strict_global_mode) {
 		fprintf(stderr, "strict mode scope: global\n");
 	} else if(use_strict_thread_isolation) {
 		fprintf(stderr, "strict mode scope: pid=%u\n", filter.pid);
 	}
 	while(!g_stop) {
-		if(use_coop_self_consume) {
+		if(runtime.hybrid_threadlet_full_enable) {
+			if(filter.pid != NOD_BPF_BOOTSTRAP_PID_UNSET && !process_alive(filter.pid)) {
+				fprintf(stderr, "target pid=%u exited, stopping hybrid threadlet-full loop\n", filter.pid);
+				err = 0;
+				break;
+			}
+			usleep(20000);
+		} else if(use_coop_self_consume) {
 			if(filter.pid != NOD_BPF_BOOTSTRAP_PID_UNSET && !process_alive(filter.pid)) {
 				fprintf(stderr, "target pid=%u exited, stopping cooperative mode\n", filter.pid);
 				err = 0;
@@ -1769,7 +2106,11 @@ int main(int argc, char **argv)
 			struct timespec sync_now = {};
 			int sync_rc = 0;
 
-			if(thread_sync_interval_reached(&last_thread_sync_at, &sync_now)) {
+			uint64_t interval_ns =
+				(uint64_t)runtime.thread_sync_interval_ms * 1000000ULL;
+			unsigned int sleep_us = runtime.thread_sync_interval_ms * 1000U;
+
+			if(thread_sync_interval_reached(&last_thread_sync_at, interval_ns, &sync_now)) {
 				sync_rc = sync_thread_isolation_channels(&thread_iso, &sink);
 				last_thread_sync_at = sync_now;
 				if(sync_rc == 1 && !thread_iso.global_mode) {
@@ -1785,7 +2126,13 @@ int main(int argc, char **argv)
 					break;
 				}
 			}
-			usleep(100000);
+			if(sleep_us > 100000U) {
+				sleep_us = 100000U;
+			}
+			if(sleep_us < 1000U) {
+				sleep_us = 1000U;
+			}
+			usleep(sleep_us);
 		} else {
 			err = ring_buffer__poll(rb, 250);
 			if(err == -EINTR) {
@@ -1801,7 +2148,18 @@ int main(int argc, char **argv)
 		   stats_interval_reached(runtime.stats_interval_sec, &last_stats_at, &last_stats_at)) {
 			struct nod_runtime_stats stats = {};
 			if(read_runtime_stats(skel, &stats) == 0) {
-				print_runtime_stats(stderr, "nodrop", &stats);
+				print_runtime_stats(stderr,
+						   "nodrop",
+						   &stats,
+						   thread_iso.attach_ok,
+						   thread_iso.attach_fail,
+						   thread_iso.count);
+				(void)write_runtime_stats_file(runtime.stats_file_path,
+							      "nodrop",
+							      &stats,
+							      thread_iso.attach_ok,
+							      thread_iso.attach_fail,
+							      thread_iso.count);
 			}
 		}
 		if(elapsed_reached(runtime.duration_sec, &started_at)) {
@@ -1814,7 +2172,18 @@ int main(int argc, char **argv)
 	{
 		struct nod_runtime_stats stats = {};
 		if(read_runtime_stats(skel, &stats) == 0) {
-			print_runtime_stats(stderr, "nodrop-final", &stats);
+			print_runtime_stats(stderr,
+					   "nodrop-final",
+					   &stats,
+					   thread_iso.attach_ok,
+					   thread_iso.attach_fail,
+					   thread_iso.count);
+			(void)write_runtime_stats_file(runtime.stats_file_path,
+						      "nodrop-final",
+						      &stats,
+						      thread_iso.attach_ok,
+						      thread_iso.attach_fail,
+						      thread_iso.count);
 		}
 	}
 

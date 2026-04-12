@@ -30,6 +30,8 @@ const volatile uint32_t thread_bucket_budget_events =
 	NOD_BPF_DEFAULT_THREAD_BUCKET_BUDGET_EVENTS;
 const volatile uint32_t isolation_channels = NOD_BPF_DEFAULT_ISOLATION_CHANNELS;
 const volatile uint32_t strict_thread_isolation_enable = 0;
+const volatile uint32_t hybrid_threadlet_full_enable =
+	NOD_BPF_DEFAULT_HYBRID_THREADLET_FULL_ENABLE;
 const volatile uint64_t thread_window_ns = NOD_BPF_DEFAULT_THREAD_WINDOW_NS;
 
 static __noinline int nod_bpf_dispatch_enter(struct nod_bpf_sys_enter_args *ctx)

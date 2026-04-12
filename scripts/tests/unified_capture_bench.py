@@ -5,6 +5,7 @@ Outputs:
   - raw_runs.tsv
   - summary_primary.tsv
   - summary_extended.tsv
+  - iteration_delta.tsv
   - unified_merged.csv
 """
 
@@ -13,10 +14,12 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime as dt
+import json
 import math
 import os
 import re
 import shlex
+import shutil
 import signal
 import statistics
 import subprocess
@@ -29,6 +32,7 @@ from typing import Dict, List, Optional, Tuple
 
 RAW_COLUMNS = [
     "run_ts",
+    "iteration",
     "tool",
     "mode",
     "workload",
@@ -37,11 +41,16 @@ RAW_COLUMNS = [
     "driver_seen",
     "userspace_success",
     "dropped_total",
+    "dropped_ring_full",
+    "dropped_not_ready",
     "capture_success_ratio",
     "throughput_metric",
     "throughput_value",
     "skipped",
     "isolated",
+    "attach_ok",
+    "attach_fail",
+    "active_threads",
     "timeouts",
     "next_calls",
     "bytes",
@@ -80,6 +89,19 @@ SUMMARY_COLUMNS = [
     "throughput_value_min",
     "throughput_value_max",
     "throughput_value_cv",
+]
+
+ITERATION_DELTA_COLUMNS = [
+    "iteration",
+    "tool",
+    "mode",
+    "workload",
+    "comparability",
+    "metric",
+    "baseline_median",
+    "current_median",
+    "delta",
+    "delta_ratio",
 ]
 
 
@@ -149,6 +171,7 @@ class UnifiedBench:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.build_dir = Path(args.build_dir).resolve()
         self.nodrop_ebpf_bin = Path(args.nodrop_ebpf_bin).resolve()
+        self.nodrop_hybrid_ctl = Path(args.nodrop_hybrid_ctl).resolve()
         self.nodrop_ko = Path(args.nodrop_ko).resolve()
         self.nodrop_ctrl = Path(args.nodrop_ctrl).resolve()
         self.sysdig_bin = Path(args.sysdig_bin).resolve()
@@ -165,7 +188,9 @@ class UnifiedBench:
             Mode("nodrop_kmodule", "kmod", "global"),
             Mode("nodrop_ebpf", "noiso", "global"),
             Mode("nodrop_ebpf", "iso", "global"),
+            Mode("nodrop_ebpf", "hybrid_global", "global"),
             Mode("nodrop_ebpf", "strict", "targeted"),
+            Mode("nodrop_ebpf", "hybrid_targeted", "targeted"),
         ]
         if args.modes:
             selected = set()
@@ -189,6 +214,7 @@ class UnifiedBench:
     def preflight(self) -> None:
         required = [
             self.nodrop_ebpf_bin,
+            self.nodrop_hybrid_ctl,
             self.nodrop_ko,
             self.nodrop_ctrl,
             self.sysdig_bin,
@@ -204,17 +230,55 @@ class UnifiedBench:
 
         run_cmd(["cmake", "-S", str(self.repo), "-B", str(self.build_dir), "-DCMAKE_BUILD_TYPE=Release"])
         run_cmd(["cmake", "--build", str(self.build_dir), "--target", "bpf", "-j2"])
+        run_cmd(["cmake", "--build", str(self.build_dir), "--target", "nodrop_hybrid_ctl", "-j2"])
+        run_cmd(["cmake", "--build", str(self.build_dir), "--target", "kmodule", "-j2"])
+        self.ensure_disk_guard("preflight")
 
     def cleanup(self) -> None:
         try:
             run_cmd([str(self.nginx_bin), "-s", "quit"], check=False)
         except Exception:
             pass
+        run_cmd([str(self.nodrop_hybrid_ctl), "stop"], check=False)
         run_cmd(["pkill", "-x", "redis-server"], check=False)
         run_cmd(["pkill", "-x", "nodrop"], check=False)
         run_cmd(["pkill", "-f", "scap-open"], check=False)
         run_cmd(["rmmod", "nodrop"], check=False)
         run_cmd(["rmmod", "scap"], check=False)
+        self.cleanup_capture_artifacts()
+
+    def cleanup_capture_artifacts(self) -> None:
+        patterns = ["*.buf", "*.scap", "hybrid_*.state", "hybrid_*.env", "hybrid_*.log"]
+        for p in patterns:
+            for f in self.out_dir.rglob(p):
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+        tmp_root = Path("/tmp/nodrop_bpf")
+        if tmp_root.exists():
+            for p in ["hybrid_*", "*.buf", "*.scap"]:
+                for f in tmp_root.rglob(p):
+                    try:
+                        f.unlink()
+                    except OSError:
+                        pass
+        for f in self.repo.glob("*.scap"):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+
+    def ensure_disk_guard(self, stage: str) -> None:
+        min_free_bytes = int(self.args.min_free_gb * 1024 * 1024 * 1024)
+        checks = [self.out_dir, Path("/tmp")]
+        low = []
+        for p in checks:
+            usage = shutil.disk_usage(str(p))
+            if usage.free < min_free_bytes:
+                low.append(f"{p} free={usage.free} bytes < threshold={min_free_bytes}")
+        if low:
+            raise RuntimeError(f"disk guard failed at {stage}: " + "; ".join(low))
 
     def run_workload_sync(self, workload: Workload) -> float:
         if workload.name == "io_super_producer_6s":
@@ -306,6 +370,10 @@ class UnifiedBench:
             str(self.out_dir),
             "--duration-sec",
             "0",
+            "--thread-sync-interval-ms",
+            str(self.args.thread_sync_interval_ms),
+            "--thread-ring-size-mb",
+            str(self.args.thread_ring_size_mb),
         ]
         if mode == "noiso":
             cmd += ["--thread-isolation-enable", "0", "--strict-thread-isolation-enable", "0"]
@@ -346,7 +414,7 @@ class UnifiedBench:
 
     def _parse_nodrop_stats(self, stderr_text: str) -> Dict[str, Optional[float]]:
         m = re.search(
-            r"nodrop-final stats seen=(\d+) emitted=(\d+) dropped=(\d+) skipped=(\d+) isolated=(\d+)",
+            r"nodrop-final stats seen=(\d+) emitted=(\d+) dropped=(\d+) dropped_ring_full=(\d+) dropped_not_ready=(\d+) skipped=(\d+) isolated=(\d+) attach_ok=(\d+) attach_fail=(\d+) active_threads=(\d+)",
             stderr_text,
         )
         if not m:
@@ -354,16 +422,26 @@ class UnifiedBench:
         seen = int(m.group(1))
         emitted = int(m.group(2))
         dropped = int(m.group(3))
-        skipped = int(m.group(4))
-        isolated = int(m.group(5))
+        dropped_ring_full = int(m.group(4))
+        dropped_not_ready = int(m.group(5))
+        skipped = int(m.group(6))
+        isolated = int(m.group(7))
+        attach_ok = int(m.group(8))
+        attach_fail = int(m.group(9))
+        active_threads = int(m.group(10))
         ratio = (float(emitted) / float(seen)) if seen > 0 else 0.0
         return {
             "driver_seen": float(seen),
             "userspace_success": float(emitted),
             "dropped_total": float(dropped),
+            "dropped_ring_full": float(dropped_ring_full),
+            "dropped_not_ready": float(dropped_not_ready),
             "capture_success_ratio": ratio,
             "skipped": float(skipped),
             "isolated": float(isolated),
+            "attach_ok": float(attach_ok),
+            "attach_fail": float(attach_fail),
+            "active_threads": float(active_threads),
             "timeouts": None,
             "next_calls": None,
             "bytes": None,
@@ -488,6 +566,288 @@ class UnifiedBench:
 
         raise RuntimeError(f"unsupported strict workload: {workload.name}")
 
+    def _read_stats_env_file(self, path: Path) -> Dict[str, float]:
+        out: Dict[str, float] = {}
+        if not path.exists():
+            return out
+        for line in path.read_text().splitlines():
+            if "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if not key or key == "tag":
+                continue
+            try:
+                out[key] = float(value)
+            except ValueError:
+                continue
+        return out
+
+    def _parse_hybrid_status_line(self, text: str) -> Dict[str, float]:
+        out: Dict[str, float] = {}
+        needed = {
+            "seen",
+            "emitted",
+            "dropped",
+            "dropped_ring_full",
+            "dropped_not_ready",
+            "skipped",
+            "isolated",
+            "attach_ok",
+            "attach_fail",
+            "active_threads",
+        }
+        for key, val in re.findall(r"([a-z_]+)=([0-9]+)", text):
+            if key in needed:
+                out[key] = float(val)
+        if not needed.issubset(set(out.keys())):
+            return {}
+        return out
+
+    def _parse_hybrid_status_json(self, text: str) -> Dict[str, float]:
+        text = text.strip()
+        if not text:
+            return {}
+        obj = None
+        try:
+            obj = json.loads(text)
+        except json.JSONDecodeError:
+            for line in text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                    break
+                except json.JSONDecodeError:
+                    continue
+        if obj is None:
+            return {}
+        out: Dict[str, float] = {}
+        for key in (
+            "seen",
+            "emitted",
+            "dropped",
+            "dropped_ring_full",
+            "dropped_not_ready",
+            "skipped",
+            "isolated",
+            "attach_ok",
+            "attach_fail",
+            "active_threads",
+            "hybrid_full_gate",
+            "kfunc_ready",
+            "relay_ready",
+            "dual_write_detected",
+        ):
+            if key in obj:
+                try:
+                    out[key] = float(obj[key])
+                except Exception:
+                    continue
+        return out
+
+    def _finalize_hybrid_metrics(
+        self,
+        stats_path: Path,
+        status_text: str,
+        throughput: float,
+    ) -> Dict[str, Optional[float]]:
+        stats = self._parse_hybrid_status_json(status_text)
+        if not stats:
+            stats = self._read_stats_env_file(stats_path)
+        if not stats:
+            stats = self._parse_hybrid_status_line(status_text)
+        if not stats:
+            raise RuntimeError(f"failed to parse hybrid stats from {stats_path} and status output")
+
+        seen = stats.get("seen", 0.0)
+        emitted = stats.get("emitted", 0.0)
+        dropped = stats.get("dropped", 0.0)
+        ratio = (emitted / seen) if seen > 0 else 0.0
+        return {
+            "driver_seen": seen,
+            "userspace_success": emitted,
+            "dropped_total": dropped,
+            "dropped_ring_full": stats.get("dropped_ring_full"),
+            "dropped_not_ready": stats.get("dropped_not_ready"),
+            "capture_success_ratio": ratio,
+            "skipped": stats.get("skipped"),
+            "isolated": stats.get("isolated"),
+            "attach_ok": stats.get("attach_ok"),
+            "attach_fail": stats.get("attach_fail"),
+            "active_threads": stats.get("active_threads"),
+            "timeouts": None,
+            "next_calls": None,
+            "bytes": None,
+            "throughput_value": throughput,
+        }
+
+    def _hybrid_start(
+        self,
+        mode: str,
+        target_pid: Optional[int],
+        state_path: Path,
+        stats_path: Path,
+        log_path: Path,
+        output_dir: Path,
+    ) -> None:
+        cmd = [
+            str(self.nodrop_hybrid_ctl),
+            "start",
+            "--mode",
+            "global" if mode == "hybrid_global" else "targeted",
+            "--hybrid-threadlet-full",
+            "1",
+            "--ring-size-mb",
+            str(self.args.thread_ring_size_mb),
+            "--max-channels",
+            str(self.args.hybrid_max_channels),
+            "--thread-sync-interval-ms",
+            str(self.args.thread_sync_interval_ms),
+            "--state-file",
+            str(state_path),
+            "--stats-file",
+            str(stats_path),
+            "--log-file",
+            str(log_path),
+            "--output-dir",
+            str(output_dir),
+            "--nodrop-bin",
+            str(self.nodrop_ebpf_bin),
+        ]
+        if mode == "hybrid_targeted":
+            if not target_pid:
+                raise RuntimeError("hybrid_targeted requires a target pid")
+            cmd += ["--pid", str(target_pid)]
+        run_cmd(cmd, check=True)
+        time.sleep(1.0)
+        status_proc = run_cmd(
+            [str(self.nodrop_hybrid_ctl), "status", "--state-file", str(state_path), "--json"],
+            check=False,
+        )
+        gate = self._parse_hybrid_status_json(status_proc.stdout or "")
+        if not gate:
+            gate = self._parse_hybrid_status_json((status_proc.stdout or "") + "\n" + (status_proc.stderr or ""))
+        if int(gate.get("hybrid_full_gate", 0.0)) != 1:
+            raise RuntimeError(
+                f"hybrid_full_gate check failed: "
+                f"kfunc_ready={int(gate.get('kfunc_ready', 0.0))} "
+                f"relay_ready={int(gate.get('relay_ready', 0.0))} "
+                f"dual_write_detected={int(gate.get('dual_write_detected', 0.0))} "
+                f"hybrid_full_gate={int(gate.get('hybrid_full_gate', 0.0))}"
+            )
+
+    def _hybrid_stop_and_status(self, state_path: Path) -> str:
+        status_proc = run_cmd(
+            [str(self.nodrop_hybrid_ctl), "status", "--state-file", str(state_path), "--json"],
+            check=False,
+        )
+        run_cmd([str(self.nodrop_hybrid_ctl), "stop", "--state-file", str(state_path)], check=False)
+        return (status_proc.stdout or "") + "\n" + (status_proc.stderr or "")
+
+    def run_nodrop_hybrid(self, mode: str, workload: Workload) -> Dict[str, Optional[float]]:
+        tag = f"{mode}_{workload.name}_{int(time.time() * 1000000)}"
+        state_path = self.out_dir / f"hybrid_{tag}.state"
+        stats_path = self.out_dir / f"hybrid_{tag}.env"
+        log_path = self.out_dir / f"hybrid_{tag}.log"
+
+        run_cmd(["insmod", str(self.nodrop_ko)], check=False)
+
+        if mode == "hybrid_global":
+            self._hybrid_start(mode, None, state_path, stats_path, log_path, self.out_dir)
+            throughput = self.run_workload_sync(workload)
+            status_text = self._hybrid_stop_and_status(state_path)
+            run_cmd(["rmmod", "nodrop"], check=False)
+            return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
+
+        if mode != "hybrid_targeted":
+            raise RuntimeError(f"unsupported hybrid mode: {mode}")
+
+        if workload.name == "io_super_producer_6s":
+            wp = subprocess.Popen(
+                [str(self.io_producer), "6", "4", "4096", "1"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            time.sleep(0.2)
+            self._hybrid_start(mode, wp.pid, state_path, stats_path, log_path, self.out_dir)
+            wout, _ = wp.communicate(timeout=25)
+            status_text = self._hybrid_stop_and_status(state_path)
+            throughput = self._parse_io_loops(wout)
+            run_cmd(["rmmod", "nodrop"], check=False)
+            return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
+
+        if workload.name == "nginx_wrk_6s":
+            run_cmd([str(self.nginx_bin)], check=False)
+            time.sleep(1.0)
+            try:
+                wp = subprocess.Popen(
+                    [str(self.wrk_bin), "-t", "4", "-c", "200", "-d", "6s", "http://127.0.0.1:8089/test.html"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                time.sleep(0.2)
+                self._hybrid_start(mode, wp.pid, state_path, stats_path, log_path, self.out_dir)
+                wout, _ = wp.communicate(timeout=25)
+                status_text = self._hybrid_stop_and_status(state_path)
+            finally:
+                run_cmd([str(self.nginx_bin), "-s", "quit"], check=False)
+            throughput = self._parse_wrk_rps(wout)
+            run_cmd(["rmmod", "nodrop"], check=False)
+            return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
+
+        if workload.name == "redis_benchmark_300k":
+            run_cmd(
+                [
+                    str(self.redis_server),
+                    "--port",
+                    "6379",
+                    "--save",
+                    "",
+                    "--appendonly",
+                    "no",
+                    "--daemonize",
+                    "yes",
+                ],
+                check=False,
+            )
+            time.sleep(1.0)
+            try:
+                wp = subprocess.Popen(
+                    [
+                        str(self.redis_benchmark),
+                        "-h",
+                        "127.0.0.1",
+                        "-p",
+                        "6379",
+                        "-q",
+                        "-n",
+                        "300000",
+                        "-c",
+                        "100",
+                        "-t",
+                        "get,set",
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                time.sleep(0.2)
+                self._hybrid_start(mode, wp.pid, state_path, stats_path, log_path, self.out_dir)
+                wout, _ = wp.communicate(timeout=35)
+                status_text = self._hybrid_stop_and_status(state_path)
+            finally:
+                run_cmd(["pkill", "-x", "redis-server"], check=False)
+            throughput = self._parse_redis_avg_rps(wout)
+            run_cmd(["rmmod", "nodrop"], check=False)
+            return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
+
+        raise RuntimeError(f"unsupported hybrid workload: {workload.name}")
+
     def run_nodrop_kmodule(self, workload: Workload) -> Dict[str, Optional[float]]:
         run_cmd(["insmod", str(self.nodrop_ko)], check=False)
         run_cmd([str(self.nodrop_ctrl), "clear-stat"], check=False)
@@ -509,9 +869,14 @@ class UnifiedBench:
             "driver_seen": float(n_evts),
             "userspace_success": float(solved),
             "dropped_total": float(drop_evts),
+            "dropped_ring_full": float(drop_evts),
+            "dropped_not_ready": 0.0,
             "capture_success_ratio": ratio,
             "skipped": float(drop_unsolved),
             "isolated": None,
+            "attach_ok": None,
+            "attach_fail": None,
+            "active_threads": None,
             "timeouts": None,
             "next_calls": None,
             "bytes": None,
@@ -566,9 +931,14 @@ class UnifiedBench:
             "driver_seen": float(seen),
             "userspace_success": float(success),
             "dropped_total": float(drops),
+            "dropped_ring_full": None,
+            "dropped_not_ready": None,
             "capture_success_ratio": ratio,
             "skipped": None,
             "isolated": None,
+            "attach_ok": None,
+            "attach_fail": None,
+            "active_threads": None,
             "timeouts": None,
             "next_calls": None,
             "bytes": scap_bytes,
@@ -577,11 +947,13 @@ class UnifiedBench:
 
     def warmup(self, mode: Mode, workload: Workload) -> None:
         print(f"[warmup] {mode.tool}:{mode.mode} x {workload.name}", flush=True)
+        self.ensure_disk_guard("warmup")
         self.run_once(mode, workload, run_idx=0, record=False)
         time.sleep(self.args.cooldown_sec)
 
     def run_once(self, mode: Mode, workload: Workload, run_idx: int, record: bool = True) -> None:
         print(f"[run] {mode.tool}:{mode.mode} x {workload.name} (#{run_idx})", flush=True)
+        self.ensure_disk_guard("run-start")
         self.cleanup()
         start_ts = dt.datetime.utcnow().isoformat(timespec="seconds") + "Z"
 
@@ -590,7 +962,10 @@ class UnifiedBench:
             attempt += 1
             try:
                 if mode.tool == "nodrop_ebpf":
-                    metrics = self.run_nodrop_ebpf(mode.mode, workload)
+                    if mode.mode in ("hybrid_global", "hybrid_targeted"):
+                        metrics = self.run_nodrop_hybrid(mode.mode, workload)
+                    else:
+                        metrics = self.run_nodrop_ebpf(mode.mode, workload)
                 elif mode.tool == "nodrop_kmodule":
                     metrics = self.run_nodrop_kmodule(workload)
                 elif mode.tool == "sysdig":
@@ -606,6 +981,7 @@ class UnifiedBench:
                         flush=True,
                     )
                     self.cleanup()
+                    self.ensure_disk_guard("run-retry")
                     time.sleep(1.0)
                     continue
                 raise
@@ -621,6 +997,7 @@ class UnifiedBench:
 
         row: Dict[str, str] = {
             "run_ts": start_ts,
+            "iteration": self.args.iteration_name,
             "tool": mode.tool,
             "mode": mode.mode,
             "workload": workload.name,
@@ -629,7 +1006,23 @@ class UnifiedBench:
             "throughput_metric": workload.throughput_metric,
             "notes": "",
         }
-        for col in ["driver_seen", "userspace_success", "dropped_total", "capture_success_ratio", "throughput_value", "skipped", "isolated", "timeouts", "next_calls", "bytes"]:
+        for col in [
+            "driver_seen",
+            "userspace_success",
+            "dropped_total",
+            "dropped_ring_full",
+            "dropped_not_ready",
+            "capture_success_ratio",
+            "throughput_value",
+            "skipped",
+            "isolated",
+            "attach_ok",
+            "attach_fail",
+            "active_threads",
+            "timeouts",
+            "next_calls",
+            "bytes",
+        ]:
             val = metrics.get(col)
             row[col] = "" if val is None else f"{val:.6f}"
         self.raw_rows.append(row)
@@ -640,6 +1033,8 @@ class UnifiedBench:
                     p.unlink()
                 except OSError:
                     pass
+        self.cleanup_capture_artifacts()
+        self.ensure_disk_guard("run-end")
 
     def validate_primary(self, rows: List[Dict[str, str]]) -> None:
         for r in rows:
@@ -660,6 +1055,10 @@ class UnifiedBench:
                 raise RuntimeError(f"dropped_total < 0: {r}")
             if ratio < -1e-9 or ratio > 1.0 + 1e-9:
                 raise RuntimeError(f"capture_success_ratio out of [0,1]: {r}")
+            if r.get("dropped_ring_full", "") != "" and r.get("dropped_not_ready", "") != "":
+                dropped_breakdown = float(r["dropped_ring_full"]) + float(r["dropped_not_ready"])
+                if abs(dropped - dropped_breakdown) > 1e-6:
+                    raise RuntimeError(f"dropped_total != dropped breakdown: {r}")
 
     def collect_invariant_violations(self, rows: List[Dict[str, str]]) -> List[Dict[str, str]]:
         out = []
@@ -676,6 +1075,10 @@ class UnifiedBench:
                 out.append({"rule": "dropped_total>=0", **r})
             if ratio < -1e-9 or ratio > 1.0 + 1e-9:
                 out.append({"rule": "capture_success_ratio in [0,1]", **r})
+            if r.get("dropped_ring_full", "") != "" and r.get("dropped_not_ready", "") != "":
+                dropped_breakdown = float(r["dropped_ring_full"]) + float(r["dropped_not_ready"])
+                if abs(dropped - dropped_breakdown) > 1e-6:
+                    out.append({"rule": "dropped_total==dropped_ring_full+dropped_not_ready", **r})
         return out
 
     def write_tsv(self, path: Path, columns: List[str], rows: List[Dict[str, str]]) -> None:
@@ -722,6 +1125,64 @@ class UnifiedBench:
                 rec[f"{metric}_max"] = f"{max(vals):.6f}"
                 rec[f"{metric}_cv"] = f"{cv(vals):.6f}"
             out.append(rec)
+        return out
+
+    def build_iteration_delta(self, summary_rows: List[Dict[str, str]]) -> List[Dict[str, str]]:
+        baseline_path = Path(self.args.baseline_summary).resolve() if self.args.baseline_summary else None
+        baseline_rows: Dict[Tuple[str, str, str, str, str], Dict[str, str]] = {}
+        if baseline_path and baseline_path.exists():
+            with baseline_path.open("r", newline="") as f:
+                reader = csv.DictReader(f, delimiter="\t")
+                for row in reader:
+                    key = (
+                        row.get("tool", ""),
+                        row.get("mode", ""),
+                        row.get("workload", ""),
+                        row.get("comparability", ""),
+                        row.get("throughput_metric", ""),
+                    )
+                    baseline_rows[key] = row
+
+        metrics = [
+            "driver_seen_median",
+            "userspace_success_median",
+            "dropped_total_median",
+            "capture_success_ratio_median",
+            "throughput_value_median",
+        ]
+        out: List[Dict[str, str]] = []
+        for row in summary_rows:
+            key = (
+                row.get("tool", ""),
+                row.get("mode", ""),
+                row.get("workload", ""),
+                row.get("comparability", ""),
+                row.get("throughput_metric", ""),
+            )
+            base = baseline_rows.get(key, {})
+            for metric in metrics:
+                cur_s = row.get(metric, "")
+                base_s = base.get(metric, "") if base else ""
+                if cur_s == "":
+                    continue
+                cur_v = float(cur_s)
+                base_v = float(base_s) if base_s not in ("", None) else None
+                delta = cur_v - base_v if base_v is not None else None
+                delta_ratio = (delta / base_v) if (base_v is not None and base_v != 0.0) else None
+                out.append(
+                    {
+                        "iteration": self.args.iteration_name,
+                        "tool": row.get("tool", ""),
+                        "mode": row.get("mode", ""),
+                        "workload": row.get("workload", ""),
+                        "comparability": row.get("comparability", ""),
+                        "metric": metric.replace("_median", ""),
+                        "baseline_median": "" if base_v is None else f"{base_v:.6f}",
+                        "current_median": f"{cur_v:.6f}",
+                        "delta": "" if delta is None else f"{delta:.6f}",
+                        "delta_ratio": "" if delta_ratio is None else f"{delta_ratio:.6f}",
+                    }
+                )
         return out
 
     def write_merged_csv(
@@ -782,6 +1243,7 @@ class UnifiedBench:
         raw_path = self.out_dir / "raw_runs.tsv"
         primary_path = self.out_dir / "summary_primary.tsv"
         extended_path = self.out_dir / "summary_extended.tsv"
+        delta_path = self.out_dir / "iteration_delta.tsv"
         merged_path = self.out_dir / "unified_merged.csv"
 
         self.write_tsv(raw_path, RAW_COLUMNS, self.raw_rows)
@@ -793,6 +1255,8 @@ class UnifiedBench:
 
         self.write_tsv(primary_path, SUMMARY_COLUMNS, primary_summary)
         self.write_tsv(extended_path, SUMMARY_COLUMNS, extended_summary)
+        iteration_delta = self.build_iteration_delta(extended_summary)
+        self.write_tsv(delta_path, ITERATION_DELTA_COLUMNS, iteration_delta)
         self.write_merged_csv(merged_path, self.raw_rows, primary_summary, extended_summary)
 
         # Per request: remove nodrop .buf artifacts after benchmark completes.
@@ -806,6 +1270,7 @@ class UnifiedBench:
         print(f"raw_runs={raw_path}")
         print(f"summary_primary={primary_path}")
         print(f"summary_extended={extended_path}")
+        print(f"iteration_delta={delta_path}")
         print(f"merged_csv={merged_path}")
         print(f"invariant_violations={violations_path}")
 
@@ -832,6 +1297,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--sysdig-capture-sec", type=int, default=8)
     p.add_argument("--sysdig-retry", type=int, default=2)
     p.add_argument("--strict-invariants", action="store_true")
+    p.add_argument("--iteration-name", default="single")
+    p.add_argument("--baseline-summary", default="")
+    p.add_argument("--min-free-gb", type=float, default=0.2)
+    p.add_argument("--thread-sync-interval-ms", type=int, default=100)
+    p.add_argument("--thread-ring-size-mb", type=int, default=8)
+    p.add_argument("--hybrid-max-channels", type=int, default=8)
     p.add_argument(
         "--modes",
         default="",
@@ -839,6 +1310,7 @@ def parse_args() -> argparse.Namespace:
     )
 
     p.add_argument("--nodrop-ebpf-bin", default=f"{build_dir}/bpf_framework/nodrop")
+    p.add_argument("--nodrop-hybrid-ctl", default=f"{build_dir}/bpf_framework/nodrop_hybrid_ctl")
     p.add_argument("--nodrop-ko", default=f"{build_dir}/nodrop.ko")
     p.add_argument("--nodrop-ctrl", default=f"{build_dir}/scripts/ctrl/ctrl")
 
