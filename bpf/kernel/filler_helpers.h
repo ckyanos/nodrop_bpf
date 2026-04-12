@@ -351,12 +351,18 @@ static __always_inline enum nod_bpf_emit_result nod_bpf_emit_event_data(void *da
 
 	if(nod_bpf_hybrid_threadlet_full_enabled()) {
 		/*
-		 * Hybrid threadlet-full mode forbids userspace ring fallback and dual-write.
-		 * Relay to threadlet data-plane is handled by kmodule side; eBPF ring output
-		 * stays disabled in this mode.
+		 * Hybrid threadlet-full mode uses ringbuf as a transport channel
+		 * to userspace relay, which forwards events to kmodule threadlet
+		 * data-plane. No userspace event output is allowed in this mode.
 		 */
-		nod_bpf_count_skipped();
-		return NOD_BPF_EMIT_ISOLATED;
+		uint32_t channel = nod_bpf_output_channel_for_tid(tid);
+		rc = nod_bpf_emit_on_bucket_channel(channel, data, event_size);
+		if(rc < 0) {
+			nod_bpf_count_dropped();
+			return NOD_BPF_EMIT_DROPPED;
+		}
+		nod_bpf_count_emitted();
+		return NOD_BPF_EMIT_OK;
 	}
 
 	if(nod_bpf_strict_thread_isolation_enabled()) {

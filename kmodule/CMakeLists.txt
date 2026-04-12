@@ -20,6 +20,8 @@ message(STATUS "Kernel release: ${KERNEL_RELEASE}")
 message(STATUS "Kernel headers: ${KERNELHEADERS_DIR}")
 message(STATUS "Kernel generic: ${KERNELHEADERS_ASM}")
 
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/src)
+
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/Makefile.in 
                 src/Makefile)
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../include/config.h.in 

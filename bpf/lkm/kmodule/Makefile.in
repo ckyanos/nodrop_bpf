@@ -2,6 +2,7 @@ nodrop_hybrid-y := \
 	nod_hybrid_main.o \
 	nod_hybrid_proc.o \
 	nod_hybrid_runtime.o \
+	nod_hybrid_trace.o \
 
 obj-m += nodrop_hybrid.o
 ccflags-y += @KBUID_FLAGS@

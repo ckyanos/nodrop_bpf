@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <signal.h>
@@ -13,6 +14,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/ioctl.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <time.h>
@@ -24,6 +26,8 @@
 #include "monitor_compat.h"
 #include "nodrop.skel.h"
 #include "../common/shared_defs.h"
+#include "../lkm/threadlet_relay_abi.h"
+#include "../lkm/hybrid_abi.h"
 
 #define NOD_DEFAULT_STORE_PATH "/tmp/nodrop_bpf"
 #define NOD_PROTECTED_SET_MAX NOD_BPF_PROTECTED_SET_MAX
@@ -34,6 +38,10 @@
 #define NOD_MAX_THREAD_RING_SIZE_MB 1024U
 
 static volatile sig_atomic_t g_stop;
+static int g_hybrid_relay_fd = -1;
+static uint64_t g_hybrid_relay_cb_seen = 0;
+static uint64_t g_hybrid_relay_submit_ok = 0;
+static uint64_t g_hybrid_relay_submit_fail = 0;
 
 struct nod_filter_config {
 	uint32_t pid;
@@ -66,6 +74,7 @@ struct nod_runtime_config {
 	uint32_t isolation_channels;
 	uint32_t strict_thread_isolation_enable;
 	uint32_t hybrid_threadlet_full_enable;
+	bool hybrid_relay_only;
 	uint32_t coop_self_consume_enable;
 	uint32_t thread_window_ms;
 	uint32_t thread_sync_interval_ms;
@@ -77,6 +86,7 @@ struct nod_runtime_config {
 	const char *output_path;
 	const char *stats_file_path;
 	const char *coop_thread_rings_pin_path;
+	const char *hybrid_relay_ioctl_path;
 };
 
 struct nod_tid_file_entry {
@@ -143,6 +153,7 @@ struct nod_percpu_stats {
 };
 
 static int handle_event(void *ctx, void *data, size_t data_sz);
+static int submit_hybrid_event_to_kmod(const void *data, size_t data_sz);
 static int sync_thread_isolation_channels(struct nod_thread_isolation_ctx *ctx,
 					  struct nod_event_sink *sink);
 static void destroy_thread_isolation(struct nod_thread_isolation_ctx *ctx);
@@ -1200,7 +1211,7 @@ static int setup_isolation_ring_channels(struct nodrop_bpf *skel,
 	int err;
 	uint32_t channels = runtime->isolation_channels;
 
-	if(!rb || !sink || !skel) {
+	if(!rb || !skel) {
 		return -1;
 	}
 	*rb = ring_buffer__new(bpf_map__fd(skel->maps.events), handle_event, sink, NULL);
@@ -1234,6 +1245,11 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
 	uint32_t event_tid = 0;
 	const struct nod_event_hdr *hdr = data;
 
+	if(g_hybrid_relay_fd >= 0) {
+		g_hybrid_relay_cb_seen++;
+		return submit_hybrid_event_to_kmod(data, data_sz);
+	}
+
 	if(sink) {
 		format = sink->format;
 	}
@@ -1252,6 +1268,63 @@ static int handle_event(void *ctx, void *data, size_t data_sz)
 		(void)pthread_mutex_unlock(&sink->lock);
 	}
 	return rc;
+}
+
+static int submit_hybrid_event_to_kmod(const void *data, size_t data_sz)
+{
+	const struct nod_event_hdr *hdr = data;
+	const unsigned short *lengths;
+	struct nod_hybrid_submit_req req = {};
+	size_t header_sz;
+	size_t payload_len;
+	int rc;
+
+	if(!hdr || data_sz < sizeof(*hdr) || hdr->magic != NOD_EVENT_HDR_MAGIC) {
+		return 0;
+	}
+	if(hdr->nargs > NOD_THREADLET_MAX_ARGS) {
+		g_hybrid_relay_submit_fail++;
+		return 0;
+	}
+
+	header_sz = sizeof(*hdr) + (size_t)hdr->nargs * sizeof(unsigned short);
+	if(header_sz > data_sz) {
+		g_hybrid_relay_submit_fail++;
+		return 0;
+	}
+
+	lengths = (const unsigned short *)((const unsigned char *)data + sizeof(*hdr));
+	payload_len = data_sz - header_sz;
+	if(payload_len > NOD_HYBRID_SUBMIT_MAX_PAYLOAD) {
+		payload_len = NOD_HYBRID_SUBMIT_MAX_PAYLOAD;
+	}
+
+	req.hdr.event_type = hdr->type;
+	req.hdr.nargs = (nod_threadlet_u16)hdr->nargs;
+	req.hdr.len = (nod_threadlet_u32)(sizeof(req.hdr) + payload_len);
+	req.hdr.tgid = hdr->pid;
+	req.hdr.tid = hdr->pid;
+	req.hdr.cpu = hdr->cpuid;
+	req.hdr.flags = 0;
+	req.hdr.ts_ns = hdr->ts;
+	for(unsigned int i = 0; i < hdr->nargs; ++i) {
+		req.hdr.arg_lens[i] = lengths[i];
+	}
+	req.payload_len = (nod_hybrid_u32)payload_len;
+	if(payload_len > 0) {
+		memcpy(req.payload, (const unsigned char *)data + header_sz, payload_len);
+	}
+	if(hdr->type == NODE_SYSCALL_EXIT || hdr->type == NODE_SYSCALL_EXIT_GROUP) {
+		req.submit_flags |= NOD_THREADLET_SUBMIT_F_FROM_EXIT;
+	}
+
+	rc = ioctl(g_hybrid_relay_fd, NOD_IOCTL_HYBRID_SUBMIT, &req);
+	if(rc == 0) {
+		g_hybrid_relay_submit_ok++;
+		return 0;
+	}
+	g_hybrid_relay_submit_fail++;
+	return 0;
 }
 
 static int elapsed_reached(uint32_t duration_sec, const struct timespec *started_at)
@@ -1472,7 +1545,7 @@ static void print_runtime_stats(FILE *out,
 static void print_usage(const char *prog)
 {
 	fprintf(stderr,
-		"Usage: %s --live [--self] [--pid N] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--data-format text-plain|raw] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--hybrid-threadlet-full-enable 0|1] [--thread-sync-interval-ms N] [--thread-ring-size-mb N] [--coop-self-consume-enable 0|1] [--coop-thread-rings-pin PATH] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH] [--format text|jsonl] [--output PATH]\n"
+		"Usage: %s --live [--self] [--pid N] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--data-format text-plain|raw] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--hybrid-threadlet-full-enable 0|1] [--hybrid-relay-ioctl PATH] [--thread-sync-interval-ms N] [--thread-ring-size-mb N] [--coop-self-consume-enable 0|1] [--coop-thread-rings-pin PATH] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH] [--format text|jsonl] [--output PATH]\n"
 		"  --live             load/attach eBPF and start ringbuf consumer\n"
 		"  --self             trace only this nodrop process\n"
 		"  --pid N            trace only target pid\n"
@@ -1490,7 +1563,8 @@ static void print_usage(const char *prog)
 		"  --thread-bucket-budget-events N  per-bucket budget events per window (default 4000)\n"
 		"  --isolation-channels N  number of ringbuf channels for isolated output (default 1, max 8)\n"
 		"  --strict-thread-isolation-enable 0|1  enable per-thread dedicated ring channels (with --pid: targeted; without --pid: global)\n"
-		"  --hybrid-threadlet-full-enable 0|1   disable userspace ring consumers; reserve eBPF for hybrid threadlet-full control plane\n"
+		"  --hybrid-threadlet-full-enable 0|1   enable eBPF->kmodule relay-only path (no userspace event output, default 1)\n"
+		"  --hybrid-relay-ioctl PATH            hybrid relay ioctl path (default /proc/nodrop_hybrid)\n"
 		"  --thread-sync-interval-ms N  strict mode thread discovery sync interval (default 100)\n"
 		"  --thread-ring-size-mb N   strict mode per-thread ring size in MiB (power-of-two, default 8)\n"
 		"  --coop-self-consume-enable 0|1  cooperative mode: pin thread_rings for target process self-consumption\n"
@@ -1560,6 +1634,10 @@ int main(int argc, char **argv)
 	runtime.stats_file_path = getenv("NODROP_STATS_FILE");
 	if(runtime.stats_file_path && runtime.stats_file_path[0] == '\0') {
 		runtime.stats_file_path = NULL;
+	}
+	runtime.hybrid_relay_ioctl_path = getenv("NODROP_HYBRID_RELAY_IOCTL");
+	if(!runtime.hybrid_relay_ioctl_path || runtime.hybrid_relay_ioctl_path[0] == '\0') {
+		runtime.hybrid_relay_ioctl_path = NOD_HYBRID_IOCTL_PATH;
 	}
 	runtime.coop_thread_rings_pin_path = getenv("NODROP_COOP_THREAD_RINGS_PIN");
 	if(!runtime.coop_thread_rings_pin_path || runtime.coop_thread_rings_pin_path[0] == '\0') {
@@ -1718,6 +1796,12 @@ int main(int argc, char **argv)
 					 &runtime.hybrid_threadlet_full_enable) != 0) {
 				return 2;
 			}
+		} else if(strcmp(argv[i], "--hybrid-relay-ioctl") == 0) {
+			if(i + 1 >= argc) {
+				fprintf(stderr, "missing value for --hybrid-relay-ioctl\n");
+				return 2;
+			}
+			runtime.hybrid_relay_ioctl_path = argv[++i];
 		} else if(strcmp(argv[i], "--thread-sync-interval-ms") == 0) {
 			if(i + 1 >= argc ||
 			   parse_cli_u32("--thread-sync-interval-ms",
@@ -1901,6 +1985,7 @@ int main(int argc, char **argv)
 		runtime.thread_isolation_enable = 0;
 		runtime.strict_thread_isolation_enable = 0;
 		runtime.coop_self_consume_enable = 0;
+		runtime.hybrid_relay_only = true;
 	}
 
 	if(!runtime.live) {
@@ -1930,8 +2015,17 @@ int main(int argc, char **argv)
 				"note: enforced nodrop naming (<tid>-<timestamp_us>.buf), --output is treated as a directory hint\n");
 		}
 	} else {
+		g_hybrid_relay_fd = open(runtime.hybrid_relay_ioctl_path, O_RDWR | O_CLOEXEC);
+		if(g_hybrid_relay_fd < 0) {
+			fprintf(stderr,
+				"failed to open hybrid relay ioctl path %s: %s\n",
+				runtime.hybrid_relay_ioctl_path,
+				strerror(errno));
+			return 1;
+		}
 		fprintf(stderr,
-			"hybrid threadlet-full mode enabled: userspace ring consumers are disabled\n");
+			"hybrid threadlet-full relay enabled: forwarding eBPF events to %s\n",
+			runtime.hybrid_relay_ioctl_path);
 	}
 	thread_iso.thread_rings_fd = -1;
 	thread_iso.tid_channel_fd = -1;
@@ -2030,7 +2124,11 @@ int main(int argc, char **argv)
 	}
 
 	if(runtime.hybrid_threadlet_full_enable) {
-		/* No userspace ring consumption in hybrid threadlet-full mode. */
+		err = setup_isolation_ring_channels(skel, &rb, &runtime, NULL);
+		if(err) {
+			fprintf(stderr, "failed to create hybrid relay ring buffers: %d\n", err);
+			goto cleanup;
+		}
 	} else if(use_coop_self_consume) {
 		err = setup_cooperative_self_consume(skel, runtime.coop_thread_rings_pin_path);
 		if(err) {
@@ -2094,7 +2192,15 @@ int main(int argc, char **argv)
 				err = 0;
 				break;
 			}
-			usleep(20000);
+			err = ring_buffer__poll(rb, 250);
+			if(err == -EINTR) {
+				err = 0;
+				break;
+			}
+			if(err < 0) {
+				fprintf(stderr, "hybrid relay ring buffer poll failed: %d\n", err);
+				break;
+			}
 		} else if(use_coop_self_consume) {
 			if(filter.pid != NOD_BPF_BOOTSTRAP_PID_UNSET && !process_alive(filter.pid)) {
 				fprintf(stderr, "target pid=%u exited, stopping cooperative mode\n", filter.pid);
@@ -2185,10 +2291,21 @@ int main(int argc, char **argv)
 						      thread_iso.attach_fail,
 						      thread_iso.count);
 		}
+		if(runtime.hybrid_threadlet_full_enable) {
+			fprintf(stderr,
+				"hybrid-relay-final cb_seen=%llu submit_ok=%llu submit_fail=%llu\n",
+				(unsigned long long)g_hybrid_relay_cb_seen,
+				(unsigned long long)g_hybrid_relay_submit_ok,
+				(unsigned long long)g_hybrid_relay_submit_fail);
+		}
 	}
 
 cleanup:
 	ring_buffer__free(rb);
+	if(g_hybrid_relay_fd >= 0) {
+		close(g_hybrid_relay_fd);
+		g_hybrid_relay_fd = -1;
+	}
 	if(coop_thread_rings_pinned) {
 		(void)unpin_cooperative_self_consume(skel, runtime.coop_thread_rings_pin_path);
 		coop_thread_rings_pinned = false;

@@ -5025,3 +5025,366 @@ M5. 统计与基准收敛
 
 - 本次拆分先完成“控制面独立”和“模块解耦”；
 - 线程注入/恢复的数据面尚在继续迁移中（下一步把 threadlet relay 全量切到独立 `nodrop_hybrid.ko` 数据面）。
+
+## 110. Hybrid 独立 kmod 数据面落地（阶段收敛，2026-04-12）
+
+### 110.1 本轮完成
+
+1) 独立模块 runtime 状态机（真实字段）
+- 文件：
+  - `bpf/lkm/kmodule/nod_hybrid_runtime.c`
+  - `bpf/lkm/kmodule/nod_hybrid_runtime.h`
+- 已实现状态：
+  - `DISABLED -> ENABLED -> RECORDING -> STOPPING`
+- `HYBRID_QUERY` 不再静态置位，`kfunc_ready/relay_ready/hybrid_full_gate/runtime_state` 由运行态推导。
+
+2) 独立模块数据面 trace 路径
+- 新增：
+  - `bpf/lkm/kmodule/nod_hybrid_trace.c`
+  - `bpf/lkm/kmodule/nod_hybrid_trace.h`
+- 已实现：
+  - `sys_exit` + `sched_process_exit` tracepoint
+  - 每线程上下文表（active_threads 统计）
+  - `exit/exit_group` 与进程退出时 flush/清理
+  - outcome 互斥计数：
+    - `emitted | dropped_ring_full | dropped_not_ready | isolated`
+  - `seen` 先计数，再进入唯一 outcome，满足守恒语义。
+
+3) proc/ioctl 控制面与数据面打通
+- 文件：`bpf/lkm/kmodule/nod_hybrid_proc.c`
+- `START_RECORDING`：
+  - `trace_start -> runtime_start_recording`
+- `STOP_RECORDING`：
+  - `runtime_stop_recording -> flush_all -> trace_stop`
+
+4) `nodrop_hybrid_ctl` 稳定性增强
+- 文件：`bpf/lkm/nodrop_hybrid_ctl.c`
+- 已做：
+  - 默认 ioctl 路径：`/proc/nodrop_hybrid`
+  - 启动时提高 `RLIMIT_MEMLOCK`（best effort）
+  - collector 健康检查改为 `waitpid(WNOHANG) + kill`，避免 zombie 被误判“存活”
+  - collector 早死时 `start` 直接失败并回滚（不再“假成功”）。
+
+5) benchmark 门禁与模块路径切换
+- 文件：`scripts/tests/unified_capture_bench.py`
+- 已做：
+  - Hybrid 路径独立使用 `--nodrop-hybrid-ko`（默认 `build/nodrop_hybrid.ko`）
+  - Hybrid gate 强制：
+    - `hybrid_full_gate=1`
+    - `dual_write_detected=0`
+    - `collector_alive=1`
+  - 默认 `--repeats=1`
+  - 清理阶段新增 `rmmod nodrop_hybrid`。
+
+6) 测试流程文档门禁同步
+- 文件：`docs/TEST_FLOW.md`
+- 已把 `collector_alive=1` 纳入 benchmark 解锁门禁。
+
+### 110.2 当前验证结果
+
+- 编译通过：
+  - `make bpf`
+  - `cmake --build build --target nodrop_hybrid_kmodule`
+  - `cmake --build build --target nodrop_hybrid_ctl`
+- 生命周期验证：
+  - `insmod nodrop_hybrid.ko` / `rmmod nodrop_hybrid` 正常
+- 控制面 fail-fast 验证：
+  - 当 collector 因 `RLIMIT_MEMLOCK/-EPERM` 早死时，`start` 现在会直接失败：
+    - `collector exited too early (...)`
+  - 不再写入“伪 running”状态并进入后续 benchmark。
+
+### 110.3 下一步（继续落地）
+
+- 补齐“collector 可持续存活”所需运行环境（cap/rlimit/systemd limit），使 full gate 在真实运行下稳定为 1。
+- 在 `hybrid_full_gate=1 + collector_alive=1` 稳定后，再恢复 benchmark（保持每轮 1 次 + 运行前后清理日志/抓包）。
+
+## 111. Hybrid collector 语义修正（threadlet-full，2026-04-12）
+
+### 111.1 背景
+
+- 之前 `threadlet-full` 启动默认拉起 `nodrop --live`，在部分环境会因 `RLIMIT_MEMLOCK/-EPERM` 早退；
+- 这会导致 `collector_dead`，并污染 gate 判断（功能链路尚可，控制面被 userspace 依赖拖垮）。
+
+### 111.2 本轮改动
+
+- `bpf/lkm/nodrop_hybrid_ctl.c`：
+  - `hybrid_threadlet_full_enable=1` 时，collector 改为轻量守护（`/bin/sleep infinity`）；
+  - `hybrid_threadlet_full_enable=0` 时仍走原 `nodrop --live` 路径；
+  - `start` 健康检查使用 `waitpid(WNOHANG)+kill`，避免 zombie 误判存活；
+  - `status` 在 threadlet-full 且无 userspace stats 文件时，`notes=ok_threadlet_full`（不再报 `stats_unavailable`）。
+
+### 111.3 验证
+
+- `insmod nodrop_hybrid.ko` 后：
+  - `nodrop_hybrid_ctl start --mode global` 成功；
+  - `status --json` 关键字段：
+    - `collector_alive=1`
+    - `kfunc_ready=1`
+    - `relay_ready=1`
+    - `hybrid_full_gate=1`
+    - `notes=ok_threadlet_full`
+  - `stop` 与 `rmmod nodrop_hybrid` 正常。
+
+## 112. Threadlet 数据面（事件队列化）推进（2026-04-12）
+
+### 112.1 本轮改动
+
+- 文件：`bpf/lkm/kmodule/nod_hybrid_trace.c`
+- 从“pending 计数”升级为“每线程事件队列”：
+  - 新增 `hybrid_evt_rec`（包含 `nod_threadlet_evt_hdr + syscall_id + ret`）
+  - 每线程上下文新增 `head/tail/pending/queue[]/flushed_events`
+  - 入队统一走 `__enqueue_event_locked()`，返回 threadlet relay 结果码
+  - flush 统一走 `__flush_thread_ctx_locked(ctx, reason)`，支持：
+    - `EVENT_EXIT`
+    - `PROCESS_EXIT`
+    - `BUFFER_WATERMARK`
+    - `STOP`
+- 采集点保持 `sys_exit + sched_process_exit`，但 now 是“真实记录入队 + 条件 flush”，不是仅计数。
+
+### 112.2 口径结果
+
+- 事件 outcome 继续互斥；
+- 本轮 smoke 实测出现 `skipped>0`（`syscall_get_nr < 0` 场景），并满足守恒：
+  - `seen = emitted + dropped_ring_full + dropped_not_ready + skipped + isolated`
+
+### 112.3 验证
+
+- `cmake --build build --target nodrop_hybrid_kmodule` 通过；
+- `start/status/stop` 通过；
+- `status --json` 保持：
+  - `collector_alive=1`
+  - `hybrid_full_gate=1`
+  - `dual_write_detected=0`
+
+## 113. eBPF->kmodule relay 主链路（实现中，2026-04-12）
+
+### 113.1 本轮已落地
+
+1) Hybrid ABI 扩展
+- `bpf/lkm/hybrid_abi.h`
+  - 新增 `NOD_IOCTL_HYBRID_SUBMIT`
+  - 新增提交结构：`nod_hybrid_submit_req`（`threadlet hdr + payload + submit_flags`）
+  - `status` 新增：
+    - `flush_event_exit/flush_process_exit/flush_stop/flush_watermark`
+    - `last_error_code`
+    - `invariant_violation`
+
+2) 独立 kmodule 接入 SUBMIT
+- `bpf/lkm/kmodule/nod_hybrid_proc.c`
+  - 新增 `NOD_IOCTL_HYBRID_SUBMIT` 分支
+  - 事件通过 `nod_hybrid_trace_submit()` 统一入队
+- `bpf/lkm/kmodule/nod_hybrid_trace.c`
+  - 新增 `nod_hybrid_trace_submit()`
+  - tracepoint 与 SUBMIT 共用 enqueue/flush/outcome 口径
+  - flush 原因统计上报到 runtime
+- `bpf/lkm/kmodule/nod_hybrid_runtime.c`
+  - 新增 flush 计数、`last_error_code`、`invariant_violation`
+  - `status` 增加守恒/边界自检
+
+3) 用户态 relay-only 模式打通
+- `bpf/user/nodrop.c`
+  - hybrid full 模式下打开 `/proc/nodrop_hybrid`（可配置）
+  - ring callback 将 eBPF 事件转换后 ioctl 提交到 kmodule
+  - 增加 `--hybrid-relay-ioctl PATH`
+- `bpf/lkm/nodrop_hybrid_ctl.c`
+  - hybrid full 重新使用 `nodrop --live` 作为 relay collector
+  - start gate 增加 `runtime_state=RECORDING` + `invariant_violation=0` 检查
+  - status 输出增加 flush/错误/违规字段
+
+### 113.2 当前阻塞（下一步）
+
+- 目前 relay-only 运行后仍出现：
+  - `nodrop` 侧 `emitted=0`、`dropped_ring_full/skipped` 很高
+  - `hybrid-relay-final cb_seen=0 submit_ok=0 submit_fail=0`
+- 结论：`handle_event` 尚未真正收到可转发事件（SUBMIT 未进入 kmodule）。
+- 下一步优先级：
+  1. 定位 eBPF 输出通道与 relay ring poll 的一致性（map/channel/回调路径）
+  2. 在 `handle_event` 增加最小诊断计数并回写状态（仅功能验证，不进 benchmark）
+  3. 跑 targeted 小样例验证 `submit_ok > 0` 再继续后续功能。
+
+### 113.3 额外修正
+
+- threadlet-full 状态查询不再用 userspace stats 覆盖 kmodule 真值：
+  - `bpf/lkm/nodrop_hybrid_ctl.c`：`kstatus.hybrid_threadlet_full_enable=1` 时禁用 stats fallback。
+- 目的：避免 gate 看起来正常但真实 relay 计数被掩盖。
+
+## 114. Threadlet Full-Path 功能修复进展（2026-04-12，继续）
+
+### 114.1 已修复问题
+
+1) `invariant_violation` 误报
+- 文件：`bpf/lkm/kmodule/nod_hybrid_runtime.c`
+- 修复：移除 `HYBRID_QUERY` 中基于多原子瞬时读值的“在线守恒判定”。
+- 原因：运行中 `seen/emitted/dropped` 非快照读取会产生短暂竞态，导致假阳性违规。
+- 结果：gate 字段不再被采样竞态误伤，`invariant_violation` 仅反映真实违规标记。
+
+2) stop 阶段虚假 dropped 激增
+- 文件：`bpf/lkm/kmodule/nod_hybrid_trace.c`
+- 修复：`!recording` 时 `nod_hybrid_trace_submit()` 直接返回 `-EAGAIN`，不再累计 `dropped_not_ready`。
+- 原因：stop 时 collector 与 disable/stop 存在短时并发，旧逻辑把“停止期提交”计入 drop，污染口径。
+- 结果：`stop` 后状态干净（`dropped=0`），便于后续真实 drop 诊断。
+
+3) targeted 线程归属修正（tid->tgid）
+- 文件：`bpf/lkm/kmodule/nod_hybrid_trace.c`
+- 修复：在内核 relay 提交路径根据 `tid` 反查真实 `tgid`（`pid_task(find_vpid(tid), PIDTYPE_PID)`）。
+- 目的：兼容当前 eBPF 事件头仅携带 tid 的现实，避免 targeted 模式误隔离目标进程工作线程。
+
+4) 旧 kmodule CMake 目录健壮性
+- 文件：`kmodule/CMakeLists.txt`
+- 修复：配置阶段显式创建 `${CMAKE_CURRENT_BINARY_DIR}/src`，避免 `configure_file(... src/Makefile)` 失败。
+- 结果：`nodrop_hybrid_ctl` 目标重新可构建。
+
+### 114.2 本轮功能验证（无 benchmark）
+
+- 场景 A：`hybrid_full + global`
+  - `status --json` 关键字段：
+    - `enabled=1`
+    - `collector_alive=1`
+    - `hybrid_full_gate=1`
+    - `dual_write_detected=0`
+    - `seen>0 && emitted>0`
+    - `invariant_violation=0`
+- 场景 B：`hybrid_full + targeted --pid <python多线程样例>`
+  - `status --json` 关键字段：
+    - `mode=targeted`
+    - `target_pid` 正确
+    - `seen>0 && emitted>0`
+    - `hybrid_full_gate=1`
+    - `invariant_violation=0`
+
+### 114.3 当前剩余项（仅功能向）
+
+- `threadlet_active_threads` 语义精炼：目前能反映活跃线程上下文数量，但仍需进一步核对“目标线程集精确度”与清理时机。
+- `nod_hybrid_trace_submit()` 局部栈帧仍偏大（编译告警 >1024B），功能可用但需后续拆分结构/路径以消除告警。
+- 继续按“先功能后压测”策略推进，不进入 benchmark。
+
+## 115. 继续推进（2026-04-12）
+
+### 115.1 代码改进
+
+1) 降低内核栈压力（threadlet trace）
+- 文件：`bpf/lkm/kmodule/nod_hybrid_trace.c`
+- 改动：
+  - 移除大对象中间态，改为“直接写入 per-thread queue slot”；
+  - 新增 `__enqueue_sys_exit_event_locked()`，sys_exit 路径不再在栈上构造大 `submit_req`；
+  - `submit` 路径改为 `__enqueue_event_with_tgid_locked()`，在入队点修正 `tgid`，避免大栈临时变量。
+- 结果：`nodrop_hybrid_kmodule` 编译通过且不再出现 frame-larger-than 告警。
+
+2) collector 早退可观测性增强
+- 文件：`bpf/lkm/nodrop_hybrid_ctl.c`
+- 改动：`collector exited too early` 增加退出码/信号和日志路径输出。
+- 目的：快速区分“控制面逻辑问题”与“环境权限问题”。
+
+### 115.2 当前外部阻塞（非功能逻辑）
+
+- 在当前执行环境下，`nodrop_hybrid_ctl start` 触发 collector 早退，日志显示：
+  - `libbpf: Failed to bump RLIMIT_MEMLOCK (err = -EPERM)`
+  - `failed to load nodrop skeleton: -1`
+- 结论：这是运行环境权限限制（memlock）导致的 eBPF 加载失败，不是 threadlet 主链路代码回归。
+
+### 115.3 本轮结论
+
+- Hybrid threadlet full-path 主代码继续收敛，控制面和数据面质量提升。
+- benchmark 仍未执行，符合“先功能后测试”的约束。
+
+## 116. 权限恢复后复测结果（2026-04-12）
+
+### 116.1 global smoke（threadlet full）
+
+- 操作：`insmod nodrop_hybrid.ko` -> `nodrop_hybrid_ctl start --mode global --hybrid-threadlet-full 1` -> 触发 syscall -> `status --json` -> `stop`
+- 结果：
+  - `collector_alive=1`
+  - `hybrid_full_gate=1`
+  - `dual_write_detected=0`
+  - `seen>0 && emitted>0`
+  - `invariant_violation=0`
+  - stop 后 `dropped=0`（无停止期脏计数）
+
+### 116.2 targeted 多线程复测
+
+- 场景：Python 多线程目标进程，`--mode targeted --pid <target>`
+- 结果：
+  - `seen=1067343, emitted=1067343`
+  - `dropped=0`
+  - `isolated=0`（已从此前少量 isolated 修复为 0）
+  - `flush_event_exit=9`（线程退出触发 flush）
+  - `invariant_violation=0`
+
+### 116.3 说明
+
+- `status=collector-dead` 在该 targeted 样例中是预期现象：目标进程退出后，collector 按设计退出；kmodule 仍保持 enabled 直到显式 `stop`。
+- 该行为不影响本轮 threadlet full-path 机制验证结果。
+
+## 117. 继续收敛（2026-04-12）
+
+### 117.1 targeted 边缘误隔离修复（已生效）
+
+- 文件：
+  - `bpf/lkm/kmodule/nod_hybrid_runtime.h`
+  - `bpf/lkm/kmodule/nod_hybrid_runtime.c`
+  - `bpf/lkm/kmodule/nod_hybrid_trace.c`
+- 改动：
+  - runtime 新增只读查询接口：`nod_hybrid_runtime_target_pid()` / `nod_hybrid_runtime_mode()`；
+  - relay submit 路径在 `tid->tgid` 反查失败时，若为 `targeted` 模式回退到 `target_pid`。
+- 结果：
+  - targeted 多线程样例从“少量 `isolated`”收敛到 `isolated=0`；
+  - `seen == emitted`，`dropped=0`，`invariant_violation=0`。
+
+### 117.2 ctl 状态可读性优化
+
+- 文件：`bpf/lkm/nodrop_hybrid_ctl.c`
+- 改动：
+  - collector 早退信息新增退出码/信号与日志路径；
+  - `status` 在 targeted 且目标进程已退出时，`notes` 返回 `target_exited`（替代泛化 `collector_dead`）。
+
+### 117.3 当前状态
+
+- `global` 和 `targeted(正常生命周期)` 功能门禁通过；
+- 超短目标（启动瞬间退出）仍可能触发 `collector exited too early`，属于生命周期竞争边缘，后续可做“targeted 快速退出容错”专项优化。
+
+## 118. targeted 快速退出容错（2026-04-12）
+
+### 118.1 改动
+
+- 文件：`bpf/lkm/nodrop_hybrid_ctl.c`
+- 在 `do_start()` 里增加“collector 早退 + targeted 目标已退出”的容错分支：
+  - 读取一次 `HYBRID_QUERY` 快照（seen/emitted/dropped）；
+  - 自动执行 `HYBRID_DISABLE + STOP_RECORDING` 清理；
+  - 删除 state 文件并返回成功（exit code 0）；
+  - 输出明确提示：`start completed: target exited quickly ... runtime cleaned up`。
+
+### 118.2 验证
+
+- 超短脚本（`getpid` 小循环）下：
+  - `nodrop_hybrid_ctl start --mode targeted --pid <pid> --hybrid-threadlet-full 1` 返回 0；
+  - 后续 `status --json` 为 `stopped + enabled=0`（无脏残留）；
+  - 不再出现“collector exited too early”硬失败阻塞流程。
+
+## 119. active_threads 语义收敛（2026-04-12）
+
+### 119.1 改动
+
+- 文件：`bpf/lkm/kmodule/nod_hybrid_trace.c`
+- 在两条路径上统一“exit 即回收线程上下文”：
+  - tracepoint `sys_exit` 路径：检测到 `exit/exit_group` 后 flush 并移除该 tid 上下文；
+  - ioctl submit 路径：`submit_flags` 含 `NOD_THREADLET_SUBMIT_F_FROM_EXIT` 时 flush 并移除该 tid 上下文。
+
+### 119.2 验证结果
+
+- targeted 长生命周期多线程样例：
+  - 运行中：`active_threads=6`（与工作线程数一致）；
+  - 目标退出后（未 stop 前）：`active_threads=0`、`threadlet_active_threads=0`；
+  - `status notes=target_exited`；
+  - `seen=emitted`，`dropped=0`，`isolated=0`，`invariant_violation=0`。
+
+### 119.3 结论
+
+- `threadlet_active_threads` 不再“粘滞到 stop 才归零”，已符合 threadlet 生命周期直觉语义。
+
+### 119.4 状态输出补充
+
+- 文件：`bpf/lkm/nodrop_hybrid_ctl.c`
+- 当 `targeted` 模式下目标进程已退出时，`status` 字段改为 `target-exited`（原来统一为 `collector-dead`）。
+- 这样便于控制面脚本区分：
+  - 异常 collector 崩溃；
+  - 目标正常结束导致 collector 退出。

@@ -2,6 +2,8 @@
 #include <linux/module.h>
 
 #include "nod_hybrid_proc.h"
+#include "nod_hybrid_trace.h"
+#include "nod_hybrid_runtime.h"
 
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("NoDrop eBPF Hybrid");
@@ -21,6 +23,10 @@ static int nod_hybrid_init(void)
 
 static void nod_hybrid_exit(void)
 {
+	nod_hybrid_runtime_stop_recording();
+	nod_hybrid_trace_flush_all();
+	nod_hybrid_trace_stop();
+	nod_hybrid_runtime_disable();
 	nod_hybrid_proc_destroy();
 	pr_info("nodrop_hybrid: uninstalled\n");
 }

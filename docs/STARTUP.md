@@ -25,6 +25,16 @@ make bpf
 sudo ./bpf_framework/nodrop --live --format text
 ```
 
+说明：
+
+- 现在 `--live` 默认是 `hybrid_global`（`--hybrid-threadlet-full-enable=1`）。
+- 需要内核侧已加载 `nodrop_hybrid.ko`（提供 `/proc/nodrop_hybrid`）。
+- 如果只想用旧的纯用户态输出路径，可显式关闭：
+
+```bash
+sudo ./bpf_framework/nodrop --live --hybrid-threadlet-full-enable 0 --format text
+```
+
 仅采集自身（快速验证）:
 
 ```bash

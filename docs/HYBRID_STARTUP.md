@@ -71,7 +71,11 @@ sudo ./bpf_framework/nodrop_hybrid_ctl status --json
 - `seen/emitted/dropped/skipped/isolated`
 - `dropped_ring_full/dropped_not_ready`
 - `attach_ok/attach_fail/active_threads`
-- `kfunc_ready/relay_ready/threadlet_active_threads/dual_write_detected/hybrid_full_gate`
+- `kfunc_ready/relay_ready/collector_alive/threadlet_active_threads/dual_write_detected/hybrid_full_gate`
+
+说明：
+- 在 `threadlet-full=1` 时，collector 仅承担 lifecycle/gate 进程存活职责；
+- 真实数据面由独立 `nodrop_hybrid.ko` 内部完成。
 
 ## 5. 停止 Hybrid
 
@@ -94,3 +98,9 @@ sudo nodrop_hybrid_ctl start --mode targeted --pid <TARGET_PID>
 sudo nodrop_hybrid_ctl status
 sudo nodrop_hybrid_ctl stop
 ```
+
+## 7. 常见问题
+
+- `collector exited too early`：
+  - 先看 `--log-file` 对应日志（默认 `/tmp/nodrop_bpf/hybrid_collector.log`）。
+  - 若日志包含 `RLIMIT_MEMLOCK -EPERM`，需为运行环境放开 memlock（例如 systemd limit / 容器能力设置），否则 `start` 会 fail-fast 回滚。

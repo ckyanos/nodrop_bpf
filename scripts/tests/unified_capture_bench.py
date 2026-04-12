@@ -172,6 +172,7 @@ class UnifiedBench:
         self.build_dir = Path(args.build_dir).resolve()
         self.nodrop_ebpf_bin = Path(args.nodrop_ebpf_bin).resolve()
         self.nodrop_hybrid_ctl = Path(args.nodrop_hybrid_ctl).resolve()
+        self.nodrop_hybrid_ko = Path(args.nodrop_hybrid_ko).resolve()
         self.nodrop_ko = Path(args.nodrop_ko).resolve()
         self.nodrop_ctrl = Path(args.nodrop_ctrl).resolve()
         self.sysdig_bin = Path(args.sysdig_bin).resolve()
@@ -215,6 +216,7 @@ class UnifiedBench:
         required = [
             self.nodrop_ebpf_bin,
             self.nodrop_hybrid_ctl,
+            self.nodrop_hybrid_ko,
             self.nodrop_ko,
             self.nodrop_ctrl,
             self.sysdig_bin,
@@ -230,6 +232,7 @@ class UnifiedBench:
 
         run_cmd(["cmake", "-S", str(self.repo), "-B", str(self.build_dir), "-DCMAKE_BUILD_TYPE=Release"])
         run_cmd(["cmake", "--build", str(self.build_dir), "--target", "bpf", "-j2"])
+        run_cmd(["cmake", "--build", str(self.build_dir), "--target", "nodrop_hybrid_kmodule", "-j2"])
         run_cmd(["cmake", "--build", str(self.build_dir), "--target", "nodrop_hybrid_ctl", "-j2"])
         run_cmd(["cmake", "--build", str(self.build_dir), "--target", "kmodule", "-j2"])
         self.ensure_disk_guard("preflight")
@@ -243,6 +246,7 @@ class UnifiedBench:
         run_cmd(["pkill", "-x", "redis-server"], check=False)
         run_cmd(["pkill", "-x", "nodrop"], check=False)
         run_cmd(["pkill", "-f", "scap-open"], check=False)
+        run_cmd(["rmmod", "nodrop_hybrid"], check=False)
         run_cmd(["rmmod", "nodrop"], check=False)
         run_cmd(["rmmod", "scap"], check=False)
         self.cleanup_capture_artifacts()
@@ -358,7 +362,12 @@ class UnifiedBench:
 
         raise RuntimeError(f"unsupported workload: {workload.name}")
 
-    def _start_nodrop_ebpf_collector(self, mode: str, target_pid: Optional[int]) -> subprocess.Popen:
+    def _start_nodrop_ebpf_collector(
+        self,
+        mode: str,
+        target_pid: Optional[int],
+        stats_path: Optional[Path] = None,
+    ) -> subprocess.Popen:
         cmd = [
             str(self.nodrop_ebpf_bin),
             "--live",
@@ -375,10 +384,31 @@ class UnifiedBench:
             "--thread-ring-size-mb",
             str(self.args.thread_ring_size_mb),
         ]
+        if stats_path is not None:
+            cmd += [
+                "--stats-interval-sec",
+                "1",
+                "--stats-file",
+                str(stats_path),
+            ]
         if mode == "noiso":
-            cmd += ["--thread-isolation-enable", "0", "--strict-thread-isolation-enable", "0"]
+            cmd += [
+                "--thread-isolation-enable",
+                "0",
+                "--strict-thread-isolation-enable",
+                "0",
+                "--hybrid-threadlet-full-enable",
+                "0",
+            ]
         elif mode == "iso":
-            cmd += ["--thread-isolation-enable", "1", "--strict-thread-isolation-enable", "0"]
+            cmd += [
+                "--thread-isolation-enable",
+                "1",
+                "--strict-thread-isolation-enable",
+                "0",
+                "--hybrid-threadlet-full-enable",
+                "0",
+            ]
         elif mode == "strict":
             if target_pid is None:
                 raise RuntimeError("strict mode requires target pid")
@@ -389,6 +419,8 @@ class UnifiedBench:
                 "1",
                 "--strict-thread-isolation-enable",
                 "1",
+                "--hybrid-threadlet-full-enable",
+                "0",
                 "--isolation-channels",
                 "8",
             ]
@@ -447,6 +479,44 @@ class UnifiedBench:
             "bytes": None,
         }
 
+    def _parse_nodrop_stats_with_fallback(
+        self,
+        stderr_text: str,
+        stats_path: Optional[Path],
+    ) -> Dict[str, Optional[float]]:
+        try:
+            return self._parse_nodrop_stats(stderr_text)
+        except RuntimeError:
+            pass
+
+        if stats_path is None:
+            raise RuntimeError(f"missing nodrop-final stats line:\n{stderr_text}")
+
+        raw = self._read_stats_env_file(stats_path)
+        if not raw:
+            raise RuntimeError(f"missing nodrop-final stats line and empty stats file: {stats_path}\n{stderr_text}")
+
+        seen = float(raw.get("seen", 0.0))
+        emitted = float(raw.get("emitted", 0.0))
+        dropped = float(raw.get("dropped", 0.0))
+        ratio = (emitted / seen) if seen > 0 else 0.0
+        return {
+            "driver_seen": seen,
+            "userspace_success": emitted,
+            "dropped_total": dropped,
+            "dropped_ring_full": float(raw.get("dropped_ring_full", 0.0)),
+            "dropped_not_ready": float(raw.get("dropped_not_ready", 0.0)),
+            "capture_success_ratio": ratio,
+            "skipped": float(raw.get("skipped", 0.0)),
+            "isolated": float(raw.get("isolated", 0.0)),
+            "attach_ok": float(raw.get("attach_ok", 0.0)),
+            "attach_fail": float(raw.get("attach_fail", 0.0)),
+            "active_threads": float(raw.get("active_threads", 0.0)),
+            "timeouts": None,
+            "next_calls": None,
+            "bytes": None,
+        }
+
     def _parse_io_loops(self, output_text: str) -> float:
         m = re.search(r"producer_loops=(\d+)", output_text)
         if not m:
@@ -472,11 +542,12 @@ class UnifiedBench:
 
     def run_nodrop_ebpf(self, mode: str, workload: Workload) -> Dict[str, Optional[float]]:
         if mode != "strict":
-            collector = self._start_nodrop_ebpf_collector(mode, None)
+            stats_path = self.out_dir / f"nodrop_{mode}_{workload.name}_{int(time.time() * 1000000)}.env"
+            collector = self._start_nodrop_ebpf_collector(mode, None, stats_path)
             time.sleep(1.0)
             throughput = self.run_workload_sync(workload)
             _, err = self._stop_proc_sigint(collector, timeout_sec=20)
-            stats = self._parse_nodrop_stats(err)
+            stats = self._parse_nodrop_stats_with_fallback(err, stats_path)
             stats["throughput_value"] = throughput
             return stats
 
@@ -488,11 +559,12 @@ class UnifiedBench:
                 text=True,
             )
             time.sleep(0.2)
-            collector = self._start_nodrop_ebpf_collector("strict", wp.pid)
+            stats_path = self.out_dir / f"nodrop_strict_{workload.name}_{int(time.time() * 1000000)}.env"
+            collector = self._start_nodrop_ebpf_collector("strict", wp.pid, stats_path)
             wout, _ = wp.communicate(timeout=25)
             _, err = self._stop_proc_sigint(collector, timeout_sec=20)
             throughput = self._parse_io_loops(wout)
-            stats = self._parse_nodrop_stats(err)
+            stats = self._parse_nodrop_stats_with_fallback(err, stats_path)
             stats["throughput_value"] = throughput
             return stats
 
@@ -507,13 +579,14 @@ class UnifiedBench:
                     text=True,
                 )
                 time.sleep(0.2)
-                collector = self._start_nodrop_ebpf_collector("strict", wp.pid)
+                stats_path = self.out_dir / f"nodrop_strict_{workload.name}_{int(time.time() * 1000000)}.env"
+                collector = self._start_nodrop_ebpf_collector("strict", wp.pid, stats_path)
                 wout, _ = wp.communicate(timeout=25)
                 _, err = self._stop_proc_sigint(collector, timeout_sec=20)
             finally:
                 run_cmd([str(self.nginx_bin), "-s", "quit"], check=False)
             throughput = self._parse_wrk_rps(wout)
-            stats = self._parse_nodrop_stats(err)
+            stats = self._parse_nodrop_stats_with_fallback(err, stats_path)
             stats["throughput_value"] = throughput
             return stats
 
@@ -554,13 +627,14 @@ class UnifiedBench:
                     text=True,
                 )
                 time.sleep(0.2)
-                collector = self._start_nodrop_ebpf_collector("strict", wp.pid)
+                stats_path = self.out_dir / f"nodrop_strict_{workload.name}_{int(time.time() * 1000000)}.env"
+                collector = self._start_nodrop_ebpf_collector("strict", wp.pid, stats_path)
                 wout, _ = wp.communicate(timeout=35)
                 _, err = self._stop_proc_sigint(collector, timeout_sec=20)
             finally:
                 run_cmd(["pkill", "-x", "redis-server"], check=False)
             throughput = self._parse_redis_avg_rps(wout)
-            stats = self._parse_nodrop_stats(err)
+            stats = self._parse_nodrop_stats_with_fallback(err, stats_path)
             stats["throughput_value"] = throughput
             return stats
 
@@ -636,6 +710,8 @@ class UnifiedBench:
             "attach_ok",
             "attach_fail",
             "active_threads",
+            "collector_alive",
+            "threadlet_active_threads",
             "hybrid_full_gate",
             "kfunc_ready",
             "relay_ready",
@@ -722,21 +798,31 @@ class UnifiedBench:
                 raise RuntimeError("hybrid_targeted requires a target pid")
             cmd += ["--pid", str(target_pid)]
         run_cmd(cmd, check=True)
-        time.sleep(1.0)
-        status_proc = run_cmd(
-            [str(self.nodrop_hybrid_ctl), "status", "--state-file", str(state_path), "--json"],
-            check=False,
-        )
-        gate = self._parse_hybrid_status_json(status_proc.stdout or "")
-        if not gate:
-            gate = self._parse_hybrid_status_json((status_proc.stdout or "") + "\n" + (status_proc.stderr or ""))
-        if int(gate.get("hybrid_full_gate", 0.0)) != 1:
+        gate: Dict[str, float] = {}
+        ok = False
+        for _ in range(6):
+            time.sleep(1.0)
+            status_proc = run_cmd(
+                [str(self.nodrop_hybrid_ctl), "status", "--state-file", str(state_path), "--json"],
+                check=False,
+            )
+            gate = self._parse_hybrid_status_json(status_proc.stdout or "")
+            if not gate:
+                gate = self._parse_hybrid_status_json((status_proc.stdout or "") + "\n" + (status_proc.stderr or ""))
+            if int(gate.get("hybrid_full_gate", 0.0)) == 1 and int(gate.get("collector_alive", 0.0)) == 1:
+                ok = True
+                break
+        if not ok:
+            if int(gate.get("hybrid_full_gate", 0.0)) != 1:
+                raise RuntimeError(
+                    f"hybrid_full_gate check failed: "
+                    f"kfunc_ready={int(gate.get('kfunc_ready', 0.0))} "
+                    f"relay_ready={int(gate.get('relay_ready', 0.0))} "
+                    f"dual_write_detected={int(gate.get('dual_write_detected', 0.0))} "
+                    f"hybrid_full_gate={int(gate.get('hybrid_full_gate', 0.0))}"
+                )
             raise RuntimeError(
-                f"hybrid_full_gate check failed: "
-                f"kfunc_ready={int(gate.get('kfunc_ready', 0.0))} "
-                f"relay_ready={int(gate.get('relay_ready', 0.0))} "
-                f"dual_write_detected={int(gate.get('dual_write_detected', 0.0))} "
-                f"hybrid_full_gate={int(gate.get('hybrid_full_gate', 0.0))}"
+                f"hybrid collector gate failed: collector_alive={int(gate.get('collector_alive', 0.0))}"
             )
 
     def _hybrid_stop_and_status(self, state_path: Path) -> str:
@@ -753,13 +839,13 @@ class UnifiedBench:
         stats_path = self.out_dir / f"hybrid_{tag}.env"
         log_path = self.out_dir / f"hybrid_{tag}.log"
 
-        run_cmd(["insmod", str(self.nodrop_ko)], check=False)
+        run_cmd(["insmod", str(self.nodrop_hybrid_ko)], check=False)
 
         if mode == "hybrid_global":
             self._hybrid_start(mode, None, state_path, stats_path, log_path, self.out_dir)
             throughput = self.run_workload_sync(workload)
             status_text = self._hybrid_stop_and_status(state_path)
-            run_cmd(["rmmod", "nodrop"], check=False)
+            run_cmd(["rmmod", "nodrop_hybrid"], check=False)
             return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
 
         if mode != "hybrid_targeted":
@@ -777,7 +863,7 @@ class UnifiedBench:
             wout, _ = wp.communicate(timeout=25)
             status_text = self._hybrid_stop_and_status(state_path)
             throughput = self._parse_io_loops(wout)
-            run_cmd(["rmmod", "nodrop"], check=False)
+            run_cmd(["rmmod", "nodrop_hybrid"], check=False)
             return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
 
         if workload.name == "nginx_wrk_6s":
@@ -797,7 +883,7 @@ class UnifiedBench:
             finally:
                 run_cmd([str(self.nginx_bin), "-s", "quit"], check=False)
             throughput = self._parse_wrk_rps(wout)
-            run_cmd(["rmmod", "nodrop"], check=False)
+            run_cmd(["rmmod", "nodrop_hybrid"], check=False)
             return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
 
         if workload.name == "redis_benchmark_300k":
@@ -843,7 +929,7 @@ class UnifiedBench:
             finally:
                 run_cmd(["pkill", "-x", "redis-server"], check=False)
             throughput = self._parse_redis_avg_rps(wout)
-            run_cmd(["rmmod", "nodrop"], check=False)
+            run_cmd(["rmmod", "nodrop_hybrid"], check=False)
             return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
 
         raise RuntimeError(f"unsupported hybrid workload: {workload.name}")
@@ -1292,7 +1378,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--repo-root", default=repo_root)
     p.add_argument("--build-dir", default=build_dir)
     p.add_argument("--out-dir", default=out_dir)
-    p.add_argument("--repeats", type=int, default=5)
+    p.add_argument("--repeats", type=int, default=1)
     p.add_argument("--cooldown-sec", type=float, default=1.0)
     p.add_argument("--sysdig-capture-sec", type=int, default=8)
     p.add_argument("--sysdig-retry", type=int, default=2)
@@ -1311,6 +1397,7 @@ def parse_args() -> argparse.Namespace:
 
     p.add_argument("--nodrop-ebpf-bin", default=f"{build_dir}/bpf_framework/nodrop")
     p.add_argument("--nodrop-hybrid-ctl", default=f"{build_dir}/bpf_framework/nodrop_hybrid_ctl")
+    p.add_argument("--nodrop-hybrid-ko", default=f"{build_dir}/nodrop_hybrid.ko")
     p.add_argument("--nodrop-ko", default=f"{build_dir}/nodrop.ko")
     p.add_argument("--nodrop-ctrl", default=f"{build_dir}/scripts/ctrl/ctrl")
 

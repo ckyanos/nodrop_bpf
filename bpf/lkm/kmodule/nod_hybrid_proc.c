@@ -2,10 +2,12 @@
 #include <linux/uaccess.h>
 #include <linux/proc_fs.h>
 #include <linux/kernel.h>
+#include <linux/slab.h>
 
 #include "ioctl.h"
 #include "hybrid_abi.h"
 #include "nod_hybrid_runtime.h"
+#include "nod_hybrid_trace.h"
 
 #define NOD_HYBRID_IOCTL_NAME "nodrop_hybrid"
 
@@ -38,6 +40,7 @@ static long nod_hybrid_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 {
 	struct nod_hybrid_enable_req req;
 	struct nod_hybrid_status st;
+	struct nod_hybrid_submit_req *submit = NULL;
 	int rc = 0;
 
 	(void)filp;
@@ -61,9 +64,31 @@ static long nod_hybrid_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 			return -EFAULT;
 		}
 		break;
+	case NOD_IOCTL_HYBRID_SUBMIT:
+		submit = kzalloc(sizeof(*submit), GFP_KERNEL);
+		if(!submit) {
+			return -ENOMEM;
+		}
+		if(copy_from_user(submit, (void __user *)arg, sizeof(*submit))) {
+			kfree(submit);
+			return -EFAULT;
+		}
+		rc = nod_hybrid_trace_submit(submit);
+		kfree(submit);
+		break;
 	case NOD_IOCTL_START_RECORDING:
+		rc = nod_hybrid_trace_start();
+		if(rc == 0) {
+			rc = nod_hybrid_runtime_start_recording();
+			if(rc != 0) {
+				nod_hybrid_trace_stop();
+			}
+		}
+		break;
 	case NOD_IOCTL_STOP_RECORDING:
-		/* Reserved for future hybrid data-plane lifecycle. */
+		nod_hybrid_runtime_stop_recording();
+		nod_hybrid_trace_flush_all();
+		nod_hybrid_trace_stop();
 		rc = 0;
 		break;
 	default:

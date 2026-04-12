@@ -10,6 +10,7 @@
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include "ioctl.h"
@@ -193,6 +194,16 @@ static bool pid_alive(pid_t pid)
 		return true;
 	}
 	return false;
+}
+
+static void try_raise_memlock(void)
+{
+	struct rlimit rlim = {
+		.rlim_cur = RLIM_INFINITY,
+		.rlim_max = RLIM_INFINITY,
+	};
+
+	(void)setrlimit(RLIMIT_MEMLOCK, &rlim);
 }
 
 static int write_state_file(const char *path, const struct hybrid_state_file *state)
@@ -514,6 +525,8 @@ static int daemon_spawn_collector(const struct hybrid_cli_config *cfg)
 		}
 	}
 
+	try_raise_memlock();
+
 	args[idx++] = (char *)cfg->nodrop_bin;
 	args[idx++] = "--live";
 	args[idx++] = "--thread-isolation-enable";
@@ -526,6 +539,8 @@ static int daemon_spawn_collector(const struct hybrid_cli_config *cfg)
 		args[idx++] = "--isolation-channels";
 		args[idx++] = channel_buf;
 	}
+	args[idx++] = "--hybrid-relay-ioctl";
+	args[idx++] = NOD_HYBRID_IOCTL_PATH;
 	args[idx++] = "--thread-ring-size-mb";
 	args[idx++] = ring_size_buf;
 	args[idx++] = "--thread-sync-interval-ms";
@@ -556,6 +571,8 @@ static int do_start(const struct hybrid_cli_config *cfg)
 	struct hybrid_state_file existing = {};
 	int fd;
 	int rc;
+	int child_status;
+	pid_t wr;
 	pid_t collector_pid;
 
 	if(ensure_dir("/tmp/nodrop_bpf") != 0) {
@@ -623,9 +640,73 @@ static int do_start(const struct hybrid_cli_config *cfg)
 		}
 		return 1;
 	}
-	usleep(300000);
-	if(!pid_alive(collector_pid)) {
-		fprintf(stderr, "collector exited too early (pid=%d)\n", (int)collector_pid);
+	for(int i = 0; i < 50; ++i) {
+		wr = waitpid(collector_pid, &child_status, WNOHANG);
+		if(wr == collector_pid) {
+			break;
+		}
+		if(!pid_alive(collector_pid)) {
+			break;
+		}
+		usleep(100000);
+	}
+	wr = waitpid(collector_pid, &child_status, WNOHANG);
+	if(wr == collector_pid || !pid_alive(collector_pid)) {
+		bool target_gone = false;
+		int qfd = -1;
+		struct nod_hybrid_status quick_status = {};
+
+		if(cfg->mode == NOD_HYBRID_MODE_TARGETED &&
+		   cfg->target_pid > 0 &&
+		   !pid_alive((pid_t)cfg->target_pid)) {
+			target_gone = true;
+		}
+		qfd = open_ioctl_fd();
+		if(qfd >= 0) {
+			(void)ioctl(qfd, NOD_IOCTL_HYBRID_QUERY, &quick_status);
+			close(qfd);
+		}
+		if(target_gone) {
+			fd = open_ioctl_fd();
+			if(fd >= 0) {
+				(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE, 0);
+				(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+				close(fd);
+			}
+			(void)unlink(cfg->state_file);
+			printf("nodrop_hybrid_ctl start completed: target pid=%u exited quickly "
+			       "(seen=%llu emitted=%llu dropped=%llu), runtime cleaned up\n",
+			       cfg->target_pid,
+			       (unsigned long long)quick_status.seen,
+			       (unsigned long long)quick_status.emitted,
+			       (unsigned long long)quick_status.dropped_total);
+			return 0;
+		}
+		if(wr == collector_pid) {
+			if(WIFEXITED(child_status)) {
+				fprintf(stderr,
+					"collector exited too early (pid=%d exit_code=%d), see log: %s\n",
+					(int)collector_pid,
+					WEXITSTATUS(child_status),
+					cfg->log_file);
+			} else if(WIFSIGNALED(child_status)) {
+				fprintf(stderr,
+					"collector exited too early (pid=%d signal=%d), see log: %s\n",
+					(int)collector_pid,
+					WTERMSIG(child_status),
+					cfg->log_file);
+			} else {
+				fprintf(stderr,
+					"collector exited too early (pid=%d), see log: %s\n",
+					(int)collector_pid,
+					cfg->log_file);
+			}
+		} else {
+			fprintf(stderr,
+				"collector exited too early (pid=%d), see log: %s\n",
+				(int)collector_pid,
+				cfg->log_file);
+		}
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
 			(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE, 0);
@@ -642,11 +723,26 @@ static int do_start(const struct hybrid_cli_config *cfg)
 		close(fd);
 	}
 	if(cfg->hybrid_threadlet_full_enable &&
-	   (!gate_status.hybrid_full_gate || gate_status.dual_write_detected)) {
+	   (!gate_status.hybrid_full_gate || gate_status.dual_write_detected ||
+	    gate_status.runtime_state != NOD_HYBRID_RUNTIME_RECORDING ||
+	    gate_status.invariant_violation != 0U)) {
 		fprintf(stderr,
-			"hybrid full gate check failed (hybrid_full_gate=%u dual_write_detected=%u)\n",
+			"hybrid full gate check failed (hybrid_full_gate=%u dual_write_detected=%u runtime_state=%u invariant_violation=%u)\n",
 			gate_status.hybrid_full_gate,
-			gate_status.dual_write_detected);
+			gate_status.dual_write_detected,
+			gate_status.runtime_state,
+			gate_status.invariant_violation);
+		(void)kill(collector_pid, SIGTERM);
+		fd = open_ioctl_fd();
+		if(fd >= 0) {
+			(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE, 0);
+			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+			close(fd);
+		}
+		return 1;
+	}
+	if(!pid_alive(collector_pid)) {
+		fprintf(stderr, "collector health check failed (pid=%d)\n", (int)collector_pid);
 		(void)kill(collector_pid, SIGTERM);
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
@@ -743,12 +839,17 @@ static int do_status(const char *state_file, bool as_json)
 	bool has_state = false;
 	bool has_stats = false;
 	const char *note = "ok";
+	const char *status_label = "running";
+	unsigned int collector_alive = 0;
+	bool target_alive = false;
 
 	if(read_state_file(state_file, &state) == 0) {
 		has_state = true;
 		if(state.stats_file[0] != '\0') {
 			has_stats = (read_stats_file(state.stats_file, &stats) == 0);
 		}
+		collector_alive = pid_alive(state.collector_pid) ? 1U : 0U;
+		target_alive = state.target_pid > 0 ? pid_alive((pid_t)state.target_pid) : false;
 	}
 
 	fd = open_ioctl_fd();
@@ -767,8 +868,12 @@ static int do_status(const char *state_file, bool as_json)
 			       "\"dropped_ring_full\":%llu,\"dropped_not_ready\":%llu,"
 			       "\"skipped\":%llu,\"isolated\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
 			       "\"relay_mode\":%u,\"hybrid_threadlet_full_enable\":%u,\"kfunc_ready\":%u,"
-			       "\"relay_ready\":%u,\"threadlet_active_threads\":%u,"
-			       "\"dual_write_detected\":%u,\"hybrid_full_gate\":%u,\"notes\":\"%s\"}\n",
+			       "\"relay_ready\":%u,\"collector_alive\":%u,\"threadlet_active_threads\":%u,"
+			       "\"dual_write_detected\":%u,\"hybrid_full_gate\":%u,"
+			       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
+			       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
+			       "\"last_error_code\":%d,\"invariant_violation\":%u,"
+			       "\"notes\":\"%s\"}\n",
 			       kstatus.enabled,
 			       kstatus.mode,
 			       kstatus.target_pid,
@@ -786,12 +891,19 @@ static int do_status(const char *state_file, bool as_json)
 			       kstatus.hybrid_threadlet_full_enable,
 			       kstatus.kfunc_ready,
 			       kstatus.relay_ready,
+			       collector_alive,
 			       kstatus.threadlet_active_threads,
 			       kstatus.dual_write_detected,
 			       kstatus.hybrid_full_gate,
+			       (unsigned long long)kstatus.flush_event_exit,
+			       (unsigned long long)kstatus.flush_process_exit,
+			       (unsigned long long)kstatus.flush_stop,
+			       (unsigned long long)kstatus.flush_watermark,
+			       (int)kstatus.last_error_code,
+			       kstatus.invariant_violation,
 			       note);
 		} else {
-			printf("status=stopped enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu relay_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u relay_ready=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u notes=%s\n",
+			printf("status=stopped enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu relay_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u relay_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
 			       kstatus.enabled,
 			       kstatus.mode,
 			       kstatus.target_pid,
@@ -809,18 +921,33 @@ static int do_status(const char *state_file, bool as_json)
 			       kstatus.hybrid_threadlet_full_enable,
 			       kstatus.kfunc_ready,
 			       kstatus.relay_ready,
+			       collector_alive,
 			       kstatus.threadlet_active_threads,
 			       kstatus.dual_write_detected,
 			       kstatus.hybrid_full_gate,
+			       (unsigned long long)kstatus.flush_event_exit,
+			       (unsigned long long)kstatus.flush_process_exit,
+			       (unsigned long long)kstatus.flush_stop,
+			       (unsigned long long)kstatus.flush_watermark,
+			       (int)kstatus.last_error_code,
+			       kstatus.invariant_violation,
 			       note);
 		}
 		return 0;
 	}
 
-	if(!pid_alive(state.collector_pid)) {
-		note = "collector_dead";
-	} else if(!has_stats) {
+	if(!collector_alive) {
+		if(state.mode == NOD_HYBRID_MODE_TARGETED && !target_alive) {
+			note = "target_exited";
+			status_label = "target-exited";
+		} else {
+			note = "collector_dead";
+			status_label = "collector-dead";
+		}
+	} else if(!has_stats && !kstatus.hybrid_threadlet_full_enable) {
 		note = "stats_unavailable";
+	} else if(!has_stats && kstatus.hybrid_threadlet_full_enable) {
+		note = "ok_threadlet_full";
 	}
 
 	out_active_threads = (unsigned long long)kstatus.threadlet_active_threads;
@@ -834,7 +961,7 @@ static int do_status(const char *state_file, bool as_json)
 	out_attach_ok = (unsigned long long)kstatus.attach_ok;
 	out_attach_fail = (unsigned long long)kstatus.attach_fail;
 
-	if(out_seen == 0 && has_stats) {
+	if(out_seen == 0 && has_stats && !kstatus.hybrid_threadlet_full_enable) {
 		out_active_threads = stats.active_threads;
 		out_seen = stats.seen;
 		out_emitted = stats.emitted;
@@ -853,9 +980,13 @@ static int do_status(const char *state_file, bool as_json)
 		       "\"dropped_ring_full\":%llu,\"dropped_not_ready\":%llu,"
 		       "\"skipped\":%llu,\"isolated\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
 		       "\"relay_mode\":%u,\"hybrid_threadlet_full_enable\":%u,\"kfunc_ready\":%u,"
-		       "\"relay_ready\":%u,\"threadlet_active_threads\":%u,"
-		       "\"dual_write_detected\":%u,\"hybrid_full_gate\":%u,\"notes\":\"%s\"}\n",
-		       pid_alive(state.collector_pid) ? "running" : "collector-dead",
+		       "\"relay_ready\":%u,\"collector_alive\":%u,\"threadlet_active_threads\":%u,"
+		       "\"dual_write_detected\":%u,\"hybrid_full_gate\":%u,"
+		       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
+		       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
+		       "\"last_error_code\":%d,\"invariant_violation\":%u,"
+		       "\"notes\":\"%s\"}\n",
+		       status_label,
 		       kstatus.enabled,
 		       state.mode,
 		       state.target_pid,
@@ -874,13 +1005,20 @@ static int do_status(const char *state_file, bool as_json)
 		       kstatus.hybrid_threadlet_full_enable,
 		       kstatus.kfunc_ready,
 		       kstatus.relay_ready,
+		       collector_alive,
 		       kstatus.threadlet_active_threads,
 		       kstatus.dual_write_detected,
 		       kstatus.hybrid_full_gate,
+		       (unsigned long long)kstatus.flush_event_exit,
+		       (unsigned long long)kstatus.flush_process_exit,
+		       (unsigned long long)kstatus.flush_stop,
+		       (unsigned long long)kstatus.flush_watermark,
+		       (int)kstatus.last_error_code,
+		       kstatus.invariant_violation,
 		       note);
 	} else {
-		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu relay_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u relay_ready=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u notes=%s\n",
-		       pid_alive(state.collector_pid) ? "running" : "collector-dead",
+		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu relay_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u relay_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+		       status_label,
 		       kstatus.enabled,
 		       state.mode,
 		       state.target_pid,
@@ -899,9 +1037,16 @@ static int do_status(const char *state_file, bool as_json)
 		       kstatus.hybrid_threadlet_full_enable,
 		       kstatus.kfunc_ready,
 		       kstatus.relay_ready,
+		       collector_alive,
 		       kstatus.threadlet_active_threads,
 		       kstatus.dual_write_detected,
 		       kstatus.hybrid_full_gate,
+		       (unsigned long long)kstatus.flush_event_exit,
+		       (unsigned long long)kstatus.flush_process_exit,
+		       (unsigned long long)kstatus.flush_stop,
+		       (unsigned long long)kstatus.flush_watermark,
+		       (int)kstatus.last_error_code,
+		       kstatus.invariant_violation,
 		       note);
 	}
 	return 0;

@@ -40,6 +40,7 @@
 - `hybrid_full_gate=1`
 - `dual_write_detected=0`
 - `kfunc_ready=1` 且 `relay_ready=1`
+- `collector_alive=1`
 
 ## 3. 未通过门禁时允许的测试
 
