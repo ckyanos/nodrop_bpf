@@ -1,6 +1,6 @@
 # NODROP eBPF 迁移状态文档
 
-更新时间: 2026-04-09  
+更新时间: 2026-04-11  
 项目路径: `/root/bpf2/nodrop_bpf`
 
 ## 1. 目标与当前思路
@@ -258,6 +258,29 @@ cmake --build bpf/build --target nodrop -j2
   - 怎么验证
   - 哪些仍是妥协
   - 下一步是什么
+
+## 15. Strict 模式全局采集（2026-04-11）
+
+目标:
+- 把 `strict` 从“仅 `--pid` 定向”改为“支持全局采集”。
+
+已完成:
+- `bpf/user/nodrop.c` 的 strict 启动逻辑已改造:
+  - `--strict-thread-isolation-enable 1` + `--pid N` => 继续走定向 strict。
+  - `--strict-thread-isolation-enable 1` 且不传 `--pid` => 走全局 strict（扫描 `/proc/*/task/*`）。
+- strict 全局模式下会自动把采集器自身 pid 加入 `protected_pid_set`，避免采集器线程递归放大。
+- strict 全局模式下新增线程发现上限提示:
+  - 超过 `NOD_BPF_MAX_THREAD_RING_MAPS`（当前 16384）时，仅告警并截断，不会直接退出。
+
+验证:
+- 已执行 `make bpf -j4` 编译通过。
+- 已执行短时运行验证:
+  - `./build/bpf_framework/nodrop --live --thread-isolation-enable 1 --strict-thread-isolation-enable 1 --duration-sec 2`
+  - 启动日志显示: `strict thread isolation enabled globally (...)` 与 `strict mode scope: global`。
+
+注意:
+- strict 全局模式会为大量线程创建专属 ring+worker，系统开销显著高于 noiso/iso。
+- 在高 churn 场景（线程创建/退出很快）仍可能出现 `isolated`，原因是线程生命周期短于同步窗口。
 
 ## 15. Monitor 线重建（2026-04-08）
 
@@ -4498,3 +4521,120 @@ python3 /root/bpf2/nodrop_bpf/scripts/check_event_table_alignment.py
 
 - 若按“eBPF 化 NoDrop 的目标语义对齐”衡量：主线已较完整。
 - 若按“论文/源码机制 1:1 对齐”衡量：除 `threadlet` 外，上述 5 项仍是关键差距。
+
+## 103. NoDrop eBPF 困境诊断与改进路线（2026-04-12）
+
+### 103.1 本轮落地内容（已完成）
+
+已新增并跑通统一基准脚本（四采集器 + 三负载 + 主/扩展分层），产物目录:
+- `/root/bpf2/bench/unified_capture_sysdig_dump_v2/raw_runs.tsv`
+- `/root/bpf2/bench/unified_capture_sysdig_dump_v2/summary_primary.tsv`
+- `/root/bpf2/bench/unified_capture_sysdig_dump_v2/summary_extended.tsv`
+- `/root/bpf2/bench/unified_capture_sysdig_dump_v2/unified_merged.csv`
+- `/root/bpf2/bench/unified_capture_sysdig_dump_v2/invariant_violations.tsv`
+
+脚本要点（`scripts/tests/unified_capture_bench.py`）:
+- 支持 `sysdig(kmod/bpf)`、`nodrop_kmodule`、`nodrop_ebpf(noiso/iso/strict)`。
+- `strict` 固定标记 `comparability=targeted`，不再混入主表。
+- `sysdig` 统一走落盘采集（`-w`），并实现写文件错误重试。
+- 输出不变量违规清单（而不是静默掩盖）。
+- 运行结束自动清理 `.buf` 临时文件。
+
+### 103.2 与论文/kmod/sysdig/行业工具对照后的结论
+
+1) 核心差距仍在“执行模型”，不在“事件枚举”
+- 论文与原版强调 `threadlet + per-thread buffer + synchronous consume`。
+- 当前 eBPF 形态仍是“内核生产 + 用户态消费”的异步模型，最多做到语义逼近，无法 1:1 复刻 threadlet 注入链路。
+
+2) 线程隔离是“策略级”，还不是“机制同构级”
+- `noiso/iso/strict` 已可切换，且 `strict` 已单独标记为 targeted 结果。
+- 但 strict 仍不是论文中的 threadlet 同线程强同步消费模型。
+
+3) 当前统计口径仍存在可证性问题（关键）
+- `invariant_violations.tsv` 出现 3 条 `dropped_total<=driver_seen` 违规（均为 `nodrop_ebpf/noiso/io_super_producer_6s`）。
+- 这表明 `seen/emitted/dropped/skipped/isolated` 目前仍非严格互斥 outcome，不能直接用于“完整性率”论文级结论。
+
+4) `nodrop_kmodule` 映射在本轮数据中不可用
+- 本轮 `summary_primary.tsv` 里 `nodrop_kmodule` 三负载均为 `driver_seen=0/userspace_success=0`。
+- 这与历史跑数不一致，说明当前脚本口径/窗口与 `ctrl stat` 语义仍需重新对齐后再用于横向结论。
+
+5) benchmark 公平性相比旧版已有实质改进
+- `strict` 不再进入主表；
+- `sysdig` 统一落盘并重试写失败；
+- 输出已分层为 primary/extended + merged CSV，可复现可追踪。
+
+6) 与行业工具现实一致
+- Linux Audit/Falco/Tracee/sysdig 公开实践都把 drop 视为一等指标并做缓解，不提供“高压下无条件零丢失”保证。
+- 这与当前 eBPF 线观测一致：高压下可通过策略缓解，但未达机制级 no-drop。
+
+### 103.3 本轮基准关键信号（`summary_primary.tsv` / `summary_extended.tsv`）
+
+io 压测（`io_super_producer_6s`）:
+- `sysdig:kmod` `capture_success_ratio_median=0.937700`
+- `sysdig:bpf` `capture_success_ratio_median=0.903632`
+- `nodrop_ebpf:noiso` `capture_success_ratio_median=0.109685`（且出现 `dropped_total>driver_seen` 违规）
+- `nodrop_ebpf:iso` `capture_success_ratio_median=0.090049`
+- `nodrop_ebpf:strict(targeted)` `capture_success_ratio_median=1.0`，但 `driver_seen_median=43`（覆盖范围极窄，不能与 global 直接横比）
+
+nginx（`nginx_wrk_6s`）:
+- `nodrop_ebpf:noiso` 成功率接近 1（`0.999967`）
+- `nodrop_ebpf:iso` 约 `0.021989`
+- `nodrop_ebpf:strict(targeted)` 约 `0.017223`
+
+redis（`redis_benchmark_300k`）:
+- `nodrop_ebpf:noiso` 约 `0.967014`
+- `nodrop_ebpf:iso` 约 `0.006364`
+- `nodrop_ebpf:strict(targeted)` 约 `0.001024`
+
+结论:
+- 当前实现下，“隔离越强 -> 可见完整性越低”在 nginx/redis 上很明显；
+- `noiso` 在应用负载上可用性最高，但 io 高压下统计口径仍不可信。
+
+### 103.4 分阶段改进路线（执行版）
+
+P0（1 周，先修可证性）
+- 定义互斥 outcome：每事件仅落入 `emitted|dropped|isolated|skipped` 之一。
+- 统一四工具映射契约，禁止用推导值覆盖原始计数。
+- 验收:
+  - `userspace_success <= driver_seen`
+  - `dropped_total <= driver_seen`
+  - 比例字段全部在 `[0,1]`
+
+P1（1 周，benchmark 公平化 V2）
+- 固定四工具统一时长、统一 warmup/cooldown、统一负载参数。
+- `strict` 永久放扩展表（`targeted`），主表只保留 global。
+- 增强落盘健壮性（滚动/磁盘余量/写失败分类）。
+- 验收:
+  - 3 次重复全通过
+  - 无 `error writing to file`
+  - 主扩展分层自动校验通过
+
+P2（2-3 周，隔离机制升级）
+- 从“预算隔离”升级到“通道隔离 + 并行消费者”。
+- 固定 `TID -> channel` 映射，通道级独立背压指标。
+- 关键线程保底配额与普通线程软限额分离。
+- 验收:
+  - `io_super_producer_6s` 下 global 成功率显著提升
+  - 不再出现 strict 模式极端低成功率
+
+P3（2 周 PoC，自消费路线决策）
+- 路线 A：纯 eBPF 协作式自消费（最小侵入）。
+- 路线 B：hybrid（kmod threadlet + eBPF 可观测）。
+- 先落地 A，再对照 B，按“完整性-开销-运维复杂度”三轴选型。
+
+P4（并行，论文创新点补齐）
+- 自适应降级（背压驱动，而非静态 snaplen）。
+- 双平面（轻量控制面 + 按需全量数据面）。
+- 可恢复路径（短时 spill + 回放）降低瞬时背压损失。
+
+### 103.5 参考链接
+
+- NoDrop 论文（USENIX Security 2023）: https://www.usenix.org/system/files/usenixsecurity23-jiang-peng.pdf
+- NoDrop 摘要（arXiv）: https://arxiv.org/abs/2307.15895
+- Falco dropping troubleshooting: https://falco.org/docs/troubleshooting/dropping/
+- Falco dropped events: https://falco.org/docs/concepts/event-sources/kernel/dropped-events/
+- Linux audit userspace: https://github.com/linux-audit/audit-userspace
+- audit backlog limit: https://man7.org/linux/man-pages/man3/audit_set_backlog_limit.3.html
+- osquery process auditing: https://osquery.readthedocs.io/en/stable/deployment/process-auditing/
+- Tracee architecture: https://aquasecurity.github.io/tracee/v0.18/contributing/architecture/
+- Tracee caching events: https://aquasecurity.github.io/tracee/v0.8.1/deep-dive/caching-events/

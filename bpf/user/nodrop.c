@@ -27,7 +27,7 @@
 
 #define NOD_DEFAULT_STORE_PATH "/tmp/nodrop_bpf"
 #define NOD_PROTECTED_SET_MAX NOD_BPF_PROTECTED_SET_MAX
-#define NOD_THREAD_SYNC_INTERVAL_NS 500000000ULL
+#define NOD_THREAD_SYNC_INTERVAL_NS 100000000ULL
 #define NOD_THREAD_FINAL_DRAIN_MAX_ROUNDS 64
 #define NOD_DEFAULT_COOP_THREAD_RINGS_PIN "/sys/fs/bpf/nodrop_thread_rings"
 
@@ -106,6 +106,8 @@ struct nod_thread_isolation_ctx {
 	size_t capacity;
 	int thread_rings_fd;
 	uint32_t target_pid;
+	bool global_mode;
+	bool global_tid_cap_warned;
 };
 
 struct nod_runtime_stats {
@@ -638,6 +640,86 @@ static int list_process_tids(uint32_t pid, uint32_t *tids, size_t cap, size_t *o
 	return 0;
 }
 
+static int list_all_tids(uint32_t *tids, size_t cap, size_t *out_count, bool *truncated)
+{
+	DIR *proc_dir;
+	struct dirent *proc_entry;
+
+	if(!tids || !out_count || !truncated) {
+		return -1;
+	}
+
+	*out_count = 0;
+	*truncated = false;
+
+	proc_dir = opendir("/proc");
+	if(!proc_dir) {
+		fprintf(stderr, "failed to open /proc: %s\n", strerror(errno));
+		return -1;
+	}
+
+	while((proc_entry = readdir(proc_dir)) != NULL) {
+		unsigned long parsed_pid;
+		char *pid_endptr = NULL;
+		char task_dir[64];
+		DIR *task;
+		struct dirent *task_entry;
+
+		if(proc_entry->d_name[0] == '.') {
+			continue;
+		}
+
+		errno = 0;
+		parsed_pid = strtoul(proc_entry->d_name, &pid_endptr, 10);
+		if(errno != 0 || pid_endptr == proc_entry->d_name || *pid_endptr != '\0' ||
+		   parsed_pid == 0 || parsed_pid > UINT32_MAX) {
+			continue;
+		}
+
+		if(snprintf(task_dir, sizeof(task_dir), "/proc/%lu/task", parsed_pid) >=
+		   (int)sizeof(task_dir)) {
+			continue;
+		}
+
+		task = opendir(task_dir);
+		if(!task) {
+			if(errno == ENOENT || errno == ESRCH || errno == EACCES || errno == EPERM) {
+				continue;
+			}
+			fprintf(stderr, "failed to open %s: %s\n", task_dir, strerror(errno));
+			closedir(proc_dir);
+			return -1;
+		}
+
+		while((task_entry = readdir(task)) != NULL) {
+			unsigned long parsed_tid;
+			char *tid_endptr = NULL;
+
+			if(task_entry->d_name[0] == '.') {
+				continue;
+			}
+
+			errno = 0;
+			parsed_tid = strtoul(task_entry->d_name, &tid_endptr, 10);
+			if(errno != 0 || tid_endptr == task_entry->d_name || *tid_endptr != '\0' ||
+			   parsed_tid == 0 || parsed_tid > UINT32_MAX) {
+				continue;
+			}
+			if(*out_count >= cap) {
+				*truncated = true;
+				continue;
+			}
+			tids[*out_count] = (uint32_t)parsed_tid;
+			*out_count += 1;
+		}
+
+		closedir(task);
+	}
+
+	closedir(proc_dir);
+	return 0;
+}
+
 static bool tid_in_list(uint32_t tid, const uint32_t *tids, size_t count)
 {
 	for(size_t i = 0; i < count; ++i) {
@@ -653,6 +735,7 @@ static int sync_thread_isolation_channels(struct nod_thread_isolation_ctx *ctx,
 {
 	uint32_t *tids = NULL;
 	size_t tid_count = 0;
+	bool truncated = false;
 	int rc;
 
 	tids = calloc(NOD_BPF_MAX_THREAD_RING_MAPS, sizeof(*tids));
@@ -660,16 +743,29 @@ static int sync_thread_isolation_channels(struct nod_thread_isolation_ctx *ctx,
 		return -1;
 	}
 
-	rc = list_process_tids(ctx->target_pid,
-			       tids,
-			       NOD_BPF_MAX_THREAD_RING_MAPS,
-			       &tid_count);
-	if(rc == 1) {
-		while(ctx->count > 0) {
-			remove_thread_channel_at(ctx, ctx->count - 1);
+	if(ctx->global_mode) {
+		rc = list_all_tids(tids,
+				   NOD_BPF_MAX_THREAD_RING_MAPS,
+				   &tid_count,
+				   &truncated);
+		if(truncated && !ctx->global_tid_cap_warned) {
+			fprintf(stderr,
+				"strict global isolation reached thread cap=%u, extra tids are ignored\n",
+				NOD_BPF_MAX_THREAD_RING_MAPS);
+			ctx->global_tid_cap_warned = true;
 		}
-		free(tids);
-		return 1;
+	} else {
+		rc = list_process_tids(ctx->target_pid,
+				       tids,
+				       NOD_BPF_MAX_THREAD_RING_MAPS,
+				       &tid_count);
+		if(rc == 1) {
+			while(ctx->count > 0) {
+				remove_thread_channel_at(ctx, ctx->count - 1);
+			}
+			free(tids);
+			return 1;
+		}
 	}
 	if(rc != 0) {
 		free(tids);
@@ -703,6 +799,7 @@ static int sync_thread_isolation_channels(struct nod_thread_isolation_ctx *ctx,
 static int setup_strict_thread_isolation(struct nodrop_bpf *skel,
 					 struct nod_thread_isolation_ctx *ctx,
 					 uint32_t target_pid,
+					 bool global_mode,
 					 struct nod_event_sink *sink)
 {
 	int rc;
@@ -715,8 +812,9 @@ static int setup_strict_thread_isolation(struct nodrop_bpf *skel,
 	}
 
 	ctx->target_pid = target_pid;
+	ctx->global_mode = global_mode;
 	rc = sync_thread_isolation_channels(ctx, sink);
-	if(rc == 1) {
+	if(rc == 1 && !ctx->global_mode) {
 		fprintf(stderr, "target pid=%u exited before isolation setup\n", target_pid);
 		return -1;
 	}
@@ -724,14 +822,24 @@ static int setup_strict_thread_isolation(struct nodrop_bpf *skel,
 		return -1;
 	}
 	if(ctx->count == 0) {
-		fprintf(stderr, "no threads discovered under pid=%u\n", target_pid);
+		if(ctx->global_mode) {
+			fprintf(stderr, "no threads discovered for global strict isolation\n");
+		} else {
+			fprintf(stderr, "no threads discovered under pid=%u\n", target_pid);
+		}
 		return -1;
 	}
 
-	fprintf(stderr,
-		"strict thread isolation enabled for pid=%u (%zu thread channels)\n",
-		target_pid,
-		ctx->count);
+	if(ctx->global_mode) {
+		fprintf(stderr,
+			"strict thread isolation enabled globally (%zu thread channels)\n",
+			ctx->count);
+	} else {
+		fprintf(stderr,
+			"strict thread isolation enabled for pid=%u (%zu thread channels)\n",
+			target_pid,
+			ctx->count);
+	}
 	return 0;
 }
 
@@ -749,6 +857,8 @@ static void destroy_thread_isolation(struct nod_thread_isolation_ctx *ctx)
 	ctx->capacity = 0;
 	ctx->thread_rings_fd = -1;
 	ctx->target_pid = 0;
+	ctx->global_mode = false;
+	ctx->global_tid_cap_warned = false;
 }
 
 static int setup_cooperative_self_consume(struct nodrop_bpf *skel, const char *pin_path)
@@ -1143,7 +1253,7 @@ static void print_usage(const char *prog)
 		"  --thread-bucket-count N  number of hash buckets for noisy-thread sharding (default 64)\n"
 		"  --thread-bucket-budget-events N  per-bucket budget events per window (default 4000)\n"
 		"  --isolation-channels N  number of ringbuf channels for isolated output (default 1, max 8)\n"
-		"  --strict-thread-isolation-enable 0|1  enable per-thread dedicated ring channels when tracing external pid\n"
+		"  --strict-thread-isolation-enable 0|1  enable per-thread dedicated ring channels (with --pid: targeted; without --pid: global)\n"
 		"  --coop-self-consume-enable 0|1  cooperative mode: pin thread_rings for target process self-consumption\n"
 		"  --coop-thread-rings-pin PATH    bpffs pin path for thread_rings (default /sys/fs/bpf/nodrop_thread_rings)\n"
 		"  --thread-window-ms N      per-thread budget window in ms (default 1000)\n"
@@ -1171,6 +1281,7 @@ int main(int argc, char **argv)
 	struct nod_event_sink sink = {};
 	bool use_strict_thread_isolation = false;
 	bool use_coop_self_consume = false;
+	bool strict_global_mode = false;
 	bool coop_thread_rings_pinned = false;
 	size_t effective_protected_pid_count = 0;
 	size_t effective_protected_tid_count = 0;
@@ -1517,6 +1628,40 @@ int main(int argc, char **argv)
 	}
 
 	filter = resolve_filter_config(&runtime);
+	if(runtime.thread_isolation_enable && runtime.strict_thread_isolation_enable) {
+		if(filter.pid == (uint32_t)getpid()) {
+			fprintf(stderr,
+				"strict thread isolation disabled: self-tracing would recurse into worker threads\n");
+		} else if(runtime.coop_self_consume_enable) {
+			if(filter.pid == NOD_BPF_BOOTSTRAP_PID_UNSET) {
+				fprintf(stderr,
+					"cooperative mode requires --pid; falling back to strict global collection\n");
+				use_strict_thread_isolation = true;
+				strict_global_mode = true;
+			} else {
+				use_coop_self_consume = true;
+			}
+		} else {
+			use_strict_thread_isolation = true;
+			strict_global_mode = (filter.pid == NOD_BPF_BOOTSTRAP_PID_UNSET);
+		}
+	}
+	if(use_strict_thread_isolation && strict_global_mode) {
+		uint32_t self_pid = (uint32_t)getpid();
+
+		if(add_id_to_set(runtime.protected_pids,
+				 &runtime.protected_pid_count,
+				 NOD_PROTECTED_SET_MAX,
+				 self_pid,
+				 "--protected-pid(auto-self)") != 0) {
+			fprintf(stderr, "failed to protect nodrop collector pid=%u in strict global mode\n", self_pid);
+			err = -1;
+			goto cleanup;
+		}
+	}
+	runtime.strict_thread_isolation_enable =
+		(use_strict_thread_isolation || use_coop_self_consume) ? 1 : 0;
+	runtime.coop_self_consume_enable = use_coop_self_consume ? 1 : 0;
 	effective_protected_pid_count = runtime.protected_pid_count;
 	effective_protected_tid_count = runtime.protected_tid_count;
 	if(effective_protected_pid_count == 0 &&
@@ -1527,24 +1672,6 @@ int main(int argc, char **argv)
 	   filter.protected_tid != NOD_BPF_BOOTSTRAP_PID_UNSET) {
 		effective_protected_tid_count = 1;
 	}
-	if(runtime.thread_isolation_enable && runtime.strict_thread_isolation_enable) {
-		if(filter.pid == NOD_BPF_BOOTSTRAP_PID_UNSET) {
-			fprintf(stderr,
-				"strict thread isolation disabled: requires --pid (or --self)\n");
-		} else if(filter.pid == (uint32_t)getpid()) {
-			fprintf(stderr,
-				"strict thread isolation disabled: self-tracing would recurse into worker threads\n");
-		} else {
-			if(runtime.coop_self_consume_enable) {
-				use_coop_self_consume = true;
-			} else {
-				use_strict_thread_isolation = true;
-			}
-		}
-	}
-	runtime.strict_thread_isolation_enable =
-		(use_strict_thread_isolation || use_coop_self_consume) ? 1 : 0;
-	runtime.coop_self_consume_enable = use_coop_self_consume ? 1 : 0;
 
 	skel->rodata->target_pid = filter.pid;
 	skel->rodata->target_tid = filter.tid;
@@ -1587,7 +1714,8 @@ int main(int argc, char **argv)
 		}
 		coop_thread_rings_pinned = true;
 	} else if(use_strict_thread_isolation) {
-		err = setup_strict_thread_isolation(skel, &thread_iso, filter.pid, &sink);
+		err = setup_strict_thread_isolation(
+			skel, &thread_iso, filter.pid, strict_global_mode, &sink);
 		if(err) {
 			fprintf(stderr, "failed to setup strict thread isolation: %d\n", err);
 			goto cleanup;
@@ -1624,6 +1752,11 @@ int main(int argc, char **argv)
 	       runtime.coop_self_consume_enable,
 	       thread_iso.count,
 	       runtime.thread_window_ms);
+	if(use_strict_thread_isolation && strict_global_mode) {
+		fprintf(stderr, "strict mode scope: global\n");
+	} else if(use_strict_thread_isolation) {
+		fprintf(stderr, "strict mode scope: pid=%u\n", filter.pid);
+	}
 	while(!g_stop) {
 		if(use_coop_self_consume) {
 			if(filter.pid != NOD_BPF_BOOTSTRAP_PID_UNSET && !process_alive(filter.pid)) {
@@ -1631,7 +1764,7 @@ int main(int argc, char **argv)
 				err = 0;
 				break;
 			}
-			usleep(100000);
+			usleep(20000);
 		} else if(use_strict_thread_isolation) {
 			struct timespec sync_now = {};
 			int sync_rc = 0;
@@ -1639,7 +1772,7 @@ int main(int argc, char **argv)
 			if(thread_sync_interval_reached(&last_thread_sync_at, &sync_now)) {
 				sync_rc = sync_thread_isolation_channels(&thread_iso, &sink);
 				last_thread_sync_at = sync_now;
-				if(sync_rc == 1) {
+				if(sync_rc == 1 && !thread_iso.global_mode) {
 					fprintf(stderr,
 						"target pid=%u exited, stopping strict isolation loop\n",
 						filter.pid);
