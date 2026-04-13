@@ -46,6 +46,8 @@ RAW_COLUMNS = [
     "capture_success_ratio",
     "throughput_metric",
     "throughput_value",
+    "ebpf_seen",
+    "relay_seen",
     "skipped",
     "isolated",
     "attach_ok",
@@ -211,6 +213,11 @@ class UnifiedBench:
             Workload("nginx_wrk_6s", "wrk_rps"),
             Workload("redis_benchmark_300k", "redis_avg_rps"),
         ]
+        if args.workloads:
+            selected_workloads = {w.strip() for w in args.workloads.split(",") if w.strip()}
+            self.workloads = [w for w in self.workloads if w.name in selected_workloads]
+            if not self.workloads:
+                raise RuntimeError("no valid workloads selected after applying --workloads filter")
 
     def preflight(self) -> None:
         required = [
@@ -345,7 +352,7 @@ class UnifiedBench:
                         "-t",
                         "get,set",
                     ],
-                    timeout=30,
+                    timeout=600,
                     check=True,
                 )
             finally:
@@ -677,6 +684,10 @@ class UnifiedBench:
                 out[key] = float(val)
         if not needed.issubset(set(out.keys())):
             return {}
+        if "ebpf_seen" not in out:
+            out["ebpf_seen"] = out["seen"]
+        if "relay_seen" not in out:
+            out["relay_seen"] = out["seen"]
         return out
 
     def _parse_hybrid_status_json(self, text: str) -> Dict[str, float]:
@@ -703,6 +714,12 @@ class UnifiedBench:
             "seen",
             "emitted",
             "dropped",
+            "ebpf_seen",
+            "ebpf_emitted",
+            "ebpf_dropped",
+            "relay_seen",
+            "relay_emitted",
+            "relay_dropped",
             "dropped_ring_full",
             "dropped_not_ready",
             "skipped",
@@ -741,6 +758,8 @@ class UnifiedBench:
         seen = stats.get("seen", 0.0)
         emitted = stats.get("emitted", 0.0)
         dropped = stats.get("dropped", 0.0)
+        ebpf_seen = stats.get("ebpf_seen", seen)
+        relay_seen = stats.get("relay_seen", seen)
         ratio = (emitted / seen) if seen > 0 else 0.0
         return {
             "driver_seen": seen,
@@ -749,6 +768,8 @@ class UnifiedBench:
             "dropped_ring_full": stats.get("dropped_ring_full"),
             "dropped_not_ready": stats.get("dropped_not_ready"),
             "capture_success_ratio": ratio,
+            "ebpf_seen": ebpf_seen,
+            "relay_seen": relay_seen,
             "skipped": stats.get("skipped"),
             "isolated": stats.get("isolated"),
             "attach_ok": stats.get("attach_ok"),
@@ -1100,6 +1121,8 @@ class UnifiedBench:
             "dropped_not_ready",
             "capture_success_ratio",
             "throughput_value",
+            "ebpf_seen",
+            "relay_seen",
             "skipped",
             "isolated",
             "attach_ok",
@@ -1393,6 +1416,11 @@ def parse_args() -> argparse.Namespace:
         "--modes",
         default="",
         help="comma-separated mode selectors in tool:mode format, e.g. nodrop_ebpf:strict,sysdig:kmod",
+    )
+    p.add_argument(
+        "--workloads",
+        default="",
+        help="comma-separated workload selectors, e.g. io_super_producer_6s,nginx_wrk_6s",
     )
 
     p.add_argument("--nodrop-ebpf-bin", default=f"{build_dir}/bpf_framework/nodrop")

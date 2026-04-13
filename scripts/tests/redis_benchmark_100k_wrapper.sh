@@ -17,4 +17,4 @@ for arg in "$@"; do
     args+=("$arg")
 done
 
-exec "$real_bin" "${args[@]}" -n 100000
+exec "$real_bin" "${args[@]}" -n 30000

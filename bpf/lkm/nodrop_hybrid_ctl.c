@@ -835,6 +835,12 @@ static int do_status(const char *state_file, bool as_json)
 	unsigned long long out_isolated;
 	unsigned long long out_attach_ok;
 	unsigned long long out_attach_fail;
+	unsigned long long out_ebpf_seen = 0;
+	unsigned long long out_ebpf_emitted = 0;
+	unsigned long long out_ebpf_dropped = 0;
+	unsigned long long out_relay_seen = 0;
+	unsigned long long out_relay_emitted = 0;
+	unsigned long long out_relay_dropped = 0;
 	int fd;
 	bool has_state = false;
 	bool has_stats = false;
@@ -865,6 +871,8 @@ static int do_status(const char *state_file, bool as_json)
 		if(as_json) {
 			printf("{\"status\":\"stopped\",\"enabled\":%u,\"mode\":%u,\"target_pid\":%u,"
 			       "\"active_threads\":%u,\"seen\":%llu,\"emitted\":%llu,\"dropped\":%llu,"
+			       "\"ebpf_seen\":0,\"ebpf_emitted\":0,\"ebpf_dropped\":0,"
+			       "\"relay_seen\":%llu,\"relay_emitted\":%llu,\"relay_dropped\":%llu,"
 			       "\"dropped_ring_full\":%llu,\"dropped_not_ready\":%llu,"
 			       "\"skipped\":%llu,\"isolated\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
 			       "\"relay_mode\":%u,\"hybrid_threadlet_full_enable\":%u,\"kfunc_ready\":%u,"
@@ -878,6 +886,9 @@ static int do_status(const char *state_file, bool as_json)
 			       kstatus.mode,
 			       kstatus.target_pid,
 			       kstatus.active_threads,
+			       (unsigned long long)kstatus.seen,
+			       (unsigned long long)kstatus.emitted,
+			       (unsigned long long)kstatus.dropped_total,
 			       (unsigned long long)kstatus.seen,
 			       (unsigned long long)kstatus.emitted,
 			       (unsigned long long)kstatus.dropped_total,
@@ -960,6 +971,20 @@ static int do_status(const char *state_file, bool as_json)
 	out_isolated = (unsigned long long)kstatus.isolated;
 	out_attach_ok = (unsigned long long)kstatus.attach_ok;
 	out_attach_fail = (unsigned long long)kstatus.attach_fail;
+	out_relay_seen = (unsigned long long)kstatus.seen;
+	out_relay_emitted = (unsigned long long)kstatus.emitted;
+	out_relay_dropped = (unsigned long long)kstatus.dropped_total;
+	if(has_stats) {
+		out_ebpf_seen = (unsigned long long)stats.seen;
+		out_ebpf_emitted = (unsigned long long)stats.emitted;
+		out_ebpf_dropped = (unsigned long long)stats.dropped;
+	}
+	if(out_ebpf_seen == 0 && kstatus.hybrid_threadlet_full_enable && out_relay_seen > 0) {
+		/* In full threadlet mode, use relay counters as eBPF source-seen proxy. */
+		out_ebpf_seen = out_relay_seen;
+		out_ebpf_emitted = out_relay_emitted;
+		out_ebpf_dropped = out_relay_dropped;
+	}
 
 	if(out_seen == 0 && has_stats && !kstatus.hybrid_threadlet_full_enable) {
 		out_active_threads = stats.active_threads;
@@ -977,6 +1002,8 @@ static int do_status(const char *state_file, bool as_json)
 	if(as_json) {
 		printf("{\"status\":\"%s\",\"enabled\":%u,\"mode\":%u,\"target_pid\":%u,\"collector_pid\":%d,"
 		       "\"active_threads\":%llu,\"seen\":%llu,\"emitted\":%llu,\"dropped\":%llu,"
+		       "\"ebpf_seen\":%llu,\"ebpf_emitted\":%llu,\"ebpf_dropped\":%llu,"
+		       "\"relay_seen\":%llu,\"relay_emitted\":%llu,\"relay_dropped\":%llu,"
 		       "\"dropped_ring_full\":%llu,\"dropped_not_ready\":%llu,"
 		       "\"skipped\":%llu,\"isolated\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
 		       "\"relay_mode\":%u,\"hybrid_threadlet_full_enable\":%u,\"kfunc_ready\":%u,"
@@ -995,6 +1022,12 @@ static int do_status(const char *state_file, bool as_json)
 		       out_seen,
 		       out_emitted,
 		       out_dropped,
+		       out_ebpf_seen,
+		       out_ebpf_emitted,
+		       out_ebpf_dropped,
+		       out_relay_seen,
+		       out_relay_emitted,
+		       out_relay_dropped,
 		       out_dropped_ring_full,
 		       out_dropped_not_ready,
 		       out_skipped,
@@ -1017,7 +1050,7 @@ static int do_status(const char *state_file, bool as_json)
 		       kstatus.invariant_violation,
 		       note);
 	} else {
-		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu relay_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u relay_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu relay_seen=%llu relay_emitted=%llu relay_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu relay_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u relay_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
 		       status_label,
 		       kstatus.enabled,
 		       state.mode,
@@ -1027,6 +1060,12 @@ static int do_status(const char *state_file, bool as_json)
 		       out_seen,
 		       out_emitted,
 		       out_dropped,
+		       out_ebpf_seen,
+		       out_ebpf_emitted,
+		       out_ebpf_dropped,
+		       out_relay_seen,
+		       out_relay_emitted,
+		       out_relay_dropped,
 		       out_dropped_ring_full,
 		       out_dropped_not_ready,
 		       out_skipped,

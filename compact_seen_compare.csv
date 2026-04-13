@@ -1,0 +1,7 @@
+tool,mode,workload,ebpf_seen,relay_seen,driver_seen,userspace_success,dropped_total,capture_success_ratio,throughput_metric,throughput_value
+sysdig,kmod,io_super_producer_6s,,,488568.000000,480063.000000,0.000000,0.982592,io_ops_per_sec,55.333333
+sysdig,kmod,nginx_wrk_6s,,,827633.000000,809944.000000,0.000000,0.978627,wrk_rps,2298.950000
+sysdig,bpf,io_super_producer_6s,,,519695.000000,413982.000000,0.000000,0.796586,io_ops_per_sec,45.666667
+sysdig,bpf,nginx_wrk_6s,,,758008.000000,331775.000000,27796.000000,0.437693,wrk_rps,2334.290000
+nodrop_ebpf,hybrid_global,io_super_producer_6s,262210.000000,262210.000000,262210.000000,262210.000000,0.000000,1.000000,io_ops_per_sec,58.000000
+nodrop_ebpf,hybrid_global,nginx_wrk_6s,302828.000000,302828.000000,302828.000000,302828.000000,0.000000,1.000000,wrk_rps,2420.620000
