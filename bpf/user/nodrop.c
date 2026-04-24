@@ -1563,8 +1563,8 @@ static void print_usage(const char *prog)
 		"  --thread-bucket-budget-events N  per-bucket budget events per window (default 4000)\n"
 		"  --isolation-channels N  number of ringbuf channels for isolated output (default 1, max 8)\n"
 		"  --strict-thread-isolation-enable 0|1  enable per-thread dedicated ring channels (with --pid: targeted; without --pid: global)\n"
-		"  --hybrid-threadlet-full-enable 0|1   enable eBPF->kmodule relay-only path (no userspace event output, default 1)\n"
-		"  --hybrid-relay-ioctl PATH            hybrid relay ioctl path (default /proc/nodrop_hybrid)\n"
+		"  --hybrid-threadlet-full-enable 0|1   enable eBPF->kmodule kfunc path (no userspace event output, default 1)\n"
+		"  --hybrid-relay-ioctl PATH            legacy hybrid relay ioctl path (default /proc/nodrop_hybrid)\n"
 		"  --thread-sync-interval-ms N  strict mode thread discovery sync interval (default 100)\n"
 		"  --thread-ring-size-mb N   strict mode per-thread ring size in MiB (power-of-two, default 8)\n"
 		"  --coop-self-consume-enable 0|1  cooperative mode: pin thread_rings for target process self-consumption\n"
@@ -2015,17 +2015,8 @@ int main(int argc, char **argv)
 				"note: enforced nodrop naming (<tid>-<timestamp_us>.buf), --output is treated as a directory hint\n");
 		}
 	} else {
-		g_hybrid_relay_fd = open(runtime.hybrid_relay_ioctl_path, O_RDWR | O_CLOEXEC);
-		if(g_hybrid_relay_fd < 0) {
-			fprintf(stderr,
-				"failed to open hybrid relay ioctl path %s: %s\n",
-				runtime.hybrid_relay_ioctl_path,
-				strerror(errno));
-			return 1;
-		}
 		fprintf(stderr,
-			"hybrid threadlet-full relay enabled: forwarding eBPF events to %s\n",
-			runtime.hybrid_relay_ioctl_path);
+			"hybrid threadlet-full kfunc enabled: eBPF events submit directly to nodrop_hybrid module\n");
 	}
 	thread_iso.thread_rings_fd = -1;
 	thread_iso.tid_channel_fd = -1;
@@ -2124,11 +2115,7 @@ int main(int argc, char **argv)
 	}
 
 	if(runtime.hybrid_threadlet_full_enable) {
-		err = setup_isolation_ring_channels(skel, &rb, &runtime, NULL);
-		if(err) {
-			fprintf(stderr, "failed to create hybrid relay ring buffers: %d\n", err);
-			goto cleanup;
-		}
+		rb = NULL;
 	} else if(use_coop_self_consume) {
 		err = setup_cooperative_self_consume(skel, runtime.coop_thread_rings_pin_path);
 		if(err) {
@@ -2192,15 +2179,7 @@ int main(int argc, char **argv)
 				err = 0;
 				break;
 			}
-			err = ring_buffer__poll(rb, 250);
-			if(err == -EINTR) {
-				err = 0;
-				break;
-			}
-			if(err < 0) {
-				fprintf(stderr, "hybrid relay ring buffer poll failed: %d\n", err);
-				break;
-			}
+			usleep(20000);
 		} else if(use_coop_self_consume) {
 			if(filter.pid != NOD_BPF_BOOTSTRAP_PID_UNSET && !process_alive(filter.pid)) {
 				fprintf(stderr, "target pid=%u exited, stopping cooperative mode\n", filter.pid);
@@ -2293,7 +2272,7 @@ int main(int argc, char **argv)
 		}
 		if(runtime.hybrid_threadlet_full_enable) {
 			fprintf(stderr,
-				"hybrid-relay-final cb_seen=%llu submit_ok=%llu submit_fail=%llu\n",
+				"hybrid-kfunc-final relay_cb_seen=%llu relay_submit_ok=%llu relay_submit_fail=%llu\n",
 				(unsigned long long)g_hybrid_relay_cb_seen,
 				(unsigned long long)g_hybrid_relay_submit_ok,
 				(unsigned long long)g_hybrid_relay_submit_fail);

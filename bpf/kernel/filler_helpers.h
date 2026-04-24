@@ -4,6 +4,7 @@
 #include "helpers.h"
 #include "event_abi.h"
 #include "types.h"
+#include "hybrid_kfunc.h"
 
 struct nod_bpf_event_builder {
 	struct nod_event_hdr *hdr;
@@ -317,6 +318,53 @@ enum nod_bpf_emit_result {
 	NOD_BPF_EMIT_ISOLATED = 2,
 };
 
+static __always_inline unsigned long long
+nod_bpf_hybrid_submit_flags(const struct nod_event_hdr *hdr)
+{
+	if(!hdr) {
+		return 0;
+	}
+
+	if(hdr->type == NODE_SYSCALL_EXIT || hdr->type == NODE_SYSCALL_EXIT_GROUP) {
+		return NOD_BPF_THREADLET_SUBMIT_F_FROM_EXIT;
+	}
+	return 0;
+}
+
+static __always_inline enum nod_bpf_emit_result
+nod_bpf_emit_hybrid_kfunc(void *data, unsigned int event_size)
+{
+#ifdef NOD_BPF_HAVE_HYBRID_KFUNC
+	struct nod_event_hdr *hdr = data;
+	unsigned long long flags;
+	int rc;
+
+	if(!nod_hybrid_bpf_submit) {
+		nod_bpf_count_dropped_not_ready();
+		return NOD_BPF_EMIT_DROPPED;
+	}
+
+	flags = nod_bpf_hybrid_submit_flags(hdr);
+	rc = nod_hybrid_bpf_submit(data, event_size, flags);
+	if(rc == 0) {
+		nod_bpf_count_emitted();
+		return NOD_BPF_EMIT_OK;
+	}
+
+	if(rc == -NOD_BPF_KFUNC_ENOSPC) {
+		nod_bpf_count_dropped();
+	} else {
+		nod_bpf_count_dropped_not_ready();
+	}
+	return NOD_BPF_EMIT_DROPPED;
+#else
+	(void)data;
+	(void)event_size;
+	nod_bpf_count_dropped_not_ready();
+	return NOD_BPF_EMIT_DROPPED;
+#endif
+}
+
 static __always_inline long nod_bpf_emit_on_bucket_channel(uint32_t channel,
 							   void *data,
 							   unsigned int event_size)
@@ -350,19 +398,7 @@ static __always_inline enum nod_bpf_emit_result nod_bpf_emit_event_data(void *da
 	long rc;
 
 	if(nod_bpf_hybrid_threadlet_full_enabled()) {
-		/*
-		 * Hybrid threadlet-full mode uses ringbuf as a transport channel
-		 * to userspace relay, which forwards events to kmodule threadlet
-		 * data-plane. No userspace event output is allowed in this mode.
-		 */
-		uint32_t channel = nod_bpf_output_channel_for_tid(tid);
-		rc = nod_bpf_emit_on_bucket_channel(channel, data, event_size);
-		if(rc < 0) {
-			nod_bpf_count_dropped();
-			return NOD_BPF_EMIT_DROPPED;
-		}
-		nod_bpf_count_emitted();
-		return NOD_BPF_EMIT_OK;
+		return nod_bpf_emit_hybrid_kfunc(data, event_size);
 	}
 
 	if(nod_bpf_strict_thread_isolation_enabled()) {

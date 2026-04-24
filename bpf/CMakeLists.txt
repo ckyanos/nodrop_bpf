@@ -3,6 +3,13 @@
 cmake_minimum_required(VERSION 3.16)
 project(nodrop_bpf_framework)
 
+option(NOD_BPF_ENABLE_HYBRID_KFUNC
+  "Build BPF program with direct nodrop_hybrid kfunc submission path" ON)
+
+if(NOD_BPF_ENABLE_HYBRID_KFUNC AND NOT BPFOBJECT_CLANG_EXE)
+  find_program(BPFOBJECT_CLANG_EXE NAMES clang-18 clang)
+endif()
+
 # Tell cmake where to find BpfObject module
 list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/../tools/cmake)
 
@@ -76,6 +83,10 @@ find_package(BpfObject REQUIRED)
 set(BPF_KERNEL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/kernel)
 set(BPF_USER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/user)
 set(BPF_COMMON_DIR ${CMAKE_CURRENT_SOURCE_DIR}/common)
+set(NOD_BPF_EXTRA_CFLAGS)
+if(NOD_BPF_ENABLE_HYBRID_KFUNC)
+  list(APPEND NOD_BPF_EXTRA_CFLAGS -DNOD_BPF_ENABLE_HYBRID_KFUNC)
+endif()
 
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/lkm/kmodule
                  ${CMAKE_CURRENT_BINARY_DIR}/lkm_kmodule)

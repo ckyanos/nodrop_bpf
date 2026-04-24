@@ -28,6 +28,8 @@ set(HYBRID_KMODULE_SOURCES
 	nod_hybrid_runtime.h
 	nod_hybrid_trace.c
 	nod_hybrid_trace.h
+	nod_hybrid_kfunc.c
+	nod_hybrid_kfunc.h
 	../hybrid_abi.h
 	../threadlet_relay_abi.h
 	../../../include/ioctl.h

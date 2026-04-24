@@ -10,16 +10,93 @@
 
 ## 1. 当前主链路（现状）
 - 默认 `--live` 走 `hybrid_global`（`--hybrid-threadlet-full-enable=1`）。
-- 当前 Hybrid 路径为:
-  - `eBPF 采集 -> hybrid relay -> kmodule threadlet 风格消费/flush`
-- 运行依赖:
-  - `/proc/nodrop_hybrid`（需要加载 `nodrop_hybrid.ko`）
+- 当前代码目标路径已改为:
+  - `eBPF 纯采集 -> kfunc -> nodrop_hybrid kmodule threadlet 风格消费/flush`
+- 用户态 relay 数据面已从 hybrid-full 主路径移除:
+  - hybrid-full 不再通过 ringbuf 把事件搬到 userspace。
+  - userspace 不再打开 `/proc/nodrop_hybrid` 提交事件 ioctl。
+  - `/proc/nodrop_hybrid` 仍保留为 hybrid 控制面/状态面。
+- 当前 Ubuntu `5.15.0-139-generic` 运行时结论:
+  - 构建链路已打通，BPF object 可生成 `.ksyms`/kfunc extern BTF。
+  - `nodrop_hybrid.ko` 可加载，`/sys/kernel/btf/nodrop_hybrid` 可看到 `nod_hybrid_bpf_submit`。
+  - BPF load 仍被 verifier 拒绝:
+    - `kernel btf_id 118899 is not a function`
+  - 判定为当前 5.15 发行版内核缺少外部模块自定义 kfunc 注册/验证链路，不是项目源码或 clang 生成 `.ksyms` 的问题。
 
 关键文件:
 - 用户态主程序: `/root/bpf2/nodrop_bpf/bpf/user/nodrop.c`
 - Hybrid 控制: `/root/bpf2/nodrop_bpf/bpf/lkm/nodrop_hybrid_ctl.c`
 - Hybrid kmodule: `/root/bpf2/nodrop_bpf/bpf/lkm/`
+- BPF 侧 kfunc 声明: `/root/bpf2/nodrop_bpf/bpf/kernel/hybrid_kfunc.h`
+- kmodule 侧 kfunc submit: `/root/bpf2/nodrop_bpf/bpf/lkm/kmodule/nod_hybrid_kfunc.c`
 - monitor 兼容输出: `/root/bpf2/nodrop_bpf/bpf/user/monitor_compat.c`
+
+## 1.1 kfunc 支持边界
+- 如果坚持 `eBPF -> kmod` 直连，内核侧必须支持 BPF kfunc 机制，并且模块函数必须能被 verifier 识别为允许调用的 kfunc。
+- `EXPORT_SYMBOL_GPL()`、模块 BTF、`/sys/kernel/btf/<module>` 只能解决符号/BTF 可见性，不能替代 kfunc 注册/验证。
+- 当前 5.15 环境缺少的关键能力:
+  - `register_btf_kfunc_id_set`
+  - `BTF_KFUNCS_START`
+  - `BTF_ID_FLAGS`
+- 不升级/不替换正在运行内核 binary 的前提下，真正的 eBPF 直接调用 kmod 函数不可行；只能使用 relay/map 搬运或改成 kmodule 内采集。
+- 下一步建议切换到带模块 kfunc 注册支持的内核版本后，复用当前项目代码继续验证。
+
+## 1.2 当前项目环境构建
+当前已验证过的构建环境:
+- OS: Ubuntu focal 系
+- 当前内核: `5.15.0-139-generic`
+- 必要工具:
+  - `clang-18`
+  - `llvm-18`
+  - `llvm-18-tools`
+  - `llvm-18-dev`
+  - `linux-tools-$(uname -r)`
+  - `linux-tools-generic-hwe-20.04`
+  - `dwarves`/`pahole`
+- 项目 vendored 工具:
+  - `build/bpf_framework/bpftool/bootstrap/bpftool`，当前为 `bpftool v7.3.0 / libbpf v1.3`
+
+安装命令:
+```bash
+sudo apt-get update
+sudo apt-get install -y \
+  clang-18 llvm-18 llvm-18-tools llvm-18-dev \
+  linux-tools-$(uname -r) linux-tools-generic-hwe-20.04 \
+  dwarves
+```
+
+构建命令:
+```bash
+cd /root/bpf2/nodrop_bpf
+cmake -S . -B build
+make -C build bpf
+```
+
+构建开关:
+- `NOD_BPF_ENABLE_HYBRID_KFUNC=ON` 默认开启。
+- kfunc 模式要求 clang >= 18；否则 CMake 会报错。
+- 如需临时关闭 kfunc 直连构建:
+```bash
+cmake -S . -B build -DNOD_BPF_ENABLE_HYBRID_KFUNC=OFF
+make -C build bpf
+```
+
+切换到新内核后的验证步骤:
+```bash
+cd /root/bpf2/nodrop_bpf
+cmake -S . -B build
+make -C build bpf
+
+sudo rmmod nodrop_hybrid 2>/dev/null || true
+sudo insmod build/bpf_framework/lkm_kmodule/src/nodrop_hybrid.ko
+ls -l /sys/kernel/btf/nodrop_hybrid
+sudo ./build/bpf_framework/nodrop --live --self --duration-sec 1 --format text --hybrid-threadlet-full-enable 1
+```
+
+期望:
+- 不再出现 `kernel btf_id ... is not a function`。
+- hybrid-full 输出显示 `eBPF events submit directly to nodrop_hybrid module`。
+- `nodrop_hybrid_ctl status --json` 中 hybrid runtime 计数随事件变化。
 
 ## 2. 启动与模式
 - 快速启动脚本:
@@ -77,4 +154,3 @@ make bpf
 ls -l /proc/nodrop_hybrid
 ./bpf_framework/nodrop_hybrid_ctl status --json
 ```
-

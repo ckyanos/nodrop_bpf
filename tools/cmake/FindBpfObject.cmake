@@ -85,6 +85,14 @@ if(NOT BPFOBJECT_CLANG_EXE)
       if(${CLANG_VERSION_MAJOR_LT10})
         message(FATAL_ERROR "clang ${CLANG_VERSION} is too old for BPF CO-RE")
       endif()
+      if(NOD_BPF_ENABLE_HYBRID_KFUNC)
+        string(COMPARE LESS ${CLANG_VERSION_MAJOR} 18 CLANG_VERSION_MAJOR_LT18)
+        if(${CLANG_VERSION_MAJOR_LT18})
+          message(FATAL_ERROR
+            "clang ${CLANG_VERSION} is too old for BPF kfunc extern BTF; "
+            "install clang-18 or configure with -DNOD_BPF_ENABLE_HYBRID_KFUNC=OFF")
+        endif()
+      endif()
 
       message(STATUS "Found clang version: ${CLANG_VERSION}")
     else()
@@ -165,6 +173,7 @@ macro(bpf_object name input)
   # Build BPF object file
   add_custom_command(OUTPUT ${BPF_O_FILE}
     COMMAND ${BPFOBJECT_CLANG_EXE} -g -O2 -target bpf -D__TARGET_ARCH_${ARCH}
+            ${NOD_BPF_EXTRA_CFLAGS}
             ${CLANG_SYSTEM_INCLUDES} -I${GENERATED_VMLINUX_DIR}
             -isystem ${LIBBPF_INCLUDE_DIRS} -c ${BPF_C_FILE} -o ${BPF_O_FILE}
     COMMAND_EXPAND_LISTS
