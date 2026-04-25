@@ -1,6 +1,9 @@
 #include <linux/errno.h>
 #include <linux/export.h>
+#include <linux/btf.h>
+#include <linux/btf_ids.h>
 #include <linux/kernel.h>
+#include <linux/module.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 
@@ -21,21 +24,26 @@ struct nod_bpf_raw_event_hdr {
 	u32 magic;
 };
 
+BTF_SET8_START(nod_hybrid_kfunc_ids)
+BTF_ID_FLAGS(func, nod_hybrid_bpf_submit)
+BTF_SET8_END(nod_hybrid_kfunc_ids)
+
+static const struct btf_kfunc_id_set nod_hybrid_kfunc_set = {
+	.owner = THIS_MODULE,
+	.set = &nod_hybrid_kfunc_ids,
+};
+
 int nod_hybrid_kfunc_register(void)
 {
-	/*
-	 * This source exports the BTF-visible submit entry. Kernels with module
-	 * kfunc registration support can wire this symbol into a BTF kfunc set
-	 * here; older 5.15 headers used by this tree do not expose that API.
-	 */
-	return 0;
+	return register_btf_kfunc_id_set(BPF_PROG_TYPE_TRACING,
+					 &nod_hybrid_kfunc_set);
 }
 
 void nod_hybrid_kfunc_unregister(void)
 {
 }
 
-__visible noinline int nod_hybrid_bpf_submit(const void *data, u32 data__sz, u64 flags)
+__bpf_kfunc int nod_hybrid_bpf_submit(const void *data, u32 data__sz, u64 flags)
 {
 	const struct nod_bpf_raw_event_hdr *raw = data;
 	const u16 *arg_lens;

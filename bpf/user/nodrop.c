@@ -25,6 +25,7 @@
 
 #include "monitor_compat.h"
 #include "nodrop.skel.h"
+#include "../../include/ioctl.h"
 #include "../common/shared_defs.h"
 #include "../lkm/threadlet_relay_abi.h"
 #include "../lkm/hybrid_abi.h"
@@ -32,13 +33,13 @@
 #define NOD_DEFAULT_STORE_PATH "/tmp/nodrop_bpf"
 #define NOD_PROTECTED_SET_MAX NOD_BPF_PROTECTED_SET_MAX
 #define NOD_THREAD_FINAL_DRAIN_MAX_ROUNDS 64
-#define NOD_DEFAULT_COOP_THREAD_RINGS_PIN "/sys/fs/bpf/nodrop_thread_rings"
 #define NOD_DEFAULT_THREAD_SYNC_INTERVAL_MS 100U
 #define NOD_DEFAULT_THREAD_RING_SIZE_MB (NOD_BPF_THREAD_RINGBUF_BYTES >> 20)
 #define NOD_MAX_THREAD_RING_SIZE_MB 1024U
 
 static volatile sig_atomic_t g_stop;
 static int g_hybrid_relay_fd = -1;
+static int g_hybrid_ctl_fd = -1;
 static uint64_t g_hybrid_relay_cb_seen = 0;
 static uint64_t g_hybrid_relay_submit_ok = 0;
 static uint64_t g_hybrid_relay_submit_fail = 0;
@@ -75,7 +76,6 @@ struct nod_runtime_config {
 	uint32_t strict_thread_isolation_enable;
 	uint32_t hybrid_threadlet_full_enable;
 	bool hybrid_relay_only;
-	uint32_t coop_self_consume_enable;
 	uint32_t thread_window_ms;
 	uint32_t thread_sync_interval_ms;
 	uint32_t thread_ring_size_mb;
@@ -85,7 +85,6 @@ struct nod_runtime_config {
 	enum nod_monitor_data_format data_format;
 	const char *output_path;
 	const char *stats_file_path;
-	const char *coop_thread_rings_pin_path;
 	const char *hybrid_relay_ioctl_path;
 };
 
@@ -140,6 +139,11 @@ struct nod_runtime_stats {
 	uint64_t dropped_not_ready;
 	uint64_t skipped;
 	uint64_t isolated;
+	uint64_t drop_build_fail;
+	uint64_t drop_submit_enospc;
+	uint64_t drop_submit_not_ready;
+	uint64_t drop_output_full;
+	uint64_t fallback_exit_regs;
 };
 
 struct nod_percpu_stats {
@@ -150,6 +154,11 @@ struct nod_percpu_stats {
 	uint64_t dropped_not_ready;
 	uint64_t skipped;
 	uint64_t isolated;
+	uint64_t drop_build_fail;
+	uint64_t drop_submit_enospc;
+	uint64_t drop_submit_not_ready;
+	uint64_t drop_output_full;
+	uint64_t fallback_exit_regs;
 };
 
 static int handle_event(void *ctx, void *data, size_t data_sz);
@@ -157,8 +166,6 @@ static int submit_hybrid_event_to_kmod(const void *data, size_t data_sz);
 static int sync_thread_isolation_channels(struct nod_thread_isolation_ctx *ctx,
 					  struct nod_event_sink *sink);
 static void destroy_thread_isolation(struct nod_thread_isolation_ctx *ctx);
-static int setup_cooperative_self_consume(struct nodrop_bpf *skel, const char *pin_path);
-static int unpin_cooperative_self_consume(struct nodrop_bpf *skel, const char *pin_path);
 static int final_drain_thread_channel(struct nod_thread_channel *channel);
 
 static int libbpf_print_fn(enum libbpf_print_level level, const char *format, va_list args)
@@ -1039,42 +1046,6 @@ static void destroy_thread_isolation(struct nod_thread_isolation_ctx *ctx)
 	ctx->global_tid_cap_warned = false;
 }
 
-static int setup_cooperative_self_consume(struct nodrop_bpf *skel, const char *pin_path)
-{
-	if(!skel || !pin_path || pin_path[0] == '\0') {
-		return -1;
-	}
-
-	(void)unlink(pin_path);
-	if(bpf_map__pin(skel->maps.thread_rings, pin_path) != 0) {
-		fprintf(stderr,
-			"failed to pin thread_rings map at %s: %s\n",
-			pin_path,
-			strerror(errno));
-		return -1;
-	}
-
-	fprintf(stderr, "cooperative self-consume pin path: %s\n", pin_path);
-	return 0;
-}
-
-static int unpin_cooperative_self_consume(struct nodrop_bpf *skel, const char *pin_path)
-{
-	if(!skel || !pin_path || pin_path[0] == '\0') {
-		return 0;
-	}
-	if(bpf_map__unpin(skel->maps.thread_rings, pin_path) != 0) {
-		if(errno != ENOENT) {
-			fprintf(stderr,
-				"failed to unpin thread_rings map %s: %s\n",
-				pin_path,
-				strerror(errno));
-		}
-		return -1;
-	}
-	return 0;
-}
-
 static struct nod_filter_config resolve_filter_config(const struct nod_runtime_config *runtime)
 {
 	struct nod_filter_config config = {
@@ -1327,6 +1298,65 @@ static int submit_hybrid_event_to_kmod(const void *data, size_t data_sz)
 	return 0;
 }
 
+static int start_hybrid_threadlet_full_runtime(const struct nod_runtime_config *runtime,
+					       const struct nod_filter_config *filter)
+{
+	struct nod_hybrid_enable_req req = {};
+	int fd;
+
+	if(!runtime || !filter) {
+		return -EINVAL;
+	}
+
+	fd = open(runtime->hybrid_relay_ioctl_path, O_RDWR);
+	if(fd < 0) {
+		fprintf(stderr,
+			"failed to open hybrid control path %s: %s\n",
+			runtime->hybrid_relay_ioctl_path,
+			strerror(errno));
+		return -errno;
+	}
+
+	req.mode = filter->pid == NOD_BPF_BOOTSTRAP_PID_UNSET ? NOD_HYBRID_MODE_GLOBAL
+							       : NOD_HYBRID_MODE_TARGETED;
+	req.target_pid = filter->pid == NOD_BPF_BOOTSTRAP_PID_UNSET ? 0 : filter->pid;
+	req.ring_size_mb = runtime->thread_ring_size_mb;
+	req.max_channels = runtime->isolation_channels ? runtime->isolation_channels : 1;
+	req.relay_mode = NOD_HYBRID_RELAY_MODE_THREADLET_FULL;
+	req.hybrid_threadlet_full_enable = 1;
+	req.flags = NOD_HYBRID_FLAG_THREADLET_FULL | NOD_HYBRID_FLAG_NO_FALLBACK |
+		    NOD_HYBRID_FLAG_NO_DUAL_WRITE;
+	snprintf(req.bpffs_dir, sizeof(req.bpffs_dir), "%s", "/sys/fs/bpf/nodrop_hybrid");
+
+	if(ioctl(fd, NOD_IOCTL_HYBRID_ENABLE, &req) != 0) {
+		int saved = errno;
+		fprintf(stderr, "failed to enable nodrop_hybrid runtime: %s\n", strerror(saved));
+		close(fd);
+		return -saved;
+	}
+	if(ioctl(fd, NOD_IOCTL_START_RECORDING) != 0) {
+		int saved = errno;
+		fprintf(stderr, "failed to start nodrop_hybrid recording: %s\n", strerror(saved));
+		(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE);
+		close(fd);
+		return -saved;
+	}
+
+	g_hybrid_ctl_fd = fd;
+	return 0;
+}
+
+static void stop_hybrid_threadlet_full_runtime(void)
+{
+	if(g_hybrid_ctl_fd < 0) {
+		return;
+	}
+	(void)ioctl(g_hybrid_ctl_fd, NOD_IOCTL_STOP_RECORDING);
+	(void)ioctl(g_hybrid_ctl_fd, NOD_IOCTL_HYBRID_DISABLE);
+	close(g_hybrid_ctl_fd);
+	g_hybrid_ctl_fd = -1;
+}
+
 static int elapsed_reached(uint32_t duration_sec, const struct timespec *started_at)
 {
 	struct timespec now;
@@ -1431,6 +1461,11 @@ static int read_runtime_stats(struct nodrop_bpf *skel, struct nod_runtime_stats 
 	out->dropped_not_ready = 0;
 	out->skipped = 0;
 	out->isolated = 0;
+	out->drop_build_fail = 0;
+	out->drop_submit_enospc = 0;
+	out->drop_submit_not_ready = 0;
+	out->drop_output_full = 0;
+	out->fallback_exit_regs = 0;
 	for(int i = 0; i < ncpus; ++i) {
 		out->seen += values[i].seen;
 		out->emitted += values[i].emitted;
@@ -1439,6 +1474,11 @@ static int read_runtime_stats(struct nodrop_bpf *skel, struct nod_runtime_stats 
 		out->dropped_not_ready += values[i].dropped_not_ready;
 		out->skipped += values[i].skipped;
 		out->isolated += values[i].isolated;
+		out->drop_build_fail += values[i].drop_build_fail;
+		out->drop_submit_enospc += values[i].drop_submit_enospc;
+		out->drop_submit_not_ready += values[i].drop_submit_not_ready;
+		out->drop_output_full += values[i].drop_output_full;
+		out->fallback_exit_regs += values[i].fallback_exit_regs;
 	}
 	outcome_total = out->emitted + out->dropped + out->skipped + out->isolated;
 	if(out->seen < outcome_total) {
@@ -1508,6 +1548,15 @@ static int write_runtime_stats_file(const char *path,
 		(unsigned long long)stats->dropped_not_ready);
 	fprintf(fp, "skipped=%llu\n", (unsigned long long)stats->skipped);
 	fprintf(fp, "isolated=%llu\n", (unsigned long long)stats->isolated);
+	fprintf(fp, "drop_build_fail=%llu\n", (unsigned long long)stats->drop_build_fail);
+	fprintf(fp,
+		"drop_submit_enospc=%llu\n",
+		(unsigned long long)stats->drop_submit_enospc);
+	fprintf(fp,
+		"drop_submit_not_ready=%llu\n",
+		(unsigned long long)stats->drop_submit_not_ready);
+	fprintf(fp, "drop_output_full=%llu\n", (unsigned long long)stats->drop_output_full);
+	fprintf(fp, "fallback_exit_regs=%llu\n", (unsigned long long)stats->fallback_exit_regs);
 	fprintf(fp, "attach_ok=%llu\n", (unsigned long long)attach_ok);
 	fprintf(fp, "attach_fail=%llu\n", (unsigned long long)attach_fail);
 	fprintf(fp, "active_threads=%llu\n", (unsigned long long)active_threads);
@@ -1528,7 +1577,7 @@ static void print_runtime_stats(FILE *out,
 				uint64_t active_threads)
 {
 	fprintf(out,
-		"%s stats seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu active_threads=%llu\n",
+		"%s stats seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu drop_build_fail=%llu drop_submit_enospc=%llu drop_submit_not_ready=%llu drop_output_full=%llu fallback_exit_regs=%llu attach_ok=%llu attach_fail=%llu active_threads=%llu\n",
 		tag,
 		(unsigned long long)stats->seen,
 		(unsigned long long)stats->emitted,
@@ -1537,6 +1586,11 @@ static void print_runtime_stats(FILE *out,
 		(unsigned long long)stats->dropped_not_ready,
 		(unsigned long long)stats->skipped,
 		(unsigned long long)stats->isolated,
+		(unsigned long long)stats->drop_build_fail,
+		(unsigned long long)stats->drop_submit_enospc,
+		(unsigned long long)stats->drop_submit_not_ready,
+		(unsigned long long)stats->drop_output_full,
+		(unsigned long long)stats->fallback_exit_regs,
 		(unsigned long long)attach_ok,
 		(unsigned long long)attach_fail,
 		(unsigned long long)active_threads);
@@ -1545,7 +1599,7 @@ static void print_runtime_stats(FILE *out,
 static void print_usage(const char *prog)
 {
 	fprintf(stderr,
-		"Usage: %s --live [--self] [--pid N] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--data-format text-plain|raw] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--hybrid-threadlet-full-enable 0|1] [--hybrid-relay-ioctl PATH] [--thread-sync-interval-ms N] [--thread-ring-size-mb N] [--coop-self-consume-enable 0|1] [--coop-thread-rings-pin PATH] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH] [--format text|jsonl] [--output PATH]\n"
+		"Usage: %s --live [--self] [--pid N] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--data-format text-plain|raw] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--hybrid-threadlet-full-enable 0|1] [--hybrid-relay-ioctl PATH] [--thread-sync-interval-ms N] [--thread-ring-size-mb N] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH] [--format text|jsonl] [--output PATH]\n"
 		"  --live             load/attach eBPF and start ringbuf consumer\n"
 		"  --self             trace only this nodrop process\n"
 		"  --pid N            trace only target pid\n"
@@ -1567,8 +1621,6 @@ static void print_usage(const char *prog)
 		"  --hybrid-relay-ioctl PATH            legacy hybrid relay ioctl path (default /proc/nodrop_hybrid)\n"
 		"  --thread-sync-interval-ms N  strict mode thread discovery sync interval (default 100)\n"
 		"  --thread-ring-size-mb N   strict mode per-thread ring size in MiB (power-of-two, default 8)\n"
-		"  --coop-self-consume-enable 0|1  cooperative mode: pin thread_rings for target process self-consumption\n"
-		"  --coop-thread-rings-pin PATH    bpffs pin path for thread_rings (default /sys/fs/bpf/nodrop_thread_rings)\n"
 		"  --thread-window-ms N      per-thread budget window in ms (default 1000)\n"
 		"  --duration-sec N   auto-stop after N seconds (0 means no limit)\n"
 		"  --stats-interval-sec N  print runtime stats every N seconds (0 to disable)\n"
@@ -1594,9 +1646,7 @@ int main(int argc, char **argv)
 	struct timespec last_thread_sync_at = {};
 	struct nod_event_sink sink = {};
 	bool use_strict_thread_isolation = false;
-	bool use_coop_self_consume = false;
 	bool strict_global_mode = false;
-	bool coop_thread_rings_pinned = false;
 	size_t effective_protected_pid_count = 0;
 	size_t effective_protected_tid_count = 0;
 	int err = 0;
@@ -1624,8 +1674,6 @@ int main(int argc, char **argv)
 	runtime.hybrid_threadlet_full_enable =
 		parse_env_u32("NODROP_HYBRID_THREADLET_FULL_ENABLE",
 			      NOD_BPF_DEFAULT_HYBRID_THREADLET_FULL_ENABLE);
-	runtime.coop_self_consume_enable =
-		parse_env_u32("NODROP_COOP_SELF_CONSUME_ENABLE", 0);
 	runtime.thread_sync_interval_ms =
 		parse_env_u32("NODROP_THREAD_SYNC_INTERVAL_MS",
 			      NOD_DEFAULT_THREAD_SYNC_INTERVAL_MS);
@@ -1638,10 +1686,6 @@ int main(int argc, char **argv)
 	runtime.hybrid_relay_ioctl_path = getenv("NODROP_HYBRID_RELAY_IOCTL");
 	if(!runtime.hybrid_relay_ioctl_path || runtime.hybrid_relay_ioctl_path[0] == '\0') {
 		runtime.hybrid_relay_ioctl_path = NOD_HYBRID_IOCTL_PATH;
-	}
-	runtime.coop_thread_rings_pin_path = getenv("NODROP_COOP_THREAD_RINGS_PIN");
-	if(!runtime.coop_thread_rings_pin_path || runtime.coop_thread_rings_pin_path[0] == '\0') {
-		runtime.coop_thread_rings_pin_path = NOD_DEFAULT_COOP_THREAD_RINGS_PIN;
 	}
 	runtime.thread_window_ms = parse_env_u32("NODROP_THREAD_WINDOW_MS", 1000);
 	{
@@ -1816,19 +1860,6 @@ int main(int argc, char **argv)
 					 &runtime.thread_ring_size_mb) != 0) {
 				return 2;
 			}
-		} else if(strcmp(argv[i], "--coop-self-consume-enable") == 0) {
-			if(i + 1 >= argc ||
-			   parse_cli_u32("--coop-self-consume-enable",
-					 argv[++i],
-					 &runtime.coop_self_consume_enable) != 0) {
-				return 2;
-			}
-		} else if(strcmp(argv[i], "--coop-thread-rings-pin") == 0) {
-			if(i + 1 >= argc) {
-				fprintf(stderr, "missing value for --coop-thread-rings-pin\n");
-				return 2;
-			}
-			runtime.coop_thread_rings_pin_path = argv[++i];
 		} else if(strcmp(argv[i], "--thread-window-ms") == 0) {
 			if(i + 1 >= argc ||
 			   parse_cli_u32("--thread-window-ms", argv[++i], &runtime.thread_window_ms) != 0) {
@@ -1943,12 +1974,6 @@ int main(int argc, char **argv)
 			runtime.hybrid_threadlet_full_enable);
 		return 2;
 	}
-	if(runtime.coop_self_consume_enable > 1) {
-		fprintf(stderr,
-			"invalid cooperative self-consume enable: %u (expected 0 or 1)\n",
-			runtime.coop_self_consume_enable);
-		return 2;
-	}
 	if(runtime.thread_sync_interval_ms == 0) {
 		fprintf(stderr, "invalid thread sync interval ms: 0 (expected >=1)\n");
 		return 2;
@@ -1966,10 +1991,6 @@ int main(int argc, char **argv)
 			runtime.thread_ring_size_mb);
 		return 2;
 	}
-	if(!runtime.coop_thread_rings_pin_path || runtime.coop_thread_rings_pin_path[0] == '\0') {
-		fprintf(stderr, "invalid coop thread rings pin path\n");
-		return 2;
-	}
 	if(runtime.stats_file_path && runtime.stats_file_path[0] == '\0') {
 		fprintf(stderr, "invalid stats file path\n");
 		return 2;
@@ -1980,11 +2001,9 @@ int main(int argc, char **argv)
 	}
 	if(runtime.hybrid_threadlet_full_enable) {
 		use_strict_thread_isolation = false;
-		use_coop_self_consume = false;
 		strict_global_mode = false;
 		runtime.thread_isolation_enable = 0;
 		runtime.strict_thread_isolation_enable = 0;
-		runtime.coop_self_consume_enable = 0;
 		runtime.hybrid_relay_only = true;
 	}
 
@@ -2039,15 +2058,6 @@ int main(int argc, char **argv)
 		if(filter.pid == (uint32_t)getpid()) {
 			fprintf(stderr,
 				"strict thread isolation disabled: self-tracing would recurse into worker threads\n");
-		} else if(runtime.coop_self_consume_enable) {
-			if(filter.pid == NOD_BPF_BOOTSTRAP_PID_UNSET) {
-				fprintf(stderr,
-					"cooperative mode requires --pid; falling back to strict global collection\n");
-				use_strict_thread_isolation = true;
-				strict_global_mode = true;
-			} else {
-				use_coop_self_consume = true;
-			}
 		} else {
 			use_strict_thread_isolation = true;
 			strict_global_mode = (filter.pid == NOD_BPF_BOOTSTRAP_PID_UNSET);
@@ -2066,9 +2076,7 @@ int main(int argc, char **argv)
 			goto cleanup;
 		}
 	}
-	runtime.strict_thread_isolation_enable =
-		(use_strict_thread_isolation || use_coop_self_consume) ? 1 : 0;
-	runtime.coop_self_consume_enable = use_coop_self_consume ? 1 : 0;
+	runtime.strict_thread_isolation_enable = use_strict_thread_isolation ? 1 : 0;
 	effective_protected_pid_count = runtime.protected_pid_count;
 	effective_protected_tid_count = runtime.protected_tid_count;
 	if(effective_protected_pid_count == 0 &&
@@ -2108,6 +2116,13 @@ int main(int argc, char **argv)
 		goto cleanup;
 	}
 
+	if(runtime.hybrid_threadlet_full_enable) {
+		err = start_hybrid_threadlet_full_runtime(&runtime, &filter);
+		if(err) {
+			goto cleanup;
+		}
+	}
+
 	err = nodrop_bpf__attach(skel);
 	if(err) {
 		fprintf(stderr, "failed to attach nodrop skeleton: %d\n", err);
@@ -2116,13 +2131,6 @@ int main(int argc, char **argv)
 
 	if(runtime.hybrid_threadlet_full_enable) {
 		rb = NULL;
-	} else if(use_coop_self_consume) {
-		err = setup_cooperative_self_consume(skel, runtime.coop_thread_rings_pin_path);
-		if(err) {
-			fprintf(stderr, "failed to setup cooperative self-consume mode: %d\n", err);
-			goto cleanup;
-		}
-		coop_thread_rings_pinned = true;
 	} else if(use_strict_thread_isolation) {
 		err = setup_strict_thread_isolation(
 			skel, &thread_iso, filter.pid, strict_global_mode, &sink);
@@ -2141,7 +2149,7 @@ int main(int argc, char **argv)
 	(void)clock_gettime(CLOCK_MONOTONIC, &started_at);
 	last_stats_at = started_at;
 	last_thread_sync_at = started_at;
-	printf("nodrop eBPF framework running, pid filter=%u tid filter=%u uid filter=%u protected-pid(first)=%u protected-tid(first)=%u protected-pid-count=%zu protected-tid-count=%zu snaplen=%u drop-policy=%s thread-isolation=%u budget=%u reserved=%u buckets=%u bucket-budget=%u channels=%u strict=%u coop=%u managed-thread-channels=%zu window-ms=%u strict-sync-ms=%u thread-ring-mb=%u\n",
+	printf("nodrop eBPF framework running, pid filter=%u tid filter=%u uid filter=%u protected-pid(first)=%u protected-tid(first)=%u protected-pid-count=%zu protected-tid-count=%zu snaplen=%u drop-policy=%s thread-isolation=%u budget=%u reserved=%u buckets=%u bucket-budget=%u channels=%u strict=%u managed-thread-channels=%zu window-ms=%u strict-sync-ms=%u thread-ring-mb=%u\n",
 	       filter.pid,
 	       filter.tid,
 	       filter.uid,
@@ -2159,7 +2167,6 @@ int main(int argc, char **argv)
 	       runtime.thread_bucket_budget_events,
 	       runtime.isolation_channels,
 	       runtime.strict_thread_isolation_enable,
-	       runtime.coop_self_consume_enable,
 	       thread_iso.count,
 	       runtime.thread_window_ms,
 	       runtime.thread_sync_interval_ms,
@@ -2176,13 +2183,6 @@ int main(int argc, char **argv)
 		if(runtime.hybrid_threadlet_full_enable) {
 			if(filter.pid != NOD_BPF_BOOTSTRAP_PID_UNSET && !process_alive(filter.pid)) {
 				fprintf(stderr, "target pid=%u exited, stopping hybrid threadlet-full loop\n", filter.pid);
-				err = 0;
-				break;
-			}
-			usleep(20000);
-		} else if(use_coop_self_consume) {
-			if(filter.pid != NOD_BPF_BOOTSTRAP_PID_UNSET && !process_alive(filter.pid)) {
-				fprintf(stderr, "target pid=%u exited, stopping cooperative mode\n", filter.pid);
 				err = 0;
 				break;
 			}
@@ -2280,14 +2280,11 @@ int main(int argc, char **argv)
 	}
 
 cleanup:
+	stop_hybrid_threadlet_full_runtime();
 	ring_buffer__free(rb);
 	if(g_hybrid_relay_fd >= 0) {
 		close(g_hybrid_relay_fd);
 		g_hybrid_relay_fd = -1;
-	}
-	if(coop_thread_rings_pinned) {
-		(void)unpin_cooperative_self_consume(skel, runtime.coop_thread_rings_pin_path);
-		coop_thread_rings_pinned = false;
 	}
 	destroy_thread_isolation(&thread_iso);
 	nodrop_bpf__destroy(skel);

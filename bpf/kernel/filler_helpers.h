@@ -270,6 +270,18 @@ static __always_inline void nod_bpf_count_dropped(void)
 	if(stats) {
 		__sync_fetch_and_add(&stats->dropped, 1);
 		__sync_fetch_and_add(&stats->dropped_ring_full, 1);
+		__sync_fetch_and_add(&stats->drop_build_fail, 1);
+	}
+}
+
+static __always_inline void nod_bpf_count_dropped_submit_enospc(void)
+{
+	struct nod_bpf_stats *stats = nod_bpf_get_stats();
+
+	if(stats) {
+		__sync_fetch_and_add(&stats->dropped, 1);
+		__sync_fetch_and_add(&stats->dropped_ring_full, 1);
+		__sync_fetch_and_add(&stats->drop_submit_enospc, 1);
 	}
 }
 
@@ -280,6 +292,18 @@ static __always_inline void nod_bpf_count_dropped_not_ready(void)
 	if(stats) {
 		__sync_fetch_and_add(&stats->dropped, 1);
 		__sync_fetch_and_add(&stats->dropped_not_ready, 1);
+		__sync_fetch_and_add(&stats->drop_submit_not_ready, 1);
+	}
+}
+
+static __always_inline void nod_bpf_count_dropped_output_full(void)
+{
+	struct nod_bpf_stats *stats = nod_bpf_get_stats();
+
+	if(stats) {
+		__sync_fetch_and_add(&stats->dropped, 1);
+		__sync_fetch_and_add(&stats->dropped_ring_full, 1);
+		__sync_fetch_and_add(&stats->drop_output_full, 1);
 	}
 }
 
@@ -289,6 +313,15 @@ static __always_inline void nod_bpf_count_skipped(void)
 
 	if(stats) {
 		__sync_fetch_and_add(&stats->skipped, 1);
+	}
+}
+
+static __always_inline void nod_bpf_count_fallback_exit_regs(void)
+{
+	struct nod_bpf_stats *stats = nod_bpf_get_stats();
+
+	if(stats) {
+		__sync_fetch_and_add(&stats->fallback_exit_regs, 1);
 	}
 }
 
@@ -352,7 +385,7 @@ nod_bpf_emit_hybrid_kfunc(void *data, unsigned int event_size)
 	}
 
 	if(rc == -NOD_BPF_KFUNC_ENOSPC) {
-		nod_bpf_count_dropped();
+		nod_bpf_count_dropped_submit_enospc();
 	} else {
 		nod_bpf_count_dropped_not_ready();
 	}
@@ -421,7 +454,7 @@ static __always_inline enum nod_bpf_emit_result nod_bpf_emit_event_data(void *da
 	}
 
 	if(rc < 0) {
-		nod_bpf_count_dropped();
+		nod_bpf_count_dropped_output_full();
 		return NOD_BPF_EMIT_DROPPED;
 	}
 	nod_bpf_count_emitted();

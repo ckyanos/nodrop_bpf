@@ -538,9 +538,44 @@ out:
 	return rc;
 }
 
-static __always_inline int nod_bpf_emit_clone_event(long ret)
+static __always_inline int nod_bpf_clone_args_from_exit(struct nod_bpf_clone_args *args,
+							unsigned short event_type,
+							const struct nod_bpf_sys_exit_args *ctx)
+{
+	unsigned long long flags = 0;
+
+	if(!args || !ctx) {
+		return -1;
+	}
+
+	switch(event_type) {
+	case NODE_SYSCALL_CLONE_11:
+	case NODE_SYSCALL_CLONE_20:
+		flags = (unsigned long long)ctx->args[0];
+		break;
+	case NODE_SYSCALL_FORK_20:
+	case NODE_SYSCALL_VFORK_20:
+		flags = 0;
+		break;
+	case NODE_SYSCALL_CLONE3:
+		if(ctx->args[0]) {
+			bpf_probe_read_user(&flags, sizeof(flags), (const void *)ctx->args[0]);
+		}
+		break;
+	default:
+		return -1;
+	}
+
+	args->event_type = event_type;
+	args->flags = flags;
+	return 0;
+}
+
+static __always_inline int nod_bpf_emit_clone_event(unsigned short event_type,
+						    struct nod_bpf_sys_exit_args *ctx)
 {
 	struct nod_bpf_clone_args *args;
+	struct nod_bpf_clone_args fallback_args = {};
 	struct nod_bpf_scratch *scratch;
 	struct nod_event_hdr *hdr;
 	unsigned short *lengths;
@@ -560,6 +595,13 @@ static __always_inline int nod_bpf_emit_clone_event(long ret)
 	uint32_t vm_rss = 0;
 	unsigned int event_size;
 	uint64_t flags;
+	long ret;
+
+	if(!ctx) {
+		nod_bpf_count_skipped();
+		return -1;
+	}
+	ret = ctx->ret;
 
 	if(task) {
 		mm = BPF_CORE_READ(task, mm);
@@ -571,8 +613,12 @@ static __always_inline int nod_bpf_emit_clone_event(long ret)
 
 	args = bpf_map_lookup_elem(&inflight_clone, &tid);
 	if(!args) {
-		nod_bpf_count_skipped();
-		return -1;
+		if(nod_bpf_clone_args_from_exit(&fallback_args, event_type, ctx) != 0) {
+			nod_bpf_count_skipped();
+			return -1;
+		}
+		nod_bpf_count_fallback_exit_regs();
+		args = &fallback_args;
 	}
 	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
 		nod_bpf_count_isolated();

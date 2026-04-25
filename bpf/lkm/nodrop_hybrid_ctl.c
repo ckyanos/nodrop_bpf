@@ -867,11 +867,19 @@ static int do_status(const char *state_file, bool as_json)
 	}
 
 	if(!has_state) {
+		out_relay_seen = (unsigned long long)kstatus.seen;
+		out_relay_emitted = (unsigned long long)kstatus.emitted;
+		out_relay_dropped = (unsigned long long)kstatus.dropped_total;
+		if(kstatus.hybrid_threadlet_full_enable && out_relay_seen > 0) {
+			out_ebpf_seen = out_relay_seen;
+			out_ebpf_emitted = out_relay_emitted;
+			out_ebpf_dropped = out_relay_dropped;
+		}
 		note = "state_missing";
 		if(as_json) {
 			printf("{\"status\":\"stopped\",\"enabled\":%u,\"mode\":%u,\"target_pid\":%u,"
 			       "\"active_threads\":%u,\"seen\":%llu,\"emitted\":%llu,\"dropped\":%llu,"
-			       "\"ebpf_seen\":0,\"ebpf_emitted\":0,\"ebpf_dropped\":0,"
+			       "\"ebpf_seen\":%llu,\"ebpf_emitted\":%llu,\"ebpf_dropped\":%llu,"
 			       "\"relay_seen\":%llu,\"relay_emitted\":%llu,\"relay_dropped\":%llu,"
 			       "\"dropped_ring_full\":%llu,\"dropped_not_ready\":%llu,"
 			       "\"skipped\":%llu,\"isolated\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
@@ -889,9 +897,12 @@ static int do_status(const char *state_file, bool as_json)
 			       (unsigned long long)kstatus.seen,
 			       (unsigned long long)kstatus.emitted,
 			       (unsigned long long)kstatus.dropped_total,
-			       (unsigned long long)kstatus.seen,
-			       (unsigned long long)kstatus.emitted,
-			       (unsigned long long)kstatus.dropped_total,
+			       out_ebpf_seen,
+			       out_ebpf_emitted,
+			       out_ebpf_dropped,
+			       out_relay_seen,
+			       out_relay_emitted,
+			       out_relay_dropped,
 			       (unsigned long long)kstatus.dropped_ring_full,
 			       (unsigned long long)kstatus.dropped_not_ready,
 			       (unsigned long long)kstatus.skipped,

@@ -135,25 +135,6 @@ target_include_directories(monitor_compat_selftest PRIVATE
   ${BPF_COMMON_DIR}
 )
 
-add_executable(coop_self_consume_demo
-  ${BPF_USER_DIR}/coop_self_consume_demo.c
-  ${BPF_USER_DIR}/coop_self_consume.c
-  ${BPF_USER_DIR}/monitor_compat.c
-  ${BPF_USER_DIR}/event_table.c
-)
-add_dependencies(coop_self_consume_demo libbpf-build)
-target_include_directories(coop_self_consume_demo PRIVATE
-  ${BPF_USER_DIR}
-  ${BPF_COMMON_DIR}
-  ${LIBBPF_INCLUDE_DIRS}
-)
-target_link_libraries(coop_self_consume_demo
-  ${LIBBPF_LIBRARIES}
-  elf
-  z
-  pthread
-)
-
 add_executable(nodrop_hybrid_ctl
   ${CMAKE_CURRENT_SOURCE_DIR}/lkm/nodrop_hybrid_ctl.c
 )

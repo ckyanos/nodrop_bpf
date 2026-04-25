@@ -78,6 +78,11 @@ struct nod_bpf_stats {
 	uint64_t dropped_not_ready;
 	uint64_t skipped;
 	uint64_t isolated;
+	uint64_t drop_build_fail;
+	uint64_t drop_submit_enospc;
+	uint64_t drop_submit_not_ready;
+	uint64_t drop_output_full;
+	uint64_t fallback_exit_regs;
 };
 
 struct nod_bpf_scratch {

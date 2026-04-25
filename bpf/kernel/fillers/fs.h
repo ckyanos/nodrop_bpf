@@ -282,9 +282,43 @@ static __always_inline int nod_bpf_store_open_args(unsigned short event_type,
 	return bpf_map_update_elem(&inflight_open, &tid, &args, BPF_ANY);
 }
 
-static __always_inline int nod_bpf_emit_open_event(long ret)
+static __always_inline int nod_bpf_open_args_from_exit(struct nod_bpf_open_args *args,
+						       unsigned short event_type,
+						       const struct nod_bpf_sys_exit_args *ctx)
+{
+	if(!args || !ctx) {
+		return -1;
+	}
+
+	args->event_type = event_type;
+	args->dirfd = nod_bpf_normalize_dirfd((long)ctx->args[0]);
+	args->pathname_ptr = (unsigned long long)ctx->args[1];
+
+	if(event_type == NODE_SYSCALL_OPENAT_2) {
+		args->flags = nod_bpf_open_flags_to_nod(ctx->args[2]);
+		args->mode = nod_bpf_open_mode_to_nod(ctx->args[2], ctx->args[3]);
+		return 0;
+	}
+	if(event_type == NODE_SYSCALL_OPENAT2) {
+		struct nod_bpf_open_how how = {};
+
+		if(bpf_probe_read_user(&how, sizeof(how), (const void *)ctx->args[2]) < 0) {
+			return -1;
+		}
+
+		args->flags = nod_bpf_open_flags_to_nod(how.flags);
+		args->mode = nod_bpf_open_mode_to_nod(how.flags, how.mode);
+		args->resolve = nod_bpf_openat2_resolve_to_nod(how.resolve);
+		return 0;
+	}
+	return -1;
+}
+
+static __always_inline int nod_bpf_emit_open_event(unsigned short event_type,
+						   struct nod_bpf_sys_exit_args *ctx)
 {
 	struct nod_bpf_open_args *args;
+	struct nod_bpf_open_args fallback_args = {};
 	struct nod_bpf_scratch *scratch;
 	struct nod_event_hdr *hdr;
 	unsigned short *lengths;
@@ -296,11 +330,22 @@ static __always_inline int nod_bpf_emit_open_event(long ret)
 	unsigned int event_size;
 	unsigned int dev_or_resolve;
 	int rc = -1;
+	long ret;
+
+	if(!ctx) {
+		nod_bpf_count_skipped();
+		return -1;
+	}
+	ret = ctx->ret;
 
 	args = bpf_map_lookup_elem(&inflight_open, &tid);
 	if(!args) {
-		nod_bpf_count_skipped();
-		return -1;
+		if(nod_bpf_open_args_from_exit(&fallback_args, event_type, ctx) != 0) {
+			nod_bpf_count_skipped();
+			return -1;
+		}
+		nod_bpf_count_fallback_exit_regs();
+		args = &fallback_args;
 	}
 	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
 		nod_bpf_count_isolated();
@@ -385,9 +430,10 @@ static __always_inline int nod_bpf_store_close_args(struct nod_bpf_sys_enter_arg
 	return bpf_map_update_elem(&inflight_close, &tid, &args, BPF_ANY);
 }
 
-static __always_inline int nod_bpf_emit_close_event(long ret)
+static __always_inline int nod_bpf_emit_close_event(struct nod_bpf_sys_exit_args *ctx)
 {
 	struct nod_bpf_close_args *args;
+	struct nod_bpf_close_args fallback_args = {};
 	struct nod_bpf_scratch *scratch;
 	struct nod_event_hdr *hdr;
 	unsigned short *lengths;
@@ -399,8 +445,14 @@ static __always_inline int nod_bpf_emit_close_event(long ret)
 
 	args = bpf_map_lookup_elem(&inflight_close, &tid);
 	if(!args) {
-		nod_bpf_count_skipped();
-		return -1;
+		if(!ctx) {
+			nod_bpf_count_skipped();
+			return -1;
+		}
+		fallback_args.event_type = NODE_SYSCALL_CLOSE;
+		fallback_args.fd = (int)ctx->args[0];
+		nod_bpf_count_fallback_exit_regs();
+		args = &fallback_args;
 	}
 	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
 		nod_bpf_count_isolated();
@@ -424,7 +476,7 @@ static __always_inline int nod_bpf_emit_close_event(long ret)
 	lengths[0] = sizeof(long long);
 	off += sizeof(long long);
 
-	*(long long *)(payload + off) = ret;
+	*(long long *)(payload + off) = ctx->ret;
 	lengths[1] = sizeof(long long);
 	off += sizeof(long long);
 
@@ -1012,6 +1064,77 @@ static __always_inline int nod_bpf_store_rw_args(unsigned short event_type,
 	return bpf_map_update_elem(&inflight_rw, &tid, &args, BPF_ANY);
 }
 
+static __always_inline int nod_bpf_rw_args_from_exit(struct nod_bpf_rw_args *args,
+						     unsigned short event_type,
+						     const struct nod_bpf_sys_exit_args *ctx)
+{
+	struct nod_bpf_rw_iovec iov = {};
+	unsigned long long iov_ptr;
+	unsigned int iovcnt;
+	unsigned long long total = 0;
+
+	if(!args || !ctx) {
+		return -1;
+	}
+
+	args->event_type = event_type;
+	args->fd = (int)ctx->args[0];
+	args->buf_ptr = 0;
+	args->size = 0;
+	args->seg_size = 0;
+	args->pos = 0;
+
+	if(event_type == NODE_SYSCALL_READ || event_type == NODE_SYSCALL_WRITE ||
+	   event_type == NODE_SYSCALL_PREAD || event_type == NODE_SYSCALL_PWRITE) {
+		args->buf_ptr = (unsigned long long)ctx->args[1];
+		args->size = (unsigned int)ctx->args[2];
+		args->seg_size = args->size;
+	}
+
+	if(event_type == NODE_SYSCALL_READV || event_type == NODE_SYSCALL_WRITEV ||
+	   event_type == NODE_SYSCALL_PREADV || event_type == NODE_SYSCALL_PWRITEV) {
+		iov_ptr = (unsigned long long)ctx->args[1];
+		iovcnt = (unsigned int)ctx->args[2];
+
+		if(iov_ptr != 0 && iovcnt > 0 &&
+		   bpf_probe_read_user(&iov, sizeof(iov), (const void *)iov_ptr) >= 0) {
+			args->buf_ptr = iov.iov_base;
+			if(iov.iov_len > 0xffffffffULL) {
+				args->seg_size = 0xffffffffU;
+			} else {
+				args->seg_size = (unsigned int)iov.iov_len;
+			}
+		}
+
+	#pragma unroll
+		for(int i = 0; i < NOD_BPF_IOV_PROBE_MAX; ++i) {
+			unsigned long long elem_ptr;
+
+			if((unsigned int)i >= iovcnt) {
+				break;
+			}
+
+			elem_ptr = iov_ptr + (unsigned long long)i * sizeof(struct nod_bpf_rw_iovec);
+			if(bpf_probe_read_user(&iov, sizeof(iov), (const void *)elem_ptr) < 0) {
+				break;
+			}
+
+			if(0xffffffffULL - total < iov.iov_len) {
+				total = 0xffffffffULL;
+				break;
+			}
+			total += iov.iov_len;
+		}
+		args->size = (unsigned int)total;
+	}
+
+	if(event_type == NODE_SYSCALL_PREAD || event_type == NODE_SYSCALL_PWRITE ||
+	   event_type == NODE_SYSCALL_PREADV || event_type == NODE_SYSCALL_PWRITEV) {
+		args->pos = (unsigned long long)ctx->args[3];
+	}
+	return 0;
+}
+
 static __always_inline unsigned int nod_bpf_rw_copy_len(const struct nod_bpf_rw_args *args, long ret)
 {
 	unsigned int len = 0;
@@ -1045,9 +1168,11 @@ static __always_inline unsigned int nod_bpf_rw_copy_len(const struct nod_bpf_rw_
 	return len;
 }
 
-static __always_inline int nod_bpf_emit_rw_event(long ret)
+static __always_inline int nod_bpf_emit_rw_event(unsigned short event_type,
+						 struct nod_bpf_sys_exit_args *ctx)
 {
 	struct nod_bpf_rw_args *args;
+	struct nod_bpf_rw_args fallback_args = {};
 	struct nod_bpf_scratch *scratch;
 	struct nod_event_hdr *hdr;
 	unsigned short *lengths;
@@ -1062,11 +1187,22 @@ static __always_inline int nod_bpf_emit_rw_event(long ret)
 	unsigned int fixed_data_off;
 	unsigned int slot_len;
 	int rc = -1;
+	long ret;
+
+	if(!ctx) {
+		nod_bpf_count_skipped();
+		return -1;
+	}
+	ret = ctx->ret;
 
 	args = bpf_map_lookup_elem(&inflight_rw, &tid);
 	if(!args) {
-		nod_bpf_count_skipped();
-		return -1;
+		if(nod_bpf_rw_args_from_exit(&fallback_args, event_type, ctx) != 0) {
+			nod_bpf_count_skipped();
+			return -1;
+		}
+		nod_bpf_count_fallback_exit_regs();
+		args = &fallback_args;
 	}
 	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
 		nod_bpf_count_isolated();

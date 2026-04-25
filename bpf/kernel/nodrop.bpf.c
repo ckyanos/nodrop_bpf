@@ -260,11 +260,11 @@ static __noinline bool nod_bpf_dispatch_exit_fs(struct nod_bpf_syscall_dispatch 
 	switch(dispatch->exit_action) {
 	case NOD_BPF_EXIT_OPEN:
 		nod_bpf_count_seen();
-		nod_bpf_emit_open_event(ctx->ret);
+		nod_bpf_emit_open_event(dispatch->event_type, ctx);
 		return true;
 	case NOD_BPF_EXIT_CLOSE:
 		nod_bpf_count_seen();
-		nod_bpf_emit_close_event(ctx->ret);
+		nod_bpf_emit_close_event(ctx);
 		return true;
 	case NOD_BPF_EXIT_FCNTL:
 		nod_bpf_count_seen();
@@ -296,7 +296,7 @@ static __noinline bool nod_bpf_dispatch_exit_fs(struct nod_bpf_syscall_dispatch 
 		return true;
 	case NOD_BPF_EXIT_RW:
 		nod_bpf_count_seen();
-		nod_bpf_emit_rw_event(ctx->ret);
+		nod_bpf_emit_rw_event(dispatch->event_type, ctx);
 		return true;
 	case NOD_BPF_EXIT_FSTAT:
 		nod_bpf_count_seen();
@@ -406,7 +406,7 @@ static __noinline bool nod_bpf_dispatch_exit_proc(struct nod_bpf_syscall_dispatc
 		return true;
 	case NOD_BPF_EXIT_CLONE:
 		nod_bpf_count_seen();
-		nod_bpf_emit_clone_event(ctx->ret);
+		nod_bpf_emit_clone_event(dispatch->event_type, ctx);
 		return true;
 	case NOD_BPF_EXIT_SIGNAL:
 		nod_bpf_count_seen();
@@ -534,27 +534,49 @@ static __noinline bool nod_bpf_dispatch_exit_fast_getids(struct nod_bpf_sys_exit
 	}
 }
 
-SEC("tp/raw_syscalls/sys_enter")
-int handle_sys_enter(struct nod_bpf_sys_enter_args *ctx)
+SEC("tp_btf/sys_enter")
+int BPF_PROG(handle_sys_enter, struct pt_regs *regs, long id)
 {
+	struct nod_bpf_sys_enter_args args = {};
+
 	if(!nod_bpf_should_trace_current()) {
 		return 0;
 	}
 
-	return nod_bpf_dispatch_enter(ctx);
+	args.id = id;
+	args.args[0] = PT_REGS_PARM1_CORE_SYSCALL(regs);
+	args.args[1] = PT_REGS_PARM2_CORE_SYSCALL(regs);
+	args.args[2] = PT_REGS_PARM3_CORE_SYSCALL(regs);
+	args.args[3] = PT_REGS_PARM4_CORE_SYSCALL(regs);
+	args.args[4] = PT_REGS_PARM5_CORE_SYSCALL(regs);
+	args.args[5] = PT_REGS_PARM6_CORE_SYSCALL(regs);
+
+	return nod_bpf_dispatch_enter(&args);
 }
 
-SEC("tp/raw_syscalls/sys_exit")
-int handle_sys_exit(struct nod_bpf_sys_exit_args *ctx)
+SEC("tp_btf/sys_exit")
+int BPF_PROG(handle_sys_exit, struct pt_regs *regs, long ret)
 {
+	struct nod_bpf_sys_exit_args args = {};
+
 	if(!nod_bpf_should_trace_current()) {
 		return 0;
 	}
-	if(nod_bpf_dispatch_exit_fast_getids(ctx)) {
+
+	args.id = BPF_CORE_READ(regs, orig_ax);
+	args.ret = ret;
+	args.args[0] = PT_REGS_PARM1_CORE_SYSCALL(regs);
+	args.args[1] = PT_REGS_PARM2_CORE_SYSCALL(regs);
+	args.args[2] = PT_REGS_PARM3_CORE_SYSCALL(regs);
+	args.args[3] = PT_REGS_PARM4_CORE_SYSCALL(regs);
+	args.args[4] = PT_REGS_PARM5_CORE_SYSCALL(regs);
+	args.args[5] = PT_REGS_PARM6_CORE_SYSCALL(regs);
+
+	if(nod_bpf_dispatch_exit_fast_getids(&args)) {
 		return 0;
 	}
 
-	return nod_bpf_dispatch_exit(ctx);
+	return nod_bpf_dispatch_exit(&args);
 }
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";

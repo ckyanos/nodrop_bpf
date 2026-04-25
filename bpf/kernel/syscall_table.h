@@ -1,7 +1,11 @@
 #ifndef NODROP_BPF_SYSCALL_TABLE_H_
 #define NODROP_BPF_SYSCALL_TABLE_H_
 
+#ifdef __TARGET_ARCH_x86
+#include <asm/unistd_64.h>
+#else
 #include <asm/unistd.h>
+#endif
 
 enum nod_bpf_enter_action {
 	NOD_BPF_ENTER_NONE = 0,

@@ -13,6 +13,7 @@ struct nod_bpf_sys_exit_args {
 	unsigned long long unused;
 	long id;
 	long ret;
+	unsigned long args[NOD_BPF_MAX_ARGS];
 };
 
 #endif

@@ -22,6 +22,7 @@ memcached_/
 mcperf_/
 musl/
 musl-src/
+bench/
 *.txt
 !CMakeLists.txt
 *.out*
