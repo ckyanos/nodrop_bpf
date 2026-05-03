@@ -9,6 +9,7 @@
 
 #include "nod_bpf_dataplane.h"
 #include "nod_bpf_exit_hook.h"
+#include "nod_hybrid_runtime.h"
 #include "nodrop.h"
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
@@ -47,7 +48,7 @@ static struct kprobe g_kp_lookup = {
 	.symbol_name = "kallsyms_lookup_name",
 };
 
-static bool unsafe_exit_hooks = true;
+static bool unsafe_exit_hooks = false;
 module_param_named(unsafe_exit_hooks, unsafe_exit_hooks, bool, 0644);
 MODULE_PARM_DESC(unsafe_exit_hooks,
 		 "Enable experimental exit/exit_group monitor flush hook");
@@ -84,6 +85,10 @@ static long notrace nod_x64_sys_call_exit_hook(const struct pt_regs *regs, unsig
 	if(unlikely(!nod_exit_is_exit_nr(nr))) {
 		return g_old_x64_sys_call(regs, nr);
 	}
+	if(unlikely(!nod_hybrid_runtime_is_recording() ||
+		    !nod_hybrid_runtime_should_trace_task(current))) {
+		return g_old_x64_sys_call(regs, nr);
+	}
 	rc = nod_bpf_dataplane_force_exit_flush_current((struct pt_regs *)regs);
 	if(rc == NOD_SUCCESS_LOAD) {
 		return -EAGAIN;
@@ -108,6 +113,10 @@ static void notrace nod_x64_sys_call_exit_thunk(unsigned long ip,
 		return;
 	}
 	if(unlikely(current->flags & PF_KTHREAD)) {
+		return;
+	}
+	if(unlikely(!nod_hybrid_runtime_is_recording() ||
+		    !nod_hybrid_runtime_should_trace_task(current))) {
 		return;
 	}
 

@@ -1328,7 +1328,7 @@ static __always_inline int nod_bpf_emit_rw_event(unsigned short event_type,
 		}
 	}
 
-	event_size = sizeof(*hdr) + nargs * sizeof(*lengths) + fixed_data_off + slot_len;
+	event_size = sizeof(*hdr) + nargs * sizeof(*lengths) + fixed_data_off + data_len;
 	hdr->len = event_size;
 	if(nod_bpf_emit_event_data(scratch->data, event_size) != NOD_BPF_EMIT_OK) {
 		goto out;

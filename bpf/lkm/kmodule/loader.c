@@ -126,8 +126,7 @@ create_elf_tbls(struct elfhdr *exec,
     int elf_info_idx;
     int items;
     uint64_t p;
-    uint64_t arg_start, env_start, original_rsp;
-    uint64_t execfn = 0;
+    uint64_t arg_start, original_rsp;
     int err_stage = 0;
 
     elf_addr_t __user *sp;
@@ -173,7 +172,6 @@ create_elf_tbls(struct elfhdr *exec,
             goto err;
     }
     arg_start = p;
-    execfn = arg_start;
 
 
 
@@ -191,7 +189,7 @@ create_elf_tbls(struct elfhdr *exec,
     */
     elf_info_idx = 0;
     if (exec) {
-        elf_info = vmalloc(sizeof(elf_addr_t) * 12 * 2);
+        elf_info = vmalloc(sizeof(elf_addr_t) * 11 * 2);
         if (!elf_info) goto err;
         INSERT_AUX_ENT(AT_HWCAP, ELF_HWCAP);
         INSERT_AUX_ENT(AT_PAGESZ, ELF_EXEC_PAGESIZE);
@@ -202,7 +200,6 @@ create_elf_tbls(struct elfhdr *exec,
         INSERT_AUX_ENT(AT_BASE, interp_load_addr);
         INSERT_AUX_ENT(AT_FLAGS, 0);
         INSERT_AUX_ENT(AT_ENTRY, load_addr + exec->e_entry);
-        INSERT_AUX_ENT(AT_EXECFN, execfn);
         INSERT_AUX_ENT(AT_RANDOM, (elf_addr_t)(unsigned long)u_rand_bytes);
         INSERT_AUX_ENT(AT_NULL, 0);
     }
@@ -227,14 +224,13 @@ create_elf_tbls(struct elfhdr *exec,
         len; \
     })
 
-    // count that how many envs
+    /*
+     * The monitor only needs argv[0] and the nod_stack_info pointer. Rebuilding
+     * the traced task's environ from mm->env_start/env_end is fragile on 6.8:
+     * long-running programs may rewrite argv/environ for setproctitle(), leaving
+     * NUL-filled ranges that make the bootstrap frame invalid.
+     */
     envc = 0;
-    env_start = current->mm->env_start;
-    err_stage = 4;
-    while (env_start < current->mm->env_end) {
-        env_start += TRAVERSE_ENV_ENT(env_start);
-        envc++;
-    }
 
     // make stack 16-byte aligned
     items = (argc + 1) + (envc + 1) + 1 + 1; /* argc + argv + addr of nod_stack_info + 0 + envc + 0 */
@@ -282,13 +278,6 @@ create_elf_tbls(struct elfhdr *exec,
     if (put_user(0, sp++))
         goto err;
 
-    // put env
-    env_start = current->mm->env_start;
-    err_stage = 9;
-    while (env_start < current->mm->env_end) {
-        env_start += INSERT_ENV_ENT(env_start, sp);
-    }
-
     // put NULL to mark the end of env
     err_stage = 10;
     if (__put_user(0, sp++))
@@ -306,11 +295,11 @@ create_elf_tbls(struct elfhdr *exec,
 err:
     vpr_err("create_elf_tbls failed stage=%d original_rsp=%llx current_p=%llx target_sp=%px env_start=%llx env_end=%llx exec=%d\n",
             err_stage,
-            original_rsp,
-            p,
+            (unsigned long long)original_rsp,
+            (unsigned long long)p,
             sp,
-            current->mm ? current->mm->env_start : 0,
-            current->mm ? current->mm->env_end : 0,
+            current->mm ? (unsigned long long)current->mm->env_start : 0,
+            current->mm ? (unsigned long long)current->mm->env_end : 0,
             exec ? 1 : 0);
     *target_sp = original_rsp;
     if (elf_info) vfree(elf_info);
@@ -344,16 +333,22 @@ do_load_monitor(const struct pt_regs *regs, uint64_t *entry, uint64_t *load,
         }
     }
 
-    load_addr = elf_load_binary(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
+    monitor_map_addr = 0;
+    load_addr = elf_load_binary_anon(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
                     ELF_ET_DYN_BASE, monitor_elf_phdata);
-    if (BAD_ADDR(load_addr)) {
+	if (BAD_ADDR(load_addr)) {
         monitor_map_addr = 0;
-        load_addr = elf_load_binary(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
+        load_addr = elf_load_binary_anon(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
                         0, monitor_elf_phdata);
     }
     if (BAD_ADDR(load_addr)) {
         monitor_map_addr = 0;
-        load_addr = elf_load_binary_anon(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
+        load_addr = elf_load_binary(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
+                        ELF_ET_DYN_BASE, monitor_elf_phdata);
+    }
+    if (BAD_ADDR(load_addr)) {
+        monitor_map_addr = 0;
+        load_addr = elf_load_binary(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
                         0, monitor_elf_phdata);
     }
 
@@ -396,6 +391,15 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
     // nanoseconds start2, end2;
 
     char *argv[] = { MONITOR_PATH, NULL };
+
+    if (!p || !regs || !current->mm || current->flags & PF_EXITING) {
+        retval = -ESRCH;
+        goto out;
+    }
+    if (p->mm && p->mm != current->mm) {
+        retval = -ESRCH;
+        goto out;
+    }
 
     switch(p->status) {
     case NOD_CLONE:
@@ -472,10 +476,10 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
     return NOD_SUCCESS_LOAD;
 
 out:
-    vpr_err("cannot transfer logging buffer (%d), tail=%u nevents=%u flags=0x%lx status=%d\n",
+    vpr_err("cannot transfer logging buffer (%d), tail=%u nevents=%llu flags=0x%lx status=%d\n",
             retval,
             (p && p->buffer.info) ? p->buffer.info->tail : 0,
-            (p && p->buffer.info) ? p->buffer.info->nevents : 0,
+            (p && p->buffer.info) ? (unsigned long long)p->buffer.info->nevents : 0,
             p ? p->bpf_flush_flags : 0,
             p ? p->status : -1);
     return retval;

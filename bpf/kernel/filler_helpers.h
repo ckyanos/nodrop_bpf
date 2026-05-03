@@ -16,6 +16,10 @@ struct nod_bpf_event_builder {
 	unsigned int capacity;
 };
 
+#define NOD_BPF_BUILDER_MAX_PAYLOAD \
+	(NOD_BPF_MAX_EVENT_SIZE - sizeof(struct nod_event_hdr) - \
+	 NOD_BPF_MAX_EVENT_PARAMS * sizeof(unsigned short))
+
 static __always_inline void nod_bpf_zero_lengths(unsigned short *lengths)
 {
 #pragma unroll
@@ -60,106 +64,131 @@ static __always_inline int nod_bpf_builder_init(struct nod_bpf_event_builder *bu
 }
 
 static __always_inline int nod_bpf_builder_push_u16(struct nod_bpf_event_builder *builder,
-						    unsigned short value)
+					       unsigned short value)
 {
 	unsigned int off;
+	unsigned int idx;
 
-	if(builder->curarg >= builder->nargs) {
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
 		return -1;
 	}
 
 	off = builder->payload_off;
-	if(off > builder->capacity || builder->capacity - off < sizeof(value)) {
+	if(off > builder->capacity ||
+	   off > NOD_BPF_BUILDER_MAX_PAYLOAD ||
+	   builder->capacity - off < sizeof(value) ||
+	   NOD_BPF_BUILDER_MAX_PAYLOAD - off < sizeof(value)) {
 		return -1;
 	}
 
 	*(unsigned short *)(builder->payload + off) = value;
-	builder->lengths[builder->curarg] = sizeof(value);
+	builder->lengths[idx] = sizeof(value);
 	builder->payload_off = off + sizeof(value);
-	builder->curarg++;
+	builder->curarg = idx + 1;
 	return 0;
 }
 
 static __always_inline int nod_bpf_builder_push_u32(struct nod_bpf_event_builder *builder,
-						    unsigned int value)
+					       unsigned int value)
 {
 	unsigned int off;
+	unsigned int idx;
 
-	if(builder->curarg >= builder->nargs) {
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
 		return -1;
 	}
 
 	off = builder->payload_off;
-	if(off > builder->capacity || builder->capacity - off < sizeof(value)) {
+	if(off > builder->capacity ||
+	   off > NOD_BPF_BUILDER_MAX_PAYLOAD ||
+	   builder->capacity - off < sizeof(value) ||
+	   NOD_BPF_BUILDER_MAX_PAYLOAD - off < sizeof(value)) {
 		return -1;
 	}
 
 	*(unsigned int *)(builder->payload + off) = value;
-	builder->lengths[builder->curarg] = sizeof(value);
+	builder->lengths[idx] = sizeof(value);
 	builder->payload_off = off + sizeof(value);
-	builder->curarg++;
+	builder->curarg = idx + 1;
 	return 0;
 }
 
 static __always_inline int nod_bpf_builder_push_u64(struct nod_bpf_event_builder *builder,
-						    unsigned long long value)
+					       unsigned long long value)
 {
 	unsigned int off;
+	unsigned int idx;
 
-	if(builder->curarg >= builder->nargs) {
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
 		return -1;
 	}
 
 	off = builder->payload_off;
-	if(off > builder->capacity || builder->capacity - off < sizeof(value)) {
+	if(off > builder->capacity ||
+	   off > NOD_BPF_BUILDER_MAX_PAYLOAD ||
+	   builder->capacity - off < sizeof(value) ||
+	   NOD_BPF_BUILDER_MAX_PAYLOAD - off < sizeof(value)) {
 		return -1;
 	}
 
 	*(unsigned long long *)(builder->payload + off) = value;
-	builder->lengths[builder->curarg] = sizeof(value);
+	builder->lengths[idx] = sizeof(value);
 	builder->payload_off = off + sizeof(value);
-	builder->curarg++;
+	builder->curarg = idx + 1;
 	return 0;
 }
 
 static __always_inline int nod_bpf_builder_push_s64(struct nod_bpf_event_builder *builder,
-						    long long value)
+					       long long value)
 {
 	unsigned int off;
+	unsigned int idx;
 
-	if(builder->curarg >= builder->nargs) {
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
 		return -1;
 	}
 
 	off = builder->payload_off;
-	if(off > builder->capacity || builder->capacity - off < sizeof(value)) {
+	if(off > builder->capacity ||
+	   off > NOD_BPF_BUILDER_MAX_PAYLOAD ||
+	   builder->capacity - off < sizeof(value) ||
+	   NOD_BPF_BUILDER_MAX_PAYLOAD - off < sizeof(value)) {
 		return -1;
 	}
 
 	*(long long *)(builder->payload + off) = value;
-	builder->lengths[builder->curarg] = sizeof(value);
+	builder->lengths[idx] = sizeof(value);
 	builder->payload_off = off + sizeof(value);
-	builder->curarg++;
+	builder->curarg = idx + 1;
 	return 0;
 }
 
 static __always_inline int nod_bpf_builder_push_user_str(struct nod_bpf_event_builder *builder,
-							 const char *ptr)
+						    const char *ptr)
 {
 	long copied;
 	unsigned int off;
 	unsigned int max_copy;
+	unsigned int idx;
 
-	if(builder->curarg >= builder->nargs) {
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
 		return -1;
 	}
 
 	off = builder->payload_off;
-	if(off >= builder->capacity) {
+	if(off >= builder->capacity || off >= NOD_BPF_BUILDER_MAX_PAYLOAD) {
 		return -1;
 	}
 
 	max_copy = builder->capacity - off;
+	if(max_copy > NOD_BPF_BUILDER_MAX_PAYLOAD - off) {
+		max_copy = NOD_BPF_BUILDER_MAX_PAYLOAD - off;
+	}
 	if(max_copy > NOD_BPF_MAX_PATH) {
 		max_copy = NOD_BPF_MAX_PATH;
 	}
@@ -171,7 +200,10 @@ static __always_inline int nod_bpf_builder_push_user_str(struct nod_bpf_event_bu
 		static const char invalid[] = "(INVAL)";
 		unsigned int invalid_len = sizeof(invalid);
 
-		if(off > builder->capacity || builder->capacity - off < invalid_len) {
+		if(off > builder->capacity ||
+		   off > NOD_BPF_BUILDER_MAX_PAYLOAD ||
+		   builder->capacity - off < invalid_len ||
+		   NOD_BPF_BUILDER_MAX_PAYLOAD - off < invalid_len) {
 			return -1;
 		}
 
@@ -179,30 +211,43 @@ static __always_inline int nod_bpf_builder_push_user_str(struct nod_bpf_event_bu
 		for(int i = 0; i < (int)sizeof(invalid); ++i) {
 			builder->payload[off + i] = invalid[i];
 		}
-		builder->lengths[builder->curarg] = invalid_len;
+		idx = builder->curarg;
+		if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+			return -1;
+		}
+		builder->lengths[idx] = invalid_len;
 		builder->payload_off = off + invalid_len;
-		builder->curarg++;
+		builder->curarg = idx + 1;
 		return 0;
 	}
 
-	builder->lengths[builder->curarg] = (unsigned short)copied;
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		return -1;
+	}
+	builder->lengths[idx] = (unsigned short)copied;
 	builder->payload_off = off + (unsigned int)copied;
-	builder->curarg++;
+	builder->curarg = idx + 1;
 	return 0;
 }
 
 static __always_inline int nod_bpf_builder_push_user_mem(struct nod_bpf_event_builder *builder,
-							 const void *ptr,
-							 unsigned int len)
+						    const void *ptr,
+						    unsigned int len)
 {
 	unsigned int off;
+	unsigned int idx;
 
-	if(builder->curarg >= builder->nargs) {
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
 		return -1;
 	}
 
 	off = builder->payload_off;
-	if(off > builder->capacity || builder->capacity - off < len) {
+	if(off > builder->capacity ||
+	   off > NOD_BPF_BUILDER_MAX_PAYLOAD ||
+	   builder->capacity - off < len ||
+	   NOD_BPF_BUILDER_MAX_PAYLOAD - off < len) {
 		return -1;
 	}
 
@@ -210,24 +255,33 @@ static __always_inline int nod_bpf_builder_push_user_mem(struct nod_bpf_event_bu
 		return -1;
 	}
 
-	builder->lengths[builder->curarg] = (unsigned short)len;
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		return -1;
+	}
+	builder->lengths[idx] = (unsigned short)len;
 	builder->payload_off = off + len;
-	builder->curarg++;
+	builder->curarg = idx + 1;
 	return 0;
 }
 
 static __always_inline int nod_bpf_builder_push_mem(struct nod_bpf_event_builder *builder,
-						    const void *ptr,
-						    unsigned int len)
+					       const void *ptr,
+					       unsigned int len)
 {
 	unsigned int off;
+	unsigned int idx;
 
-	if(builder->curarg >= builder->nargs) {
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
 		return -1;
 	}
 
 	off = builder->payload_off;
-	if(off > builder->capacity || builder->capacity - off < len) {
+	if(off > builder->capacity ||
+	   off > NOD_BPF_BUILDER_MAX_PAYLOAD ||
+	   builder->capacity - off < len ||
+	   NOD_BPF_BUILDER_MAX_PAYLOAD - off < len) {
 		return -1;
 	}
 
@@ -239,9 +293,13 @@ static __always_inline int nod_bpf_builder_push_mem(struct nod_bpf_event_builder
 		return -1;
 	}
 
-	builder->lengths[builder->curarg] = (unsigned short)len;
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		return -1;
+	}
+	builder->lengths[idx] = (unsigned short)len;
 	builder->payload_off = off + len;
-	builder->curarg++;
+	builder->curarg = idx + 1;
 	return 0;
 }
 
@@ -344,12 +402,21 @@ static __always_inline void nod_bpf_count_isolated(void)
 
 static __always_inline unsigned int nod_bpf_builder_finalize(struct nod_bpf_event_builder *builder)
 {
+	unsigned int nargs = builder->nargs;
+	unsigned int payload_off = builder->payload_off;
 	unsigned int total = sizeof(struct nod_event_hdr) +
-			     builder->nargs * sizeof(unsigned short) +
-			     builder->payload_off;
+			     nargs * sizeof(unsigned short) +
+			     payload_off;
+
+	if(!nargs || nargs > NOD_BPF_MAX_EVENT_PARAMS ||
+	   payload_off >= NOD_BPF_MAX_EVENT_SIZE ||
+	   total >= NOD_BPF_MAX_EVENT_SIZE) {
+		return 0;
+	}
+	total &= NOD_BPF_MAX_EVENT_SIZE - 1;
 
 	builder->hdr->len = total;
-	builder->hdr->nargs = builder->nargs;
+	builder->hdr->nargs = nargs;
 	return total;
 }
 
@@ -378,15 +445,25 @@ nod_bpf_emit_hybrid_kfunc(void *data, unsigned int event_size)
 #ifdef NOD_BPF_HAVE_HYBRID_KFUNC
 	struct nod_event_hdr *hdr = data;
 	unsigned long long flags;
+	unsigned int submit_size;
 	int rc;
 
 	if(!nod_hybrid_bpf_submit) {
 		nod_bpf_count_dropped_not_ready();
 		return NOD_BPF_EMIT_DROPPED;
 	}
+	if(!event_size || event_size >= NOD_BPF_MAX_EVENT_SIZE) {
+		nod_bpf_count_dropped();
+		return NOD_BPF_EMIT_DROPPED;
+	}
+	submit_size = event_size & (NOD_BPF_MAX_EVENT_SIZE - 1);
+	if(!submit_size) {
+		nod_bpf_count_dropped();
+		return NOD_BPF_EMIT_DROPPED;
+	}
 
 	flags = nod_bpf_hybrid_submit_flags(hdr);
-	rc = nod_hybrid_bpf_submit(data, event_size, flags);
+	rc = nod_hybrid_bpf_submit(data, submit_size, flags);
 	if(rc == 0) {
 		nod_bpf_count_emitted();
 		return NOD_BPF_EMIT_OK;
@@ -433,13 +510,24 @@ static __always_inline long nod_bpf_emit_on_bucket_channel(uint32_t channel,
 }
 
 static __always_inline enum nod_bpf_emit_result nod_bpf_emit_event_data(void *data,
-								 unsigned int event_size)
+									 unsigned int event_size)
 {
 	uint32_t tid = nod_bpf_tid();
+	unsigned int emit_size;
 	long rc;
 
+	if(!event_size || event_size >= NOD_BPF_MAX_EVENT_SIZE) {
+		nod_bpf_count_dropped();
+		return NOD_BPF_EMIT_DROPPED;
+	}
+	emit_size = event_size & (NOD_BPF_MAX_EVENT_SIZE - 1);
+	if(!emit_size) {
+		nod_bpf_count_dropped();
+		return NOD_BPF_EMIT_DROPPED;
+	}
+
 	if(nod_bpf_hybrid_threadlet_full_enabled()) {
-		return nod_bpf_emit_hybrid_kfunc(data, event_size);
+		return nod_bpf_emit_hybrid_kfunc(data, emit_size);
 	}
 
 	if(nod_bpf_strict_thread_isolation_enabled()) {
@@ -454,11 +542,11 @@ static __always_inline enum nod_bpf_emit_result nod_bpf_emit_event_data(void *da
 			return NOD_BPF_EMIT_DROPPED;
 		}
 		state->last_seen_ts_ns = now_ns;
-		rc = bpf_ringbuf_output(thread_ring, data, event_size, 0);
+		rc = bpf_ringbuf_output(thread_ring, data, emit_size, 0);
 	} else {
 		uint32_t channel = nod_bpf_output_channel_for_tid(tid);
 
-		rc = nod_bpf_emit_on_bucket_channel(channel, data, event_size);
+		rc = nod_bpf_emit_on_bucket_channel(channel, data, emit_size);
 	}
 
 	if(rc < 0) {
@@ -472,9 +560,17 @@ static __always_inline enum nod_bpf_emit_result nod_bpf_emit_event_data(void *da
 static __always_inline int nod_bpf_builder_emit(struct nod_bpf_event_builder *builder)
 {
 	unsigned int event_size = nod_bpf_builder_finalize(builder);
+	unsigned int bounded_event_size;
 	enum nod_bpf_emit_result emit_rc;
 
-	emit_rc = nod_bpf_emit_event_data(builder->hdr, event_size);
+	if(!event_size || event_size >= NOD_BPF_MAX_EVENT_SIZE) {
+		return -1;
+	}
+	bounded_event_size = event_size & (NOD_BPF_MAX_EVENT_SIZE - 1);
+	if(!bounded_event_size) {
+		return -1;
+	}
+	emit_rc = nod_bpf_emit_event_data(builder->hdr, bounded_event_size);
 	if(emit_rc != NOD_BPF_EMIT_OK) {
 		return -1;
 	}

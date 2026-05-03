@@ -537,11 +537,17 @@ static __noinline bool nod_bpf_dispatch_exit_fast_getids(struct nod_bpf_sys_exit
 SEC("tp_btf/sys_enter")
 int BPF_PROG(handle_sys_enter, struct pt_regs *regs, long id)
 {
-	struct nod_bpf_sys_enter_args args = {};
+	uint32_t scratch_key = 0;
+	struct nod_bpf_sys_enter_args *args;
 
 	if(!nod_bpf_should_trace_current()) {
 		return 0;
 	}
+	args = bpf_map_lookup_elem(&sys_enter_args_scratch, &scratch_key);
+	if(!args) {
+		return 0;
+	}
+
 	if(hybrid_threadlet_full_enable) {
 		uint32_t tid = nod_bpf_tid();
 		uint8_t armed = 1;
@@ -549,25 +555,32 @@ int BPF_PROG(handle_sys_enter, struct pt_regs *regs, long id)
 		bpf_map_update_elem(&hybrid_armed_tids, &tid, &armed, BPF_ANY);
 	}
 
-	args.id = id;
-	args.args[0] = PT_REGS_PARM1_CORE_SYSCALL(regs);
-	args.args[1] = PT_REGS_PARM2_CORE_SYSCALL(regs);
-	args.args[2] = PT_REGS_PARM3_CORE_SYSCALL(regs);
-	args.args[3] = PT_REGS_PARM4_CORE_SYSCALL(regs);
-	args.args[4] = PT_REGS_PARM5_CORE_SYSCALL(regs);
-	args.args[5] = PT_REGS_PARM6_CORE_SYSCALL(regs);
+	args->unused = 0;
+	args->id = id;
+	args->args[0] = PT_REGS_PARM1_CORE_SYSCALL(regs);
+	args->args[1] = PT_REGS_PARM2_CORE_SYSCALL(regs);
+	args->args[2] = PT_REGS_PARM3_CORE_SYSCALL(regs);
+	args->args[3] = PT_REGS_PARM4_CORE_SYSCALL(regs);
+	args->args[4] = PT_REGS_PARM5_CORE_SYSCALL(regs);
+	args->args[5] = PT_REGS_PARM6_CORE_SYSCALL(regs);
 
-	return nod_bpf_dispatch_enter(&args);
+	return nod_bpf_dispatch_enter(args);
 }
 
 SEC("tp_btf/sys_exit")
 int BPF_PROG(handle_sys_exit, struct pt_regs *regs, long ret)
 {
-	struct nod_bpf_sys_exit_args args = {};
+	uint32_t scratch_key = 0;
+	struct nod_bpf_sys_exit_args *args;
 
 	if(!nod_bpf_should_trace_current()) {
 		return 0;
 	}
+	args = bpf_map_lookup_elem(&sys_exit_args_scratch, &scratch_key);
+	if(!args) {
+		return 0;
+	}
+
 	if(hybrid_threadlet_full_enable) {
 		uint32_t tid = nod_bpf_tid();
 		uint8_t *armed = bpf_map_lookup_elem(&hybrid_armed_tids, &tid);
@@ -577,20 +590,21 @@ int BPF_PROG(handle_sys_exit, struct pt_regs *regs, long ret)
 		}
 	}
 
-	args.id = BPF_CORE_READ(regs, orig_ax);
-	args.ret = ret;
-	args.args[0] = PT_REGS_PARM1_CORE_SYSCALL(regs);
-	args.args[1] = PT_REGS_PARM2_CORE_SYSCALL(regs);
-	args.args[2] = PT_REGS_PARM3_CORE_SYSCALL(regs);
-	args.args[3] = PT_REGS_PARM4_CORE_SYSCALL(regs);
-	args.args[4] = PT_REGS_PARM5_CORE_SYSCALL(regs);
-	args.args[5] = PT_REGS_PARM6_CORE_SYSCALL(regs);
+	args->unused = 0;
+	args->id = BPF_CORE_READ(regs, orig_ax);
+	args->ret = ret;
+	args->args[0] = PT_REGS_PARM1_CORE_SYSCALL(regs);
+	args->args[1] = PT_REGS_PARM2_CORE_SYSCALL(regs);
+	args->args[2] = PT_REGS_PARM3_CORE_SYSCALL(regs);
+	args->args[3] = PT_REGS_PARM4_CORE_SYSCALL(regs);
+	args->args[4] = PT_REGS_PARM5_CORE_SYSCALL(regs);
+	args->args[5] = PT_REGS_PARM6_CORE_SYSCALL(regs);
 
-	if(nod_bpf_dispatch_exit_fast_getids(&args)) {
+	if(nod_bpf_dispatch_exit_fast_getids(args)) {
 		return 0;
 	}
 
-	return nod_bpf_dispatch_exit(&args);
+	return nod_bpf_dispatch_exit(args);
 }
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";

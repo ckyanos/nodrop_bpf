@@ -285,7 +285,7 @@ elf_load_binary(struct elfhdr *elf_ex,
     int i;
     int first_pt_load = 1;
     struct elf_phdr *eppnt;
-    uint64_t load_addr = 0;
+    uint64_t load_bias = 0;
     unsigned long error = ~0UL;
     unsigned long total_size = 0;
 
@@ -320,17 +320,17 @@ elf_load_binary(struct elfhdr *elf_ex,
                     goto out;
                 }
 
-                if (no_base) {
-                    load_addr = no_base;
-                    elf_type |= MAP_FIXED_NOREPLACE;
-                } else {
-                    load_addr = 0;
-                }
-
-                load_addr = ELF_PAGESTART(load_addr - vaddr);
+                /*
+                 * This loader injects the monitor into an already-populated mm.
+                 * For ET_DYN on 6.8+, using a fixed ELF_ET_DYN_BASE collides
+                 * with existing VMAs and vm_mmap() returns -EEXIST. Let the
+                 * first mapping choose a free area, then derive the load bias
+                 * from the address it actually receives.
+                 */
+                load_bias = 0;
             }
 
-            _addr = elf_load(binary, load_addr + vaddr,
+            _addr = elf_load(binary, load_bias + vaddr,
                              eppnt, elf_prot, elf_type,
                              first_pt_load ? total_size : 0);
             if (!*map_addr)
@@ -338,21 +338,22 @@ elf_load_binary(struct elfhdr *elf_ex,
             error = _addr;
             if (BAD_ADDR(_addr)) {
                 vpr_err("elf map failed target=%llx vaddr=%lx filesz=%llx memsz=%llx flags=0x%x total=%lx ret=%ld\n",
-                        load_addr + vaddr,
+                        load_bias + vaddr,
                         vaddr,
                         (unsigned long long)eppnt->p_filesz,
                         (unsigned long long)eppnt->p_memsz,
                         elf_type,
                         first_pt_load ? total_size : 0,
                         _addr);
-                vpr_dbg("map segment at %llx failed (%ld)\n", load_addr + vaddr, _addr);
+                vpr_dbg("map segment at %llx failed (%ld)\n", load_bias + vaddr, _addr);
                 goto out;
             }
+            total_size = 0;
 
             if (first_pt_load) {
                 first_pt_load = 0;
                 if (elf_ex->e_type == ET_DYN) {
-                    load_addr += _addr - ELF_PAGESTART(load_addr + vaddr);
+                    load_bias += _addr - ELF_PAGESTART(load_bias + vaddr);
                 }
             }
 
@@ -361,7 +362,7 @@ elf_load_binary(struct elfhdr *elf_ex,
              * allowed task size. Note that p_filesz must always be
              * <= p_memsize so it's only necessary to check p_memsz.
              */
-            k = eppnt->p_vaddr;
+            k = load_bias + eppnt->p_vaddr;
             if (BAD_ADDR(k) ||
                 eppnt->p_filesz > eppnt->p_memsz ||
                 eppnt->p_memsz > TASK_SIZE ||
@@ -372,7 +373,7 @@ elf_load_binary(struct elfhdr *elf_ex,
         }
     }
 
-    error = load_addr;
+    error = load_bias;
 out:
     return error;
 }
@@ -446,12 +447,13 @@ elf_load_binary_anon(struct elfhdr *elf_ex,
         seg_addr = load_addr + eppnt->p_vaddr;
         pos = eppnt->p_offset;
         while (pos < (loff_t)(eppnt->p_offset + eppnt->p_filesz)) {
+            loff_t dst_pos = pos;
             size_t chunk = MIN((size_t)PAGE_SIZE,
                                (size_t)(eppnt->p_offset + eppnt->p_filesz - pos));
 
             nread = kernel_read(binary, kbuf, chunk, &pos);
             if (nread != (ssize_t)chunk ||
-                copy_to_user((void __user *)(seg_addr + pos - eppnt->p_offset),
+                copy_to_user((void __user *)(seg_addr + dst_pos - eppnt->p_offset),
                              kbuf, chunk)) {
                 vfree(kbuf);
                 vm_munmap(base, total_size);

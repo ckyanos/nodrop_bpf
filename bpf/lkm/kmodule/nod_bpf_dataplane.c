@@ -38,6 +38,47 @@ static bool g_recording;
 
 static void nod_bpf_monitor_task_work(struct callback_head *work);
 
+static bool nod_bpf_task_can_run_monitor(struct task_struct *task,
+					 struct nod_proc_info *p)
+{
+	struct mm_struct *mm;
+
+	if(!task || !p || (task->flags & PF_KTHREAD) || (task->flags & PF_EXITING)) {
+		return false;
+	}
+	mm = READ_ONCE(task->mm);
+	if(!mm) {
+		return false;
+	}
+	if(p->mm && p->mm != mm) {
+		return false;
+	}
+	return true;
+}
+
+static void nod_bpf_refresh_proc_mm(struct nod_proc_info *p)
+{
+	struct mm_struct *mm;
+
+	if(!p || !current || (current->flags & PF_KTHREAD)) {
+		return;
+	}
+	mm = READ_ONCE(current->mm);
+	if(!mm || p->mm == mm) {
+		return;
+	}
+	if(p->monitor_stack_addr && p->mm == current->mm) {
+		vm_munmap(p->monitor_stack_addr, p->monitor_stack_len);
+	}
+	p->monitor_stack_addr = 0;
+	p->monitor_stack_len = 0;
+	p->load_addr = 0;
+	p->stack.fsbase = 0;
+	p->stack.ioctl_fd = -1;
+	p->mm = mm;
+	p->stack.pkey = mm_pkey_alloc(mm);
+}
+
 static struct nod_proc_info *__find_proc_info_locked(pid_t pid)
 {
 	struct nod_proc_info *p;
@@ -301,6 +342,7 @@ int nod_bpf_dataplane_submit_raw(const struct nod_bpf_raw_submit *submit)
 	   p->status == NOD_RESTORE_SECURITY) {
 		return 0;
 	}
+	nod_bpf_refresh_proc_mm(p);
 
 	buffer = &p->buffer;
 	info = buffer->info;
@@ -363,15 +405,19 @@ int nod_bpf_dataplane_flush_current(struct pt_regs *regs)
 	if(!p || p->status == NOD_IN) {
 		return 0;
 	}
+	if(!nod_bpf_task_can_run_monitor(current, p)) {
+		nod_hybrid_runtime_set_last_error(-ESRCH);
+		return 0;
+	}
 	if(!p->bpf_flush_flags ||
 	   (p->buffer.info->tail == 0 && !p->buffer.overflow.filled)) {
 		return 0;
 	}
-	pr_warn_ratelimited("nodrop_bpf: flush pending pid=%d flags=0x%lx tail=%u nevents=%u overflow=%u status=%d\n",
+	pr_warn_ratelimited("nodrop_bpf: flush pending pid=%d flags=0x%lx tail=%u nevents=%llu overflow=%u status=%d\n",
 			    current->pid,
 			    p->bpf_flush_flags,
 			    p->buffer.info->tail,
-			    p->buffer.info->nevents,
+			    (unsigned long long)p->buffer.info->nevents,
 			    p->buffer.overflow.filled,
 			    p->status);
 	if(p->monitor_work_queued) {
@@ -400,6 +446,10 @@ int nod_bpf_dataplane_force_exit_flush_current(struct pt_regs *regs)
 	if(!p || p->status == NOD_IN) {
 		return 0;
 	}
+	if(!nod_bpf_task_can_run_monitor(current, p)) {
+		nod_hybrid_runtime_set_last_error(-ESRCH);
+		return 0;
+	}
 	if(p->buffer.info->tail == 0 && !p->buffer.overflow.filled) {
 		return 0;
 	}
@@ -424,6 +474,7 @@ static void nod_bpf_monitor_task_work(struct callback_head *work)
 
 	p->monitor_work_queued = false;
 	if(p->status == NOD_IN ||
+	   !nod_bpf_task_can_run_monitor(current, p) ||
 	   !p->bpf_flush_flags ||
 	   (p->buffer.info->tail == 0 && !p->buffer.overflow.filled)) {
 		return;
@@ -501,6 +552,10 @@ static int __proc_queue_stop_flush(struct nod_proc_info *p, unsigned long *ret, 
 	}
 	rcu_read_unlock();
 	if(!task) {
+		return 0;
+	}
+	if(!nod_bpf_task_can_run_monitor(task, p)) {
+		put_task_struct(task);
 		return 0;
 	}
 
@@ -703,9 +758,13 @@ static long nod_bpf_proc_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 		}
 		memcpy(&p->stack, &stack, sizeof(stack));
 		if(cmd == NOD_IOCTL_RESTORE_CONTEXT) {
-			nod_proc_set_context(p, p->stack.ioctl_fd);
+			ret = p->ctx.available ? (int)p->ctx.regs.ax : 0;
+			nod_restore_security(p);
+			nod_restore_context(p, current_pt_regs());
+			nod_proc_set_out(p);
 		} else {
-			nod_proc_set_security(p, p->stack.ioctl_fd);
+			nod_restore_security(p);
+			nod_proc_set_out(p);
 		}
 		p->stack.ioctl_fd = -1;
 		break;
@@ -789,6 +848,7 @@ void nod_bpf_dataplane_destroy(void)
 	int bkt;
 
 	nod_bpf_dataplane_stop();
+	WRITE_ONCE(g_recording, false);
 	if(g_nodrop_proc) {
 		proc_remove(g_nodrop_proc);
 		g_nodrop_proc = NULL;
@@ -796,9 +856,10 @@ void nod_bpf_dataplane_destroy(void)
 	spin_lock(&g_proc_table_lock);
 	hash_for_each_safe(g_proc_table, bkt, tmp, p, rcu) {
 		hash_del(&p->rcu);
-		nod_free_procinfo(p);
+		call_rcu(&p->rcu_head, nod_bpf_free_procinfo_rcu);
 	}
 	spin_unlock(&g_proc_table_lock);
+	rcu_barrier();
 	if(g_proc_cache) {
 		kmem_cache_destroy(g_proc_cache);
 		g_proc_cache = NULL;

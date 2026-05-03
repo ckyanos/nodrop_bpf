@@ -330,19 +330,24 @@ static __always_inline struct nod_bpf_net_sockaddr *
 nod_bpf_builder_reserve_netaddr(struct nod_bpf_event_builder *builder)
 {
 	unsigned int off;
+	unsigned int idx;
 
-	if(builder->curarg >= builder->nargs) {
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
 		return NULL;
 	}
 
 	off = builder->payload_off;
-	if(off > builder->capacity || builder->capacity - off < sizeof(struct nod_bpf_net_sockaddr)) {
+	if(off > builder->capacity ||
+	   off > NOD_BPF_BUILDER_MAX_PAYLOAD ||
+	   builder->capacity - off < sizeof(struct nod_bpf_net_sockaddr) ||
+	   NOD_BPF_BUILDER_MAX_PAYLOAD - off < sizeof(struct nod_bpf_net_sockaddr)) {
 		return NULL;
 	}
 
-	builder->lengths[builder->curarg] = sizeof(struct nod_bpf_net_sockaddr);
+	builder->lengths[idx] = sizeof(struct nod_bpf_net_sockaddr);
 	builder->payload_off = off + sizeof(struct nod_bpf_net_sockaddr);
-	builder->curarg++;
+	builder->curarg = idx + 1;
 	return (struct nod_bpf_net_sockaddr *)(builder->payload + off);
 }
 

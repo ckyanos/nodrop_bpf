@@ -25,11 +25,13 @@
 #define NOD_BPF_EXECVE_VM_RSS_OFF (NOD_BPF_EXECVE_VM_SIZE_OFF + sizeof(uint32_t))
 #define NOD_BPF_EXECVE_VM_SWAP_OFF (NOD_BPF_EXECVE_VM_RSS_OFF + sizeof(uint32_t))
 #define NOD_BPF_EXECVE_COMM_OFF (NOD_BPF_EXECVE_VM_SWAP_OFF + sizeof(uint32_t))
-#define NOD_BPF_EXECVE_ENV_OFF (NOD_BPF_EXECVE_COMM_OFF + NOD_BPF_COMM_LEN)
+#define NOD_BPF_EXECVE_CGROUPS_OFF (NOD_BPF_EXECVE_COMM_OFF + NOD_BPF_COMM_LEN)
+#define NOD_BPF_EXECVE_ENV_OFF (NOD_BPF_EXECVE_CGROUPS_OFF + 1)
 #define NOD_BPF_EXECVE_TTY_OFF (NOD_BPF_EXECVE_ENV_OFF + NOD_BPF_EXEC_ENV_MAX)
 #define NOD_BPF_EXECVE_PGID_OFF (NOD_BPF_EXECVE_TTY_OFF + sizeof(int32_t))
 #define NOD_BPF_EXECVE_LOGINUID_OFF (NOD_BPF_EXECVE_PGID_OFF + sizeof(uint32_t))
-#define NOD_BPF_EXECVE_PAYLOAD_SIZE (NOD_BPF_EXECVE_LOGINUID_OFF + sizeof(int32_t))
+#define NOD_BPF_EXECVE_FLAGS_OFF (NOD_BPF_EXECVE_LOGINUID_OFF + sizeof(int32_t))
+#define NOD_BPF_EXECVE_PAYLOAD_SIZE (NOD_BPF_EXECVE_FLAGS_OFF + sizeof(uint32_t))
 #define NOD_BPF_EXECVEAT_DIRFD_OFF 0
 #define NOD_BPF_EXECVEAT_PATH_OFF (NOD_BPF_EXECVEAT_DIRFD_OFF + sizeof(int64_t))
 #define NOD_BPF_EXECVEAT_FLAGS1_OFF (NOD_BPF_EXECVEAT_PATH_OFF + NOD_BPF_MAX_PATH)
@@ -337,6 +339,193 @@ static __always_inline unsigned short nod_bpf_read_current_env(unsigned char *en
 	return (unsigned short)env_len;
 }
 
+static __noinline int nod_bpf_seq_push_kernel(struct nod_bpf_event_builder *builder,
+					      const void *src,
+					      unsigned int len)
+{
+	unsigned int off;
+	unsigned int idx;
+
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		return -1;
+	}
+	off = builder->payload_off;
+	if(off > builder->capacity ||
+	   off > NOD_BPF_BUILDER_MAX_PAYLOAD ||
+	   len > builder->capacity - off ||
+	   len > NOD_BPF_BUILDER_MAX_PAYLOAD - off) {
+		return -1;
+	}
+	if(len && bpf_probe_read_kernel(builder->payload + off, len, src) < 0) {
+		return -1;
+	}
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		return -1;
+	}
+	builder->lengths[idx] = (unsigned short)len;
+	builder->payload_off = off + len;
+	builder->curarg = idx + 1;
+	return 0;
+}
+
+static __noinline int nod_bpf_seq_push_empty(struct nod_bpf_event_builder *builder)
+{
+	static const char empty[] = "";
+
+	return nod_bpf_seq_push_kernel(builder, empty, sizeof(empty));
+}
+
+static __noinline int nod_bpf_seq_push_two_empty(struct nod_bpf_event_builder *builder)
+{
+	if(nod_bpf_seq_push_empty(builder) < 0) {
+		return -1;
+	}
+	return nod_bpf_seq_push_empty(builder);
+}
+
+static __noinline int nod_bpf_seq_push_current_exe_args(struct nod_bpf_event_builder *builder)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task_btf();
+	struct mm_struct *mm;
+	unsigned long arg_start;
+	unsigned long arg_end;
+	unsigned long exe_end;
+	unsigned int off;
+	unsigned int max_copy;
+	unsigned int idx;
+	long exe_len;
+	long args_len;
+
+	if(!task) {
+		return nod_bpf_seq_push_two_empty(builder);
+	}
+
+	mm = BPF_CORE_READ(task, mm);
+	if(!mm) {
+		return nod_bpf_seq_push_two_empty(builder);
+	}
+
+	arg_start = BPF_CORE_READ(mm, arg_start);
+	arg_end = BPF_CORE_READ(mm, arg_end);
+	if(!arg_start || arg_end <= arg_start) {
+		return nod_bpf_seq_push_two_empty(builder);
+	}
+
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		return -1;
+	}
+	off = builder->payload_off;
+	if(off >= builder->capacity || off >= NOD_BPF_BUILDER_MAX_PAYLOAD) {
+		return -1;
+	}
+	max_copy = NOD_BPF_EXEC_EXE_MAX;
+	if(max_copy > builder->capacity - off) {
+		max_copy = builder->capacity - off;
+	}
+	if(max_copy > NOD_BPF_BUILDER_MAX_PAYLOAD - off) {
+		max_copy = NOD_BPF_BUILDER_MAX_PAYLOAD - off;
+	}
+	exe_len = bpf_probe_read_user_str(builder->payload + off, max_copy, (const void *)arg_start);
+	if(exe_len < 0) {
+		return nod_bpf_seq_push_two_empty(builder);
+	}
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		return -1;
+	}
+	builder->lengths[idx] = (unsigned short)exe_len;
+	builder->payload_off = off + (unsigned int)exe_len;
+	builder->curarg = idx + 1;
+
+	exe_end = arg_start + (unsigned long)exe_len;
+	if(exe_end >= arg_end) {
+		return nod_bpf_seq_push_empty(builder);
+	}
+
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		return -1;
+	}
+	off = builder->payload_off;
+	if(off >= builder->capacity || off >= NOD_BPF_BUILDER_MAX_PAYLOAD) {
+		return -1;
+	}
+	max_copy = NOD_BPF_EXEC_ARGS_MAX;
+	if(max_copy > builder->capacity - off) {
+		max_copy = builder->capacity - off;
+	}
+	if(max_copy > NOD_BPF_BUILDER_MAX_PAYLOAD - off) {
+		max_copy = NOD_BPF_BUILDER_MAX_PAYLOAD - off;
+	}
+	args_len = bpf_probe_read_user_str(builder->payload + off, max_copy, (const void *)exe_end);
+	if(args_len < 0) {
+		return nod_bpf_seq_push_empty(builder);
+	}
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		return -1;
+	}
+	builder->lengths[idx] = (unsigned short)args_len;
+	builder->payload_off = off + (unsigned int)args_len;
+	builder->curarg = idx + 1;
+	return 0;
+}
+
+static __noinline int nod_bpf_seq_push_current_env(struct nod_bpf_event_builder *builder)
+{
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task_btf();
+	struct mm_struct *mm;
+	unsigned long env_start;
+	unsigned long env_end;
+	unsigned int off;
+	unsigned int max_copy;
+	unsigned int idx;
+	long env_len;
+
+	if(!task) {
+		return nod_bpf_seq_push_empty(builder);
+	}
+	mm = BPF_CORE_READ(task, mm);
+	if(!mm) {
+		return nod_bpf_seq_push_empty(builder);
+	}
+	env_start = BPF_CORE_READ(mm, env_start);
+	env_end = BPF_CORE_READ(mm, env_end);
+	if(!env_start || env_end <= env_start) {
+		return nod_bpf_seq_push_empty(builder);
+	}
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		return -1;
+	}
+	off = builder->payload_off;
+	if(off >= builder->capacity || off >= NOD_BPF_BUILDER_MAX_PAYLOAD) {
+		return -1;
+	}
+	max_copy = NOD_BPF_EXEC_ENV_MAX;
+	if(max_copy > builder->capacity - off) {
+		max_copy = builder->capacity - off;
+	}
+	if(max_copy > NOD_BPF_BUILDER_MAX_PAYLOAD - off) {
+		max_copy = NOD_BPF_BUILDER_MAX_PAYLOAD - off;
+	}
+	env_len = bpf_probe_read_user_str(builder->payload + off, max_copy, (const void *)env_start);
+	if(env_len < 0) {
+		return nod_bpf_seq_push_empty(builder);
+	}
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		return -1;
+	}
+	builder->lengths[idx] = (unsigned short)env_len;
+	builder->payload_off = off + (unsigned int)env_len;
+	builder->curarg = idx + 1;
+	return 0;
+}
+
 static __always_inline int nod_bpf_emit_exec_event(long ret)
 {
 	struct nod_bpf_exec_args *args;
@@ -382,9 +571,9 @@ static __always_inline int nod_bpf_emit_exec_event(long ret)
 	}
 	if(args->event_type == NODE_SYSCALL_EXECVE_19) {
 		lengths = (unsigned short *)(scratch->data + sizeof(*hdr));
-		payload = scratch->data + sizeof(*hdr) + 19 * sizeof(*lengths);
+		payload = scratch->data + sizeof(*hdr) + 21 * sizeof(*lengths);
 		nod_bpf_fill_header(hdr, args->event_type);
-		hdr->nargs = 19;
+		hdr->nargs = 21;
 
 		__builtin_memcpy(payload + NOD_BPF_EXECVE_FILENAME_OFF, args->pathname, NOD_BPF_MAX_PATH);
 		lengths[0] = args->pathname_len;
@@ -414,20 +603,24 @@ static __always_inline int nod_bpf_emit_exec_event(long ret)
 		*(uint32_t *)(payload + NOD_BPF_EXECVE_VM_SWAP_OFF) = 0;
 		lengths[13] = sizeof(uint32_t);
 		__builtin_memcpy(comm, args->comm, sizeof(comm));
-	#pragma unroll
+#pragma unroll
 		for(int i = 0; i < NOD_BPF_COMM_LEN; ++i) {
 			payload[NOD_BPF_EXECVE_COMM_OFF + i] = comm[i];
 		}
 		lengths[14] = NOD_BPF_COMM_LEN;
-		lengths[15] = nod_bpf_read_current_env(payload + NOD_BPF_EXECVE_ENV_OFF);
+		payload[NOD_BPF_EXECVE_CGROUPS_OFF] = '\0';
+		lengths[15] = 1;
+		lengths[16] = nod_bpf_read_current_env(payload + NOD_BPF_EXECVE_ENV_OFF);
 		*(int32_t *)(payload + NOD_BPF_EXECVE_TTY_OFF) = 0;
-		lengths[16] = sizeof(int32_t);
+		lengths[17] = sizeof(int32_t);
 		*(uint32_t *)(payload + NOD_BPF_EXECVE_PGID_OFF) = 0;
-		lengths[17] = sizeof(uint32_t);
+		lengths[18] = sizeof(uint32_t);
 		*(int32_t *)(payload + NOD_BPF_EXECVE_LOGINUID_OFF) = -1;
-		lengths[18] = sizeof(int32_t);
+		lengths[19] = sizeof(int32_t);
+		*(uint32_t *)(payload + NOD_BPF_EXECVE_FLAGS_OFF) = 0;
+		lengths[20] = sizeof(uint32_t);
 
-		event_size = sizeof(*hdr) + 19 * sizeof(*lengths) + NOD_BPF_EXECVE_PAYLOAD_SIZE;
+		event_size = sizeof(*hdr) + 21 * sizeof(*lengths) + NOD_BPF_EXECVE_PAYLOAD_SIZE;
 	} else if(args->event_type == NODE_SYSCALL_EXECVEAT) {
 		lengths = (unsigned short *)(scratch->data + sizeof(*hdr));
 		payload = scratch->data + sizeof(*hdr) + 23 * sizeof(*lengths);
@@ -465,7 +658,7 @@ static __always_inline int nod_bpf_emit_exec_event(long ret)
 		*(uint32_t *)(payload + NOD_BPF_EXECVEAT_VM_SWAP_OFF) = 0;
 		lengths[15] = sizeof(uint32_t);
 		__builtin_memcpy(comm, args->comm, sizeof(comm));
-	#pragma unroll
+#pragma unroll
 		for(int i = 0; i < NOD_BPF_COMM_LEN; ++i) {
 			payload[NOD_BPF_EXECVEAT_COMM_OFF + i] = comm[i];
 		}
@@ -654,9 +847,6 @@ static __always_inline int nod_bpf_emit_clone_event(unsigned short event_type,
 
 	*(int64_t *)(payload + 0) = (int64_t)ret;
 	lengths[0] = sizeof(int64_t);
-	if(bpf_get_current_comm(&comm, sizeof(comm)) < 0) {
-		comm[0] = '\0';
-	}
 	nod_bpf_read_current_exe_and_args(payload + NOD_BPF_CLONE_EXE_OFF,
 					  payload + NOD_BPF_CLONE_ARGS_OFF);
 	lengths[1] = nod_bpf_bounded_cstr_len(payload + NOD_BPF_CLONE_EXE_OFF, NOD_BPF_CLONE_EXE_MAX);
