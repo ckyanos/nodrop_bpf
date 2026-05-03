@@ -268,6 +268,10 @@ static __always_inline void nod_bpf_count_dropped(void)
 	struct nod_bpf_stats *stats = nod_bpf_get_stats();
 
 	if(stats) {
+		if(nod_bpf_hybrid_threadlet_full_enabled()) {
+			__sync_fetch_and_sub(&stats->seen, 1);
+			return;
+		}
 		__sync_fetch_and_add(&stats->dropped, 1);
 		__sync_fetch_and_add(&stats->dropped_ring_full, 1);
 		__sync_fetch_and_add(&stats->drop_build_fail, 1);
@@ -312,6 +316,10 @@ static __always_inline void nod_bpf_count_skipped(void)
 	struct nod_bpf_stats *stats = nod_bpf_get_stats();
 
 	if(stats) {
+		if(nod_bpf_hybrid_threadlet_full_enabled()) {
+			__sync_fetch_and_sub(&stats->seen, 1);
+			return;
+		}
 		__sync_fetch_and_add(&stats->skipped, 1);
 	}
 }

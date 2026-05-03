@@ -542,6 +542,12 @@ int BPF_PROG(handle_sys_enter, struct pt_regs *regs, long id)
 	if(!nod_bpf_should_trace_current()) {
 		return 0;
 	}
+	if(hybrid_threadlet_full_enable) {
+		uint32_t tid = nod_bpf_tid();
+		uint8_t armed = 1;
+
+		bpf_map_update_elem(&hybrid_armed_tids, &tid, &armed, BPF_ANY);
+	}
 
 	args.id = id;
 	args.args[0] = PT_REGS_PARM1_CORE_SYSCALL(regs);
@@ -561,6 +567,14 @@ int BPF_PROG(handle_sys_exit, struct pt_regs *regs, long ret)
 
 	if(!nod_bpf_should_trace_current()) {
 		return 0;
+	}
+	if(hybrid_threadlet_full_enable) {
+		uint32_t tid = nod_bpf_tid();
+		uint8_t *armed = bpf_map_lookup_elem(&hybrid_armed_tids, &tid);
+
+		if(!armed) {
+			return 0;
+		}
 	}
 
 	args.id = BPF_CORE_READ(regs, orig_ax);

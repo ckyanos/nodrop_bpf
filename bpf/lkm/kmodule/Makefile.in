@@ -1,12 +1,17 @@
 nodrop_hybrid-y := \
 	nod_hybrid_main.o \
+	nod_bpf_dataplane.o \
+	loader.o \
+	privil.o \
+	elf.o \
 	nod_hybrid_proc.o \
 	nod_hybrid_runtime.o \
 	nod_hybrid_trace.o \
+	nod_bpf_exit_hook.o \
 	nod_hybrid_kfunc.o \
 
 obj-m += nodrop_hybrid.o
-ccflags-y += @KBUID_FLAGS@
+ccflags-y += @KBUID_FLAGS@ -g
 
 KDIR ?= /lib/modules/@KERNEL_RELEASE@/build
 

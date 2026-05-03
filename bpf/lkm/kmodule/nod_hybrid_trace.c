@@ -15,6 +15,8 @@
 
 #include "nod_hybrid_trace.h"
 #include "nod_hybrid_runtime.h"
+#include "nod_bpf_dataplane.h"
+#include "nod_bpf_exit_hook.h"
 #include "threadlet_relay_abi.h"
 
 #ifndef CONFIG_HAVE_SYSCALL_TRACEPOINTS
@@ -52,9 +54,13 @@ static atomic_t g_thread_ctx_count = ATOMIC_INIT(0);
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 15, 0))
 static struct tracepoint *g_tp_sys_exit;
+static struct tracepoint *g_tp_sys_enter;
 static struct tracepoint *g_tp_sched_process_exit;
 #endif
 static bool g_trace_registered;
+static bool g_trace_enter_registered;
+static bool g_trace_exit_registered;
+static bool g_trace_sched_registered;
 
 static __always_inline nod_hybrid_u32 __resolve_tgid_from_tid(nod_hybrid_u32 tid)
 {
@@ -254,6 +260,15 @@ static void __clear_all_thread_ctx(void)
 	nod_hybrid_runtime_set_active_threads(0);
 }
 
+TRACEPOINT_PROBE(hybrid_sys_enter_probe, struct pt_regs *regs, long id)
+{
+	(void)id;
+	if(unlikely(current->flags & PF_KTHREAD)) {
+		return;
+	}
+	nod_bpf_dataplane_prepare_current(regs);
+}
+
 TRACEPOINT_PROBE(hybrid_sys_exit_probe, struct pt_regs *regs, long ret)
 {
 	pid_t tid;
@@ -269,6 +284,10 @@ TRACEPOINT_PROBE(hybrid_sys_exit_probe, struct pt_regs *regs, long ret)
 
 	if(unlikely(current->flags & PF_KTHREAD)) {
 		return;
+	}
+	nod_bpf_dataplane_prepare_current(regs);
+	if(nod_hybrid_runtime_is_recording()) {
+		nod_bpf_dataplane_flush_current(regs);
 	}
 	if(!nod_hybrid_runtime_tracepoint_debug_enabled()) {
 		return;
@@ -347,6 +366,7 @@ TRACEPOINT_PROBE(hybrid_sched_process_exit_probe, struct task_struct *tsk)
 	if(!tsk) {
 		return;
 	}
+	nod_bpf_dataplane_release_task(tsk);
 	if(!nod_hybrid_runtime_tracepoint_debug_enabled()) {
 		return;
 	}
@@ -374,6 +394,8 @@ static void __visit_tracepoint(struct tracepoint *tp, void *priv)
 	(void)priv;
 	if(!strcmp(tp->name, "sys_exit")) {
 		g_tp_sys_exit = tp;
+	} else if(!strcmp(tp->name, "sys_enter")) {
+		g_tp_sys_enter = tp;
 	} else if(!strcmp(tp->name, "sched_process_exit")) {
 		g_tp_sched_process_exit = tp;
 	}
@@ -382,23 +404,18 @@ static void __visit_tracepoint(struct tracepoint *tp, void *priv)
 static int __get_tracepoint_handles(void)
 {
 	for_each_kernel_tracepoint(__visit_tracepoint, NULL);
-	if(!g_tp_sys_exit || !g_tp_sched_process_exit) {
+	if(!g_tp_sys_enter || !g_tp_sys_exit || !g_tp_sched_process_exit) {
 		return -ENOENT;
 	}
 	return 0;
 }
 #endif
 
-int nod_hybrid_trace_start(void)
+int nod_hybrid_trace_prepare_start(void)
 {
 	int rc;
 
-	if(!nod_hybrid_runtime_tracepoint_debug_enabled()) {
-		g_trace_registered = false;
-		return 0;
-	}
-
-	if(g_trace_registered) {
+	if(g_trace_enter_registered) {
 		return 0;
 	}
 
@@ -407,26 +424,114 @@ int nod_hybrid_trace_start(void)
 	if(rc != 0) {
 		return rc;
 	}
-	rc = TRACEPOINT_PROBE_REGISTER(g_tp_sys_exit, hybrid_sys_exit_probe);
+	rc = TRACEPOINT_PROBE_REGISTER(g_tp_sys_enter, hybrid_sys_enter_probe);
+#else
+	rc = TRACEPOINT_PROBE_REGISTER("sys_enter", hybrid_sys_enter_probe);
+#endif
+	if(rc == 0) {
+		g_trace_enter_registered = true;
+		g_trace_registered = true;
+	}
+	return rc;
+}
+
+int nod_hybrid_trace_start(void)
+{
+	int rc;
+
+	if(g_trace_exit_registered && g_trace_enter_registered && g_trace_sched_registered) {
+		return 0;
+	}
+
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 15, 0))
+	rc = __get_tracepoint_handles();
 	if(rc != 0) {
 		return rc;
 	}
-	rc = TRACEPOINT_PROBE_REGISTER(g_tp_sched_process_exit, hybrid_sched_process_exit_probe);
-	if(rc != 0) {
-		TRACEPOINT_PROBE_UNREGISTER(g_tp_sys_exit, hybrid_sys_exit_probe);
-		return rc;
+	if(!g_trace_exit_registered) {
+		rc = TRACEPOINT_PROBE_REGISTER(g_tp_sys_exit, hybrid_sys_exit_probe);
+		if(rc != 0) {
+			return rc;
+		}
+		g_trace_exit_registered = true;
+	}
+	if(!g_trace_enter_registered) {
+		rc = TRACEPOINT_PROBE_REGISTER(g_tp_sys_enter, hybrid_sys_enter_probe);
+		if(rc != 0) {
+			TRACEPOINT_PROBE_UNREGISTER(g_tp_sys_exit, hybrid_sys_exit_probe);
+			g_trace_exit_registered = false;
+			return rc;
+		}
+		g_trace_enter_registered = true;
+	}
+	if(!g_trace_sched_registered) {
+		rc = TRACEPOINT_PROBE_REGISTER(g_tp_sched_process_exit, hybrid_sched_process_exit_probe);
+		if(rc != 0) {
+			TRACEPOINT_PROBE_UNREGISTER(g_tp_sys_enter, hybrid_sys_enter_probe);
+			TRACEPOINT_PROBE_UNREGISTER(g_tp_sys_exit, hybrid_sys_exit_probe);
+			g_trace_enter_registered = false;
+			g_trace_exit_registered = false;
+			return rc;
+		}
+		g_trace_sched_registered = true;
 	}
 #else
-	rc = TRACEPOINT_PROBE_REGISTER("sys_exit", hybrid_sys_exit_probe);
-	if(rc != 0) {
-		return rc;
+	if(!g_trace_exit_registered) {
+		rc = TRACEPOINT_PROBE_REGISTER("sys_exit", hybrid_sys_exit_probe);
+		if(rc != 0) {
+			return rc;
+		}
+		g_trace_exit_registered = true;
 	}
-	rc = TRACEPOINT_PROBE_REGISTER("sched_process_exit", hybrid_sched_process_exit_probe);
-	if(rc != 0) {
-		TRACEPOINT_PROBE_UNREGISTER("sys_exit", hybrid_sys_exit_probe);
-		return rc;
+	if(!g_trace_enter_registered) {
+		rc = TRACEPOINT_PROBE_REGISTER("sys_enter", hybrid_sys_enter_probe);
+		if(rc != 0) {
+			TRACEPOINT_PROBE_UNREGISTER("sys_exit", hybrid_sys_exit_probe);
+			g_trace_exit_registered = false;
+			return rc;
+		}
+		g_trace_enter_registered = true;
+	}
+	if(!g_trace_sched_registered) {
+		rc = TRACEPOINT_PROBE_REGISTER("sched_process_exit", hybrid_sched_process_exit_probe);
+		if(rc != 0) {
+			TRACEPOINT_PROBE_UNREGISTER("sys_enter", hybrid_sys_enter_probe);
+			TRACEPOINT_PROBE_UNREGISTER("sys_exit", hybrid_sys_exit_probe);
+			g_trace_enter_registered = false;
+			g_trace_exit_registered = false;
+			return rc;
+		}
+		g_trace_sched_registered = true;
 	}
 #endif
+	rc = nod_bpf_exit_hook_start();
+	if(rc != 0) {
+#if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 15, 0))
+		if(g_trace_enter_registered) {
+			TRACEPOINT_PROBE_UNREGISTER(g_tp_sys_enter, hybrid_sys_enter_probe);
+		}
+		if(g_trace_exit_registered) {
+			TRACEPOINT_PROBE_UNREGISTER(g_tp_sys_exit, hybrid_sys_exit_probe);
+		}
+		if(g_trace_sched_registered) {
+			TRACEPOINT_PROBE_UNREGISTER(g_tp_sched_process_exit, hybrid_sched_process_exit_probe);
+		}
+#else
+		if(g_trace_enter_registered) {
+			TRACEPOINT_PROBE_UNREGISTER("sys_enter", hybrid_sys_enter_probe);
+		}
+		if(g_trace_exit_registered) {
+			TRACEPOINT_PROBE_UNREGISTER("sys_exit", hybrid_sys_exit_probe);
+		}
+		if(g_trace_sched_registered) {
+			TRACEPOINT_PROBE_UNREGISTER("sched_process_exit", hybrid_sched_process_exit_probe);
+		}
+#endif
+		g_trace_enter_registered = false;
+		g_trace_exit_registered = false;
+		g_trace_sched_registered = false;
+		return rc;
+	}
 
 	g_trace_registered = true;
 	return 0;
@@ -439,13 +544,32 @@ void nod_hybrid_trace_stop(void)
 	}
 
 #if (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 15, 0))
-	TRACEPOINT_PROBE_UNREGISTER(g_tp_sys_exit, hybrid_sys_exit_probe);
-	TRACEPOINT_PROBE_UNREGISTER(g_tp_sched_process_exit, hybrid_sched_process_exit_probe);
+	nod_bpf_exit_hook_stop();
+	if(g_trace_enter_registered) {
+		TRACEPOINT_PROBE_UNREGISTER(g_tp_sys_enter, hybrid_sys_enter_probe);
+	}
+	if(g_trace_exit_registered) {
+		TRACEPOINT_PROBE_UNREGISTER(g_tp_sys_exit, hybrid_sys_exit_probe);
+	}
+	if(g_trace_sched_registered) {
+		TRACEPOINT_PROBE_UNREGISTER(g_tp_sched_process_exit, hybrid_sched_process_exit_probe);
+	}
 #else
-	TRACEPOINT_PROBE_UNREGISTER("sys_exit", hybrid_sys_exit_probe);
-	TRACEPOINT_PROBE_UNREGISTER("sched_process_exit", hybrid_sched_process_exit_probe);
+	nod_bpf_exit_hook_stop();
+	if(g_trace_enter_registered) {
+		TRACEPOINT_PROBE_UNREGISTER("sys_enter", hybrid_sys_enter_probe);
+	}
+	if(g_trace_exit_registered) {
+		TRACEPOINT_PROBE_UNREGISTER("sys_exit", hybrid_sys_exit_probe);
+	}
+	if(g_trace_sched_registered) {
+		TRACEPOINT_PROBE_UNREGISTER("sched_process_exit", hybrid_sched_process_exit_probe);
+	}
 #endif
 	g_trace_registered = false;
+	g_trace_enter_registered = false;
+	g_trace_exit_registered = false;
+	g_trace_sched_registered = false;
 	__clear_all_thread_ctx();
 }
 

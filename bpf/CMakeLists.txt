@@ -93,6 +93,10 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/lkm/kmodule
 
 # Create an executable for each application
 file(GLOB apps RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} kernel/*.bpf.c)
+file(GLOB_RECURSE bpf_dep_headers RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
+  kernel/*.h
+  common/*.h
+)
 if(NOT CARGO_EXISTS)
   list(REMOVE_ITEM apps kernel/profile.bpf.c)
 endif()
@@ -100,7 +104,7 @@ foreach(app ${apps})
   get_filename_component(app_stem ${app} NAME_WE)
 
   # Build object skeleton and depend skeleton on libbpf build
-  bpf_object(${app_stem} ${app})
+  bpf_object(${app_stem} ${app} ${bpf_dep_headers})
   add_dependencies(${app_stem}_skel libbpf-build bpftool-build)
 
   add_executable(${app_stem} ${BPF_USER_DIR}/${app_stem}.c)

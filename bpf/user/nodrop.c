@@ -1298,8 +1298,8 @@ static int submit_hybrid_event_to_kmod(const void *data, size_t data_sz)
 	return 0;
 }
 
-static int start_hybrid_threadlet_full_runtime(const struct nod_runtime_config *runtime,
-					       const struct nod_filter_config *filter)
+static int enable_hybrid_threadlet_full_runtime(const struct nod_runtime_config *runtime,
+						const struct nod_filter_config *filter)
 {
 	struct nod_hybrid_enable_req req = {};
 	int fd;
@@ -1334,15 +1334,20 @@ static int start_hybrid_threadlet_full_runtime(const struct nod_runtime_config *
 		close(fd);
 		return -saved;
 	}
-	if(ioctl(fd, NOD_IOCTL_START_RECORDING) != 0) {
+	g_hybrid_ctl_fd = fd;
+	return 0;
+}
+
+static int start_hybrid_threadlet_full_recording(void)
+{
+	if(g_hybrid_ctl_fd < 0) {
+		return -EINVAL;
+	}
+	if(ioctl(g_hybrid_ctl_fd, NOD_IOCTL_START_RECORDING) != 0) {
 		int saved = errno;
 		fprintf(stderr, "failed to start nodrop_hybrid recording: %s\n", strerror(saved));
-		(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE);
-		close(fd);
 		return -saved;
 	}
-
-	g_hybrid_ctl_fd = fd;
 	return 0;
 }
 
@@ -2117,7 +2122,7 @@ int main(int argc, char **argv)
 	}
 
 	if(runtime.hybrid_threadlet_full_enable) {
-		err = start_hybrid_threadlet_full_runtime(&runtime, &filter);
+		err = enable_hybrid_threadlet_full_runtime(&runtime, &filter);
 		if(err) {
 			goto cleanup;
 		}
@@ -2130,6 +2135,10 @@ int main(int argc, char **argv)
 	}
 
 	if(runtime.hybrid_threadlet_full_enable) {
+		err = start_hybrid_threadlet_full_recording();
+		if(err) {
+			goto cleanup;
+		}
 		rb = NULL;
 	} else if(use_strict_thread_isolation) {
 		err = setup_strict_thread_isolation(

@@ -6,6 +6,8 @@
 
 #include "ioctl.h"
 #include "hybrid_abi.h"
+#include "nod_bpf_dataplane.h"
+#include "nod_hybrid_proc.h"
 #include "nod_hybrid_runtime.h"
 #include "nod_hybrid_trace.h"
 
@@ -51,6 +53,12 @@ static long nod_hybrid_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 			return -EFAULT;
 		}
 		rc = nod_hybrid_runtime_enable(&req);
+		if(rc == 0) {
+			rc = nod_hybrid_trace_prepare_start();
+			if(rc != 0) {
+				nod_hybrid_runtime_disable();
+			}
+		}
 		break;
 	case NOD_IOCTL_HYBRID_DISABLE:
 		rc = nod_hybrid_runtime_disable();
@@ -79,16 +87,21 @@ static long nod_hybrid_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 	case NOD_IOCTL_START_RECORDING:
 		rc = nod_hybrid_trace_start();
 		if(rc == 0) {
-			rc = nod_hybrid_runtime_start_recording();
+			nod_bpf_dataplane_start();
+			rc = nod_bpf_dataplane_seed_current();
+			if(rc == 0) {
+				rc = nod_hybrid_runtime_start_recording();
+			}
 			if(rc != 0) {
+				nod_bpf_dataplane_stop();
 				nod_hybrid_trace_stop();
 			}
 		}
 		break;
 	case NOD_IOCTL_STOP_RECORDING:
+		nod_bpf_dataplane_stop();
 		nod_hybrid_runtime_stop_recording();
 		nod_hybrid_trace_flush_all();
-		nod_hybrid_trace_stop();
 		rc = 0;
 		break;
 	default:

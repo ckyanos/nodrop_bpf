@@ -23,6 +23,18 @@ project("NoDrop")
 
 option(PKEY_SUPPORT "Using Intel Memory Protection Key to protect consumer's memory" ON)
 
+if(PKEY_SUPPORT)
+        execute_process(
+                COMMAND sh -c "grep -qw pku /proc/cpuinfo && grep -qw ospke /proc/cpuinfo"
+                RESULT_VARIABLE PKEY_CPU_UNSUPPORTED
+                OUTPUT_QUIET
+                ERROR_QUIET)
+        if(PKEY_CPU_UNSUPPORTED)
+                message(STATUS "Disable Protection Key: CPU does not expose pku+ospke")
+                set(PKEY_SUPPORT OFF CACHE BOOL "Using Intel Memory Protection Key to protect consumer's memory" FORCE)
+        endif()
+endif()
+
 if (NOT DEFINED PROBE_NAME)
         set(PROBE_NAME "nodrop")
 endif()

@@ -19,19 +19,34 @@ message(STATUS "Hybrid kmodule kernel release: ${KERNEL_RELEASE}")
 message(STATUS "Hybrid kmodule headers: ${KERNELHEADERS_DIR}")
 
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/Makefile.in src/Makefile)
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../../../include/config.h.in src/config.h)
 
 set(HYBRID_KMODULE_SOURCES
 	nod_hybrid_main.c
+	nod_bpf_dataplane.c
+	nod_bpf_dataplane.h
+	nodrop.h
+	procinfo.h
+	syscall.h
+	loader.c
+	privil.c
+	elf.c
 	nod_hybrid_proc.c
 	nod_hybrid_proc.h
 	nod_hybrid_runtime.c
 	nod_hybrid_runtime.h
 	nod_hybrid_trace.c
 	nod_hybrid_trace.h
+	nod_bpf_exit_hook.c
+	nod_bpf_exit_hook.h
 	nod_hybrid_kfunc.c
 	nod_hybrid_kfunc.h
 	../hybrid_abi.h
 	../threadlet_relay_abi.h
+	../../../kmodule/fillers.h
+	../../../kmodule/flags.h
+	../../../include/common.h
+	../../../include/events.h
 	../../../include/ioctl.h
 )
 

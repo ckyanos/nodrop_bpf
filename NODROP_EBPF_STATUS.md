@@ -1,6 +1,6 @@
 # NODROP eBPF 状态（精简版）
 
-更新时间: 2026-04-24
+更新时间: 2026-04-26
 项目路径: `/root/nodrop_bpf`
 
 ## 归档说明
@@ -10,13 +10,16 @@
 
 ## 1. 当前主链路（现状）
 - 默认 `--live` 走 `hybrid_global`（`--hybrid-threadlet-full-enable=1`）。
-- 当前代码目标路径已改为:
-  - `eBPF 纯采集 -> kfunc -> nodrop_hybrid kmodule threadlet 风格消费/flush`
+- 当前默认目标路径已改为:
+  - `eBPF syscall 采集/填充 -> kfunc -> nodrop_hybrid kmodule NoDrop-style per-thread buffer -> monitor/threadlet flush`
+- 采集侧边界:
+  - syscall 事件采集和参数填充只在 eBPF `tp_btf/sys_enter` / `tp_btf/sys_exit` 中完成。
+  - kmod tracepoint 不做 syscall 采集、不做参数 filler，只负责准备 procinfo、接收 kfunc raw event、在安全点触发 monitor flush。
 - 用户态 relay 数据面已从 hybrid-full 主路径移除:
   - hybrid-full 不再通过 ringbuf 把事件搬到 userspace。
   - userspace 不再打开 `/proc/nodrop_hybrid` 提交事件 ioctl。
   - `/proc/nodrop_hybrid` 仍保留为 hybrid 控制面/状态面。
-- 当前 Ubuntu `6.8.0-101-generic` 运行时结论:
+- 当前 Ubuntu `6.8.0-110-generic` 运行时结论:
   - 开发环境已在 `/root/nodrop_bpf` 构建完成，`make -C build bpf -j$(nproc)` 通过。
   - 产物包括 `build/bpf_framework/nodrop`、`nodrop.bpf.o`、`nodrop.skel.h`、`nodrop_hybrid_ctl`、`lkm_kmodule/src/nodrop_hybrid.ko`。
   - `nodrop_hybrid.ko` 可加载，`/proc/nodrop_hybrid` 和控制面可用。
@@ -24,10 +27,41 @@
   - hybrid-full kfunc 直连路径已在 6.8 打通: eBPF 采集面可直接调用 `nod_hybrid_bpf_submit()` 把事件提交给 `nodrop_hybrid` kmodule。
   - kmodule kfunc 注册使用 `BPF_PROG_TYPE_TRACING`；BPF 采集程序从 `tp/raw_syscalls/*` 切到 `tp_btf/sys_enter` / `tp_btf/sys_exit`。
   - 已接入当前 syscall dispatch 的 fs/net/process 等事件 filler 共用 `nod_bpf_emit_event_data()` 出口；hybrid-full 开启时统一走 kfunc 提交给 kmodule。
-  - userspace 在 hybrid-full 模式只负责控制面: 启用 hybrid、启动 recording、加载/attach BPF，退出时 stop/disable，不再搬运事件数据。
-  - classic 用户态输出路径正常: `--hybrid-threadlet-full-enable 0` 下 self trace 可输出 `/tmp/nodrop_bpf/*.buf`，示例 `seen=24 emitted=22 dropped=2 dropped_not_ready=0`。
-  - hybrid-full 2 秒 self trace 已通过，示例最终统计: `seen=89 emitted=88 dropped=1 dropped_ring_full=1 dropped_not_ready=0`。
-  - 5 秒运行中查询 kmodule 状态可见 kmod 侧计数增长，示例: `seen=81 emitted=81 relay_seen=81 relay_emitted=81 kfunc_ready=1 relay_ready=1 hybrid_full_gate=1`。
+  - userspace 只负责控制面: 启用 hybrid、启动 recording、加载/attach BPF，退出时 stop/disable，不再搬运事件数据。
+  - classic 用户态 ringbuf/`.buf` 输出、thread isolation/bucket 分流、threadiso/test 样例已从 `bpf/` 精简移除；`--hybrid-threadlet-full-enable 0` 不再支持。
+  - 2026-04-26 默认 nodrop-bpf 最小 IO 统计测试已通过，命令为 `scripts/tests/bpf_super_producer.sh 6 4 4096 1`。
+  - 最新默认最小 IO 统计回归结果: `seen=1143138 emitted=1143138 dropped=0 skipped=0`。
+  - 该测试中无 userspace spooler 递交；没有 `/tmp/nodrop_bpf` 输出。
+  - 注意: `bpf_super_producer.sh` 高频启动 `dd/head` 短生命周期子进程，当前仍受 exit-family pending flush 未收口影响，不能用它证明 monitor 落盘完整。
+  - 2026-04-26 targeted 长生命周期 IO 已验证 monitor/threadlet 主路径可落盘:
+    - workload: 单个 `dd if=/dev/zero of=/dev/null bs=4096 count=3000000 status=none`，nodrop-bpf 使用 `--pid <dd-pid>`。
+    - final stats: `seen=3660994 emitted=3660994 dropped=0 skipped=0`。
+    - `dd` 退出码为 `0`，即 monitor flush/restore 不再打崩目标进程。
+    - monitor 文件示例: `/tmp/nodrop/<tid>-*.buf` 约 9 MiB。
+    - monitor 解析内容已恢复为正常 IO 参数，例如 `write(fd=1, size=4096, res=4096)`、`read(fd=0, size=4096, res=4096)`。
+    - dmesg 增量无 `Oops/BUG/cannot transfer/segfault`。
+  - 本轮修复:
+    - kmod append 路径在 `p->status == NOD_IN/NOD_RESTORE_*` 时跳过 monitor 自身 syscall，避免 monitor 自污染。
+    - BPF shared `struct nod_event_hdr` 加 `packed`，与内核/monitor 的 28-byte NoDrop wire header 对齐；需要强制重建 `nodrop.bpf.o`/`nodrop.skel.h` 才会生效。
+    - sys_enter/sys_exit trampoline 的 context restore 不再受 recording gate 限制；即使控制面 stop 后，in-flight monitor 仍可通过 `NOD_IOCTL_RESTORE_CONTEXT` 回到原线程。
+    - `NOD_IOCTL_STOP_RECORDING` 不再 unregister trampoline tracepoints；tracepoints 保留到模块卸载，避免 stop/disable 与 monitor restore 竞态导致目标进程继续执行 monitor 上下文并 segfault。
+
+## 1.1 exit-family flush 状态（未完全收口）
+- 普通 syscall 路径已经能通过 `sys_exit` 安全点 flush 给 monitor；最小 IO 已验证 `dropped=0`、`skipped=0`、`seen==emitted`。
+- `exit` / `exit_group` 属于特殊路径: 进程退出后没有普通 `sys_exit` 返回机会，因此短生命周期线程在退出前残留的 pending per-thread buffer 需要单独 flush。
+- NoDrop kmod 原版依赖 syscall-table hook 在 `exit/exit_group` 入口前完成这类 flush。
+- nodrop-bpf 当前状态:
+  - eBPF 仍负责构造 exit 事件并通过 kfunc 写入 kmod buffer。
+  - kmod 不启用 exit-family hook，避免 6.8 上不安全的 syscall-table/ftrace 改写影响系统稳定。
+  - 2026-04-26 已复测 `unsafe_exit_hooks=1` 的 ftrace/IPMODIFY 两种方向:
+    - 手写 skip: 能触发 `nod_load_monitor()`，但不能可靠阻止原 `exit_group` 继续执行，monitor 没有真正接管。
+    - replacement hook: 能触发 `nod_load_monitor()`，但返回后在 6.8 上会进入损坏的 `__x64_sys_exit` 调用栈并 Oops。
+  - 当前代码已把 `unsafe_exit_hooks=1` 改为显式拒绝启动 recording，防止再次走会 Oops 的实验路径。
+  - 因此该路径仍不能作为通过标准；后续需要继续对齐“退出前 pending buffer -> monitor -> restore/exit”的完整语义。
+- 结论口径:
+  - “最小 IO 不丢”已经成立，覆盖普通 syscall 大量写入路径。
+  - “进程退出前最后一小段 pending buffer 必定由 monitor flush”尚未完全收口，不能把它和普通 IO 不丢结论混为一谈。
+  - 当前可运行基线优先保持默认路径稳定；exit-family 方案重新设计前不要再启用 ftrace/syscall-table 实验 hook。
 
 关键文件:
 - 用户态主程序: `/root/nodrop_bpf/bpf/user/nodrop.c`
@@ -36,9 +70,8 @@
 - BPF 侧 kfunc 声明: `/root/nodrop_bpf/bpf/kernel/hybrid_kfunc.h`
 - BPF syscall 表: `/root/nodrop_bpf/bpf/kernel/syscall_table.h`
 - kmodule 侧 kfunc submit: `/root/nodrop_bpf/bpf/lkm/kmodule/nod_hybrid_kfunc.c`
-- monitor 兼容输出: `/root/nodrop_bpf/bpf/user/monitor_compat.c`
 
-## 1.1 kfunc 支持边界
+## 1.2 kfunc 支持边界
 - 如果坚持 `eBPF -> kmod` 直连，内核侧必须支持 BPF kfunc 机制，并且模块函数必须能被 verifier 识别为允许调用的 kfunc。
 - `EXPORT_SYMBOL_GPL()`、模块 BTF、`/sys/kernel/btf/<module>` 只能解决符号/BTF 可见性，不能替代 kfunc 注册/验证。
 - 旧 5.15 环境缺少的关键能力:
@@ -48,10 +81,10 @@
 - 当前 6.8 环境已经解决 module BTF 可见性，并已通过 `BPF_PROG_TYPE_TRACING + tp_btf/sys_enter/sys_exit` 让自定义 kfunc 进入 verifier 允许调用路径。
 - `BPF_PROG_TYPE_TRACEPOINT` / `BPF_PROG_TYPE_RAW_TRACEPOINT` 在当前 Ubuntu 6.8 上注册模块 kfunc set 会返回 `-EINVAL`，因此不要把 hybrid-full 主链路放回 `tp/raw_syscalls/*`。
 
-## 1.2 当前项目环境构建
+## 1.3 当前项目环境构建
 当前已验证过的构建环境:
 - OS: Ubuntu Jammy 22.04 系
-- 当前内核: `6.8.0-101-generic`
+- 当前内核: `6.8.0-110-generic`
 - 必要工具:
   - `clang-18`
   - `llvm-18`
@@ -100,13 +133,9 @@ make -C build bpf -j$(nproc)
 ```
 
 构建开关:
-- `NOD_BPF_ENABLE_HYBRID_KFUNC=ON` 默认开启。
+- `NOD_BPF_ENABLE_HYBRID_KFUNC=ON` 固定开启。
 - kfunc 模式要求 clang >= 18；否则 CMake 会报错。
-- 如需临时关闭 kfunc 直连构建:
-```bash
-cmake -S . -B build -DNOD_BPF_ENABLE_HYBRID_KFUNC=OFF
-make -C build bpf -j$(nproc)
-```
+- classic/userspace fallback 已删除，`-DNOD_BPF_ENABLE_HYBRID_KFUNC=OFF` 会直接配置失败。
 
 已处理的当前环境构建问题:
 - `monitor/musl.specs` 缺失: 运行 `./scripts/getmusl.sh /root/nodrop_bpf` 生成。
@@ -127,27 +156,25 @@ make -C build bpf -j$(nproc)
 insmod build/bpf_framework/lkm_kmodule/src/nodrop_hybrid.ko
 ls -l /proc/nodrop_hybrid /sys/kernel/btf/nodrop_hybrid 2>&1 || true
 ./build/bpf_framework/nodrop_hybrid_ctl status --json
-./build/bpf_framework/nodrop --live --self --duration-sec 1 --format text --hybrid-threadlet-full-enable 1
-./build/bpf_framework/nodrop --live --self --duration-sec 2 --format text --hybrid-threadlet-full-enable 0
+./build/bpf_framework/nodrop --live --self --duration-sec 1 --hybrid-threadlet-full-enable 1
 ```
 
 当前验证结果:
 - `make -C build bpf -j$(nproc)` 成功。
 - `insmod .../nodrop_hybrid.ko` 成功，`/proc/nodrop_hybrid` 存在。
 - `/sys/kernel/btf/nodrop_hybrid` 存在，`bpftool btf dump` 可看到 `FUNC 'nod_hybrid_bpf_submit'`。
-- classic 模式正常输出，示例最终统计: `seen=24 emitted=22 dropped=2 dropped_ring_full=2 dropped_not_ready=0`。
 - hybrid-full 模式正常加载/attach/运行，启动日志可见 `hybrid threadlet-full kfunc enabled: eBPF events submit directly to nodrop_hybrid module`。
 - hybrid-full 2 秒 self trace 示例最终统计: `seen=89 emitted=88 dropped=1 dropped_ring_full=1 dropped_not_ready=0`。
 - hybrid-full 5 秒运行中 `nodrop_hybrid_ctl status --json` 示例关键字段: `enabled=1 seen=81 emitted=81 relay_seen=81 relay_emitted=81 kfunc_ready=1 relay_ready=1 hybrid_full_gate=1`。
 - hybrid-full 5 秒 self trace 示例最终统计: `seen=245 emitted=244 dropped=1 dropped_ring_full=1 dropped_not_ready=0`。
 
-## 2. 启动与模式
+## 2. 启动
 - 快速启动脚本:
   - `/root/nodrop_bpf/start.sh`
-- 默认模式:
-  - `./start.sh` -> Hybrid（全局）
-- 经典用户态输出模式:
-  - `./start.sh --classic`（等价追加 `--hybrid-threadlet-full-enable 0`）
+- 启动方式:
+  - `./start.sh`
+  - 如需过滤或控制时长，直接追加 `nodrop` 参数，例如 `./start.sh --self --duration-sec 5`。
+- 当前不再指定模式；数据面固定为 `eBPF -> kfunc -> nodrop_hybrid kmodule`。
 
 文档:
 - `/root/nodrop_bpf/docs/STARTUP.md`
@@ -155,11 +182,8 @@ ls -l /proc/nodrop_hybrid /sys/kernel/btf/nodrop_hybrid 2>&1 || true
 
 ## 3. 事件与输出状态（摘要）
 - 事件覆盖: 已完成主要文件/I-O/进程/网络主链路（含历史持续补充）。
-- 输出格式:
-  - `text-plain`（默认，尽量可读，二进制 data 不直接展示乱码）
-  - `raw`（原始数据模式）
-- 日志命名与目录:
-  - 经典用户态路径在 `/tmp/nodrop_bpf` 下按规范命名。
+- 输出:
+  - `bpf/` 下不再保留用户态事件格式化与 `.buf` 落盘路径，事件数据面只进入 `nodrop_hybrid` kmodule。
 - 观测字段:
   - Hybrid 状态已支持区分 `ebpf_seen` 与 `relay_seen`（通过 `status --json`）。
 
@@ -327,15 +351,25 @@ ls -l /proc/nodrop_hybrid /sys/kernel/btf/nodrop_hybrid 2>&1 || true
   - `sysdig` 行的 `ebpf_seen` 为空属正常（口径不适用）。
 
 ## 6. monitor 与 mmheap 说明
-- `monitor/mmheap/*` 存在于独立 monitor 工程。
-- `bpf/user/monitor_compat.*` 这条 monitor 兼容线未直接接入该 mmheap。
+- `bpf/` 侧 monitor 兼容输出代码已删除；当前数据面不再依赖 monitor formatter 或 mmheap。
 
 ## 7. 当前高优先级待办（只列必要）
-1. 固化 6.8 hybrid-full kfunc 直连路径的自动化自检，覆盖 module BTF、kfunc ready、BPF attach、kmodule 计数增长。
-2. 持续对齐 threadlet full-path 机制细节，减少与论文/kmodule 的语义差距。
-3. 统一并固化统计口径（`seen/emitted/dropped/...`）与校验规则，特别是 `status --json` 用户态状态文件缺失时的 `status` 文本。
-4. 事件覆盖补齐按“kmodule 对齐优先”继续推进，避免新增无关扩展。
-5. 保持启动/停止与日志产物稳定，避免环境差异导致观测偏差。
+1. exit-family flush 仍未收口，不能用 daemon 或全局小 watermark 兜底。
+   - 2026-04-26 dmesg/状态定位:
+     - 原 8MiB watermark 下，IO 压测 `seen/emitted` 可闭合，但 `flush_watermark=0`、`flush_event_exit=0`，`/tmp/nodrop` 无 monitor `.buf`。
+     - 单独 `/bin/true` 退出测试同样 `flush_event_exit=0`。
+     - 直接搬 `/root/NoDrop/kmodule/daemon.c` 能让残留 buffer 落盘，但这是 kmod 采集侧的 residual fallback，不是 eBPF 采集 + monitor 主链路，已撤回。
+     - 把 watermark 降到 4KiB 会触发 monitor 输出，但全系统模式下会把 rsyslog/producer shell 等短路径频繁切进 monitor，出现 `cannot transfer logging buffer (-17)` 和 producer segfault，已撤回。
+   - 当前判断:
+     - eBPF 已在 `sys_enter(exit/exit_group)` 构造 exit event，但当前 kmod flush trampoline 只在 `sys_exit` 调用 `nod_load_monitor()`。
+     - `exit/exit_group` 没有 syscall-exit 返回点；原 NoDrop kmod 通过 syscall-table `exit_filter()` 在真正 exit 前返回 `-EAGAIN` 并先切 monitor。
+     - tracepoint `sys_enter` 不能像 syscall-table hook 那样阻止原 exit syscall；不能用它粗暴替代 exit hook。
+   - 下一步只允许设计安全的 exit 前 trampoline，例如受控 ftrace/IPMODIFY 或等价可阻断 exit 的机制；不要再使用 daemon、userspace spooler、或降低全局 watermark 来掩盖。
+2. 固化 6.8 hybrid-full kfunc 直连路径的自动化自检，覆盖 module BTF、kfunc ready、BPF attach、kmodule 计数增长。
+3. 持续对齐 threadlet full-path 机制细节，减少与论文/kmodule 的语义差距。
+4. 统一并固化统计口径（`seen/emitted/dropped/...`）与校验规则，特别是 `status --json` 用户态状态文件缺失时的 `status` 文本。
+5. 事件覆盖补齐按“kmodule 对齐优先”继续推进，避免新增无关扩展。
+6. 保持启动/停止与日志产物稳定，避免环境差异导致观测偏差。
 
 ## 8. 快速自检命令
 ```bash

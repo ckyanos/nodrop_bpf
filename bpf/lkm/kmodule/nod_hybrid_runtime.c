@@ -52,16 +52,21 @@ static void __hybrid_reset_counters(void)
 	g_hybrid_runtime.invariant_violation = false;
 }
 
-static bool __hybrid_should_trace_task_unsafe(const struct task_struct *task)
+static bool __hybrid_should_trace_ids(nod_hybrid_u32 tgid)
 {
-	if(!task || !g_hybrid_runtime.enabled) {
+	nod_hybrid_u32 mode;
+	nod_hybrid_u32 target;
+
+	if(!READ_ONCE(g_hybrid_runtime.enabled)) {
 		return false;
 	}
-	if(g_hybrid_runtime.req.mode == NOD_HYBRID_MODE_GLOBAL) {
+	mode = READ_ONCE(g_hybrid_runtime.req.mode);
+	target = READ_ONCE(g_hybrid_runtime.req.target_pid);
+	if(mode == NOD_HYBRID_MODE_GLOBAL) {
 		return true;
 	}
-	if(g_hybrid_runtime.req.mode == NOD_HYBRID_MODE_TARGETED) {
-		return (nod_hybrid_u32)task->tgid == g_hybrid_runtime.req.target_pid;
+	if(mode == NOD_HYBRID_MODE_TARGETED) {
+		return tgid == target;
 	}
 	return false;
 }
@@ -144,29 +149,13 @@ bool nod_hybrid_runtime_is_recording(void)
 
 bool nod_hybrid_runtime_should_trace_task(const struct task_struct *task)
 {
-	bool ok;
-
-	mutex_lock(&g_hybrid_runtime_lock);
-	ok = __hybrid_should_trace_task_unsafe(task);
-	mutex_unlock(&g_hybrid_runtime_lock);
-	return ok;
+	return task && __hybrid_should_trace_ids((nod_hybrid_u32)task->tgid);
 }
 
 bool nod_hybrid_runtime_should_trace_ids(nod_hybrid_u32 tgid, nod_hybrid_u32 tid)
 {
-	bool ok = false;
-
 	(void)tid;
-	mutex_lock(&g_hybrid_runtime_lock);
-	if(g_hybrid_runtime.enabled) {
-		if(g_hybrid_runtime.req.mode == NOD_HYBRID_MODE_GLOBAL) {
-			ok = true;
-		} else if(g_hybrid_runtime.req.mode == NOD_HYBRID_MODE_TARGETED) {
-			ok = (tgid == g_hybrid_runtime.req.target_pid);
-		}
-	}
-	mutex_unlock(&g_hybrid_runtime_lock);
-	return ok;
+	return __hybrid_should_trace_ids(tgid);
 }
 
 bool nod_hybrid_runtime_tracepoint_debug_enabled(void)

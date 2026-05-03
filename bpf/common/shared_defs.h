@@ -334,7 +334,7 @@ struct nod_event_hdr {
 	unsigned int len;
 	unsigned int nargs;
 	unsigned int magic;
-};
+} __attribute__((packed));
 
 struct nod_bpf_rodata {
 	unsigned int target_pid;
