@@ -1704,7 +1704,6 @@ static __always_inline int nod_bpf_store_fchmodat_args_simple(int dirfd,
 
 static __always_inline int nod_bpf_emit_chmod_event(long ret)
 {
-	static const char placeholder[] = "(path)";
 	struct nod_bpf_misc_args *args;
 	struct nod_bpf_scratch *scratch;
 	struct nod_bpf_event_builder builder = {};
@@ -1733,7 +1732,7 @@ static __always_inline int nod_bpf_emit_chmod_event(long ret)
 	}
 	if(args->event_type == NODE_SYSCALL_CHMOD) {
 		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
-		   nod_bpf_builder_push_mem(&builder, placeholder, sizeof(placeholder)) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
@@ -1748,7 +1747,7 @@ static __always_inline int nod_bpf_emit_chmod_event(long ret)
 	} else {
 		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
-		   nod_bpf_builder_push_mem(&builder, placeholder, sizeof(placeholder)) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
@@ -1811,7 +1810,6 @@ static __always_inline int nod_bpf_store_mkdirat_args_simple(int dirfd,
 
 static __always_inline int nod_bpf_emit_mkdir_event(long ret)
 {
-	static const char placeholder[] = "(path)";
 	struct nod_bpf_misc_args *args;
 	struct nod_bpf_scratch *scratch;
 	struct nod_bpf_event_builder builder = {};
@@ -1835,14 +1833,14 @@ static __always_inline int nod_bpf_emit_mkdir_event(long ret)
 	if(args->event_type == NODE_SYSCALL_MKDIR_2) {
 		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, ret) < 0 ||
-		   nod_bpf_builder_push_mem(&builder, placeholder, sizeof(placeholder)) < 0) {
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
 	} else {
 		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
-		   nod_bpf_builder_push_mem(&builder, placeholder, sizeof(placeholder)) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
@@ -1912,7 +1910,6 @@ static __always_inline int nod_bpf_store_linkat2_args_simple(int olddirfd,
 
 static __always_inline int nod_bpf_emit_link_event(long ret)
 {
-	static const char placeholder[] = "(path)";
 	struct nod_bpf_misc_args *args;
 	struct nod_bpf_scratch *scratch;
 	struct nod_bpf_event_builder builder = {};
@@ -1935,17 +1932,17 @@ static __always_inline int nod_bpf_emit_link_event(long ret)
 	}
 	if(args->event_type == NODE_SYSCALL_LINK_2) {
 		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
-		   nod_bpf_builder_push_mem(&builder, placeholder, sizeof(placeholder)) < 0 ||
-		   nod_bpf_builder_push_mem(&builder, placeholder, sizeof(placeholder)) < 0) {
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr1) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
 	} else {
 		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
-		   nod_bpf_builder_push_mem(&builder, placeholder, sizeof(placeholder)) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, args->sarg1) < 0 ||
-		   nod_bpf_builder_push_mem(&builder, placeholder, sizeof(placeholder)) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr1) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
@@ -2006,7 +2003,6 @@ static __always_inline int nod_bpf_store_unlinkat2_args_simple(int dirfd,
 
 static __always_inline int nod_bpf_emit_unlink_event(long ret)
 {
-	static const char placeholder[] = "(path)";
 	struct nod_bpf_misc_args *args;
 	struct nod_bpf_scratch *scratch;
 	struct nod_bpf_event_builder builder = {};
@@ -2031,14 +2027,14 @@ static __always_inline int nod_bpf_emit_unlink_event(long ret)
 	}
 	if(args->event_type == NODE_SYSCALL_UNLINK_2 || args->event_type == NODE_SYSCALL_UNLINK) {
 		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
-		   nod_bpf_builder_push_mem(&builder, placeholder, sizeof(placeholder)) < 0) {
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
 	} else {
 		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
-		   nod_bpf_builder_push_mem(&builder, placeholder, sizeof(placeholder)) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;

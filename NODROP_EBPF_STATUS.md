@@ -1,6 +1,6 @@
 # NODROP eBPF 状态（精简版）
 
-更新时间: 2026-04-26
+更新时间: 2026-05-04
 项目路径: `/root/nodrop_bpf`
 
 ## 归档说明
@@ -15,6 +15,17 @@
 - 采集侧边界:
   - syscall 事件采集和参数填充只在 eBPF `tp_btf/sys_enter` / `tp_btf/sys_exit` 中完成。
   - kmod tracepoint 不做 syscall 采集、不做参数 filler，只负责准备 procinfo、接收 kfunc raw event、在安全点触发 monitor flush。
+- 2026-05-04 eBPF 侧事件语义适配进展:
+  - 已新增 eBPF 侧 nodrop-kmod `sys_empty`/autofill 语义投影，覆盖 `ARG`、`RET`、`DEFAULT` 概念和 `S32/U32/S64/U64` 写入宽度。
+  - 已新增通用 auto-fill builder helper，继续输出标准 `nod_event_hdr + lengths + payload`，kmod dataplane 仍只接收完整 raw event，不做 syscall 参数解析。
+  - 当前已切到通用 auto-fill 的核心简单事件包括: `exit/exit_group`、`close`、`fcntl`、`ioctl`、`dup`、`socket`、`listen`、`shutdown`、`kill/tkill/tgkill`、`setuid/setgid/setresuid/setresgid`、`getpid/gettid/getuid/getgid` 等 get-id 类、`setsid/setpgid`。
+  - 复杂事件仍保留专用 eBPF filler: exec/clone、read/write、open/openat/openat2、socket addr、send/recv、pipe、rlimit/prlimit 等。
+  - 初版曾因运行时循环扫描整张 metadata 表导致 `handle_sys_exit` verifier `-E2BIG`；已改为 verifier 友好的 direct switch 执行路径，metadata 作为语义投影保留。
+- 2026-05-04 新增 `.buf` 验收门槛:
+  - 测试只以 monitor 生成的 `.buf` 为事件可读产物，不引入 `.log` 离线解析路径，也不引入 Lua monitor 路径。
+  - `.buf` 中必须能直接看到基础事件和关键字段，例如 `ioctl/write/kill/openat/read/close` 的事件名、fd、retval、path/data 等。
+  - `.buf` 文本不允许出现 NUL 或其它不可读控制字符；字符串/bytebuf 参数中的换行、回车、tab、非打印字节统一转义为 `\n`、`\r`、`\t`、`\xNN`。
+  - 任何 `.buf` 事件语义验证都必须同时检查 dmesg 增量；有 `Oops/BUG/WARNING/invalid opcode/segfault` 立即判失败。
 - 用户态 relay 数据面已从 hybrid-full 主路径移除:
   - hybrid-full 不再通过 ringbuf 把事件搬到 userspace。
   - userspace 不再打开 `/proc/nodrop_hybrid` 提交事件 ioctl。
@@ -161,6 +172,36 @@ ls -l /proc/nodrop_hybrid /sys/kernel/btf/nodrop_hybrid 2>&1 || true
 
 当前验证结果:
 - `make -C build bpf -j$(nproc)` 成功。
+- 2026-05-04 本轮验证:
+  - `make -C build/bpf_framework/lkm_kmodule/src clean` 后，`cmake --build build --target nodrop_hybrid_kmodule -j$(nproc)` 成功。
+  - `cmake --build build --target bpf -j$(nproc)` 成功。
+  - `./build/bpf_framework/nodrop --live --self --duration-sec 1 --hybrid-threadlet-full-enable 1` 成功，最终统计 `seen=11 emitted=11 dropped=0 skipped=0 isolated=0 fallback_exit_regs=0`。
+  - `./build/bpf_framework/monitor_compat_selftest` 成功，能解析 openat/sendto/exit 示例事件。
+  - dmesg 增量检查: 本轮加载/运行窗口只出现 `nodrop_hybrid: uninstalled/installed`，无新的 `Oops/BUG/WARNING/invalid opcode/segfault`。
+  - 注意: 不要用顶层 `cmake --build build` 作为本轮判定标准；它会额外编译历史旧 `kmodule/` target，该 target 当前仍有 Linux 6.8 API 兼容问题，和 hybrid eBPF 主链路验证无关。
+- 2026-05-04 `.buf` 基础事件/乱码门槛验证:
+  - `cmake --build build --target monitor -j$(nproc)` 成功；monitor 仍为当前非 Lua `.buf` 直接文本输出路径。
+  - `make -C build/bpf_framework/lkm_kmodule/src clean && cmake --build build --target nodrop_hybrid_kmodule -j$(nproc) && cmake --build build --target bpf -j$(nproc)` 成功。
+  - `./build/bpf_framework/nodrop --live --self --duration-sec 1 --hybrid-threadlet-full-enable 1` 成功，最终统计 `seen=34 emitted=34 dropped=0 skipped=0 isolated=0 fallback_exit_regs=0`。
+  - 本次 monitor 产物: `/tmp/nodrop/35872-1777847124726061.buf`，大小 `2297` 字节。
+  - `.buf` 中直接验证到 `ioctl`、`write`、`kill`、`openat`、`read`、`close` 等基础事件；示例字段包括 `openat(... name=/sys/devices/system/cpu/possible ...)`、`read(... data=0-127\n)`。
+  - `LC_ALL=C perl -ne 'if(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/){...}' /tmp/nodrop/35872-1777847124726061.buf` 返回 `BUF_TEXT_OK`，无 NUL/控制字符乱码。
+  - dmesg 增量检查: 从 `2026-05-04 06:25:23` 加载前基线到卸载后无新增内核告警输出。
+- 2026-05-04 已固化 `.buf` 验收 smoke:
+  - 新增脚本: `/root/nodrop_bpf/scripts/tests/hybrid_buf_event_smoke.sh`。
+  - 脚本顺序执行 `monitor`、`nodrop_hybrid_kmodule`、`bpf` 构建，加载 `nodrop_hybrid.ko`，运行 `nodrop --live --self --duration-sec 1 --hybrid-threadlet-full-enable 1`，结束后卸载模块。
+  - 验收只看新生成的 `.buf`，不生成/读取 `.log`，不引入 Lua monitor。
+  - 当前固定检查: `.buf` 非空、无 NUL/不可读控制字符、包含 `write/openat/read/close` 基础事件、包含可读 path/data 字段、dmesg 增量无内核/verifier 错误。
+  - 本次脚本验证通过: `seen=44 emitted=44 dropped=0 skipped=0 isolated=0 fallback_exit_regs=0`，产物 `/tmp/nodrop/36998-1777847716729305.buf`，dmesg 基线 `2026-05-04 06:35:02` 后无错误。
+- 2026-05-04 第二批基础 fs/net smoke:
+  - 新增 workload: `/root/nodrop_bpf/scripts/tests/hybrid_fs_net_workload.c`。
+  - 新增脚本: `/root/nodrop_bpf/scripts/tests/hybrid_fs_net_event_smoke.sh`。
+  - 该脚本使用独立临时 build 目录 `/tmp/nodrop_bpf_hybrid_fs_net_build`，并以 `BUFFER_SIZE=64*Kib` 构建 kmodule/monitor/BPF，避免污染主 `build` 的 8MiB 默认配置，同时让测试通过 watermark 而不是 stop-flush 路径落盘。
+  - fs 侧本轮修复: `chmod/mkdir/link/linkat/unlink/unlinkat` 不再填 `(path)` 占位，改为 eBPF 侧 `bpf_probe_read_user_str()` 读取真实用户路径。
+  - net 侧 workload 改为单线程触发 `socket/socketpair/bind/listen/connect/accept/sendto/recvfrom/shutdown/close`，保证 target pid 的 `.buf` 能覆盖完整基础 net 链路。
+  - 验收只看新 `.buf`，要求无 NUL/控制字符乱码，且包含 `openat/write/read/pwrite/pread/dup/fcntl/ioctl/mkdir/linkat/unlinkat/socket/socketpair/bind/listen/connect/accept/sendto/recvfrom/shutdown/close`。
+  - 本次脚本验证通过: `seen=3163 emitted=3163 dropped=0 skipped=0 isolated=0 fallback_exit_regs=1`，产物 `/tmp/nodrop/43304-1777848561486293.buf`，dmesg 基线 `2026-05-04 06:49:05` 后无错误。
+  - 抽查产物中路径和 payload 可读，例如 `linkat(... oldpath=/tmp/nodrop-fs-net-43304/dir/file.txt, newpath=/tmp/nodrop-fs-net-43304/dir/link.txt ...)`、`sendto(... data=client-ping\n)`、`recvfrom(... data=server-pong\n ...)`。
 - `insmod .../nodrop_hybrid.ko` 成功，`/proc/nodrop_hybrid` 存在。
 - `/sys/kernel/btf/nodrop_hybrid` 存在，`bpftool btf dump` 可看到 `FUNC 'nod_hybrid_bpf_submit'`。
 - hybrid-full 模式正常加载/attach/运行，启动日志可见 `hybrid threadlet-full kfunc enabled: eBPF events submit directly to nodrop_hybrid module`。

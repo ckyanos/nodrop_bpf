@@ -115,6 +115,32 @@ static __always_inline int nod_bpf_builder_push_u32(struct nod_bpf_event_builder
 	return 0;
 }
 
+static __always_inline int nod_bpf_builder_push_s32(struct nod_bpf_event_builder *builder,
+					       int value)
+{
+	unsigned int off;
+	unsigned int idx;
+
+	idx = builder->curarg;
+	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		return -1;
+	}
+
+	off = builder->payload_off;
+	if(off > builder->capacity ||
+	   off > NOD_BPF_BUILDER_MAX_PAYLOAD ||
+	   builder->capacity - off < sizeof(value) ||
+	   NOD_BPF_BUILDER_MAX_PAYLOAD - off < sizeof(value)) {
+		return -1;
+	}
+
+	*(int *)(builder->payload + off) = value;
+	builder->lengths[idx] = sizeof(value);
+	builder->payload_off = off + sizeof(value);
+	builder->curarg = idx + 1;
+	return 0;
+}
+
 static __always_inline int nod_bpf_builder_push_u64(struct nod_bpf_event_builder *builder,
 					       unsigned long long value)
 {

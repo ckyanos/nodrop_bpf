@@ -245,7 +245,7 @@ static __noinline int nod_bpf_dispatch_enter(struct nod_bpf_sys_enter_args *ctx)
 		break;
 	case NOD_BPF_ENTER_EXIT:
 		nod_bpf_count_seen();
-		nod_bpf_emit_exit_event(dispatch.event_type, (long)ctx->args[0]);
+		nod_bpf_emit_autofill_enter_event(dispatch.event_type, ctx);
 		break;
 	default:
 		break;
@@ -477,6 +477,64 @@ static __noinline bool nod_bpf_dispatch_exit_proc(struct nod_bpf_syscall_dispatc
 	}
 }
 
+static __always_inline void nod_bpf_cleanup_autofill_state(unsigned char exit_action)
+{
+	uint32_t tid = nod_bpf_tid();
+
+	switch(exit_action) {
+	case NOD_BPF_EXIT_CLOSE:
+		bpf_map_delete_elem(&inflight_close, &tid);
+		break;
+	case NOD_BPF_EXIT_FCNTL:
+		bpf_map_delete_elem(&inflight_fcntl, &tid);
+		break;
+	case NOD_BPF_EXIT_IOCTL:
+		bpf_map_delete_elem(&inflight_ioctl, &tid);
+		break;
+	case NOD_BPF_EXIT_DUP:
+		bpf_map_delete_elem(&inflight_dup, &tid);
+		break;
+	case NOD_BPF_EXIT_SOCKET:
+	case NOD_BPF_EXIT_LISTEN:
+	case NOD_BPF_EXIT_SHUTDOWN:
+		bpf_map_delete_elem(&inflight_net, &tid);
+		break;
+	case NOD_BPF_EXIT_SIGNAL:
+	case NOD_BPF_EXIT_SET_IDS:
+	case NOD_BPF_EXIT_SETRES_IDS:
+	case NOD_BPF_EXIT_SETPGID:
+		bpf_map_delete_elem(&inflight_misc, &tid);
+		break;
+	default:
+		break;
+	}
+}
+
+static __noinline bool nod_bpf_dispatch_exit_autofill(struct nod_bpf_syscall_dispatch *dispatch,
+						      struct nod_bpf_sys_exit_args *ctx)
+{
+	switch(dispatch->exit_action) {
+	case NOD_BPF_EXIT_CLOSE:
+	case NOD_BPF_EXIT_FCNTL:
+	case NOD_BPF_EXIT_IOCTL:
+	case NOD_BPF_EXIT_DUP:
+	case NOD_BPF_EXIT_SOCKET:
+	case NOD_BPF_EXIT_LISTEN:
+	case NOD_BPF_EXIT_SHUTDOWN:
+	case NOD_BPF_EXIT_SIGNAL:
+	case NOD_BPF_EXIT_GET_IDS:
+	case NOD_BPF_EXIT_SET_IDS:
+	case NOD_BPF_EXIT_SETRES_IDS:
+	case NOD_BPF_EXIT_SETPGID:
+		nod_bpf_count_seen();
+		nod_bpf_emit_autofill_exit_event(dispatch->event_type, ctx);
+		nod_bpf_cleanup_autofill_state(dispatch->exit_action);
+		return true;
+	default:
+		return false;
+	}
+}
+
 static __noinline int nod_bpf_dispatch_exit(struct nod_bpf_sys_exit_args *ctx)
 {
 	struct nod_bpf_syscall_dispatch dispatch = {};
@@ -485,6 +543,9 @@ static __noinline int nod_bpf_dispatch_exit(struct nod_bpf_sys_exit_args *ctx)
 		return 0;
 	}
 
+	if(nod_bpf_dispatch_exit_autofill(&dispatch, ctx)) {
+		return 0;
+	}
 	if(nod_bpf_dispatch_exit_fs(&dispatch, ctx)) {
 		return 0;
 	}
@@ -511,23 +572,23 @@ static __noinline bool nod_bpf_dispatch_exit_fast_getids(struct nod_bpf_sys_exit
 	switch(sid) {
 	case 39:
 		nod_bpf_count_seen();
-		nod_bpf_emit_get_ids_event(NODE_SYSCALL_GETPID, ctx->ret);
+		nod_bpf_emit_autofill_exit_event(NODE_SYSCALL_GETPID, ctx);
 		return true;
 	case 110:
 		nod_bpf_count_seen();
-		nod_bpf_emit_get_ids_event(NODE_SYSCALL_GETPPID, ctx->ret);
+		nod_bpf_emit_autofill_exit_event(NODE_SYSCALL_GETPPID, ctx);
 		return true;
 	case 111:
 		nod_bpf_count_seen();
-		nod_bpf_emit_get_ids_event(NODE_SYSCALL_GETPGRP, ctx->ret);
+		nod_bpf_emit_autofill_exit_event(NODE_SYSCALL_GETPGRP, ctx);
 		return true;
 	case 121:
 		nod_bpf_count_seen();
-		nod_bpf_emit_get_ids_event(NODE_SYSCALL_GETPGID, ctx->ret);
+		nod_bpf_emit_autofill_exit_event(NODE_SYSCALL_GETPGID, ctx);
 		return true;
 	case 186:
 		nod_bpf_count_seen();
-		nod_bpf_emit_get_ids_event(NODE_SYSCALL_GETTID, ctx->ret);
+		nod_bpf_emit_autofill_exit_event(NODE_SYSCALL_GETTID, ctx);
 		return true;
 	default:
 		return false;

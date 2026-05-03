@@ -3,6 +3,7 @@
 #include <inttypes.h>
 #include <sys/time.h>
 #include <sys/syscall.h>
+#include <ctype.h>
 
 #include "config.h"
 #include "events.h"
@@ -27,6 +28,31 @@ static const char *__print_format[PT_UINT64 + 1][PF_OCT + 1] = {
     [PT_UINT32] = {"", "%"PRIu32, "0x%"PRIx32, "%010" PRIu32, "0%"PRIo32},/*PT_UINT32*/
     [PT_UINT64] = {"", "%"PRIu64, "0x%"PRIx64, "%010" PRIu64, "0%"PRIo64}/*PT_UINT64*/
 };
+
+static void print_buf_param(FILE *out, const char *data, uint16_t len, int trim_nul)
+{
+    uint16_t printable_len = len;
+    uint16_t i;
+
+    if (trim_nul && printable_len > 0 && data[printable_len - 1] == '\0')
+        printable_len--;
+
+    for (i = 0; i < printable_len; ++i) {
+        unsigned char ch = (unsigned char)data[i];
+
+        if (ch == '\n') {
+            fprintf(out, "\\n");
+        } else if (ch == '\r') {
+            fprintf(out, "\\r");
+        } else if (ch == '\t') {
+            fprintf(out, "\\t");
+        } else if (isprint(ch)) {
+            fputc(ch, out);
+        } else {
+            fprintf(out, "\\x%02x", ch);
+        }
+    }
+}
 
 static int _parse(FILE *out, struct nod_event_hdr *hdr, char *buffer, void *__data)
 {
@@ -53,8 +79,11 @@ static int _parse(FILE *out, struct nod_event_hdr *hdr, char *buffer, void *__da
         case PT_CHARBUF:
         case PT_FSPATH:
         case PT_FSRELPATH:
+            print_buf_param(out, data, args[i], 1);
+            break;
+
         case PT_BYTEBUF:
-            fwrite(data, args[i], 1, out);
+            print_buf_param(out, data, args[i], 0);
             break;
 
         case PT_FLAGS8:
@@ -138,7 +167,6 @@ int nod_monitor_main(char *buffer, struct nod_buffer_info *buffer_info) {
         hdr = (struct nod_event_hdr *)ptr;
         buffer_info->n_solved_evts++;
         _parse(file, hdr, (char *)(hdr + 1), 0);
-        //fwrite(ptr, hdr->len, 1, file);
         ptr += hdr->len;
     }
 
