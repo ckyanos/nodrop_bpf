@@ -3,6 +3,21 @@
 
 #include <bpf/bpf_helpers.h>
 #include "../common/shared_defs.h"
+#include "event_fillers.h"
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PROG_ARRAY);
+	__uint(max_entries, NOD_BPF_FILLER_MAX);
+	__type(key, uint32_t);
+	__type(value, uint32_t);
+} sys_enter_filler_tail_table SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PROG_ARRAY);
+	__uint(max_entries, NOD_BPF_FILLER_MAX);
+	__type(key, uint32_t);
+	__type(value, uint32_t);
+} sys_exit_filler_tail_table SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_RINGBUF);

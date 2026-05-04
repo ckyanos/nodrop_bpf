@@ -8,13 +8,16 @@ NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/bpf_framework/nodrop}"
 HYBRID_KO="${HYBRID_KO:-${BUILD_DIR}/bpf_framework/lkm_kmodule/src/nodrop_hybrid.ko}"
 DURATION_SEC="${DURATION_SEC:-1}"
 TIMEOUT_SEC="$((DURATION_SEC + 8))"
+NODROP_ALLOW_MODULE_RELOAD="${NODROP_ALLOW_MODULE_RELOAD:-0}"
 
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
 BUF_BAD_RE='[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
 
 cleanup()
 {
-	rmmod nodrop_hybrid 2>/dev/null || true
+	if [[ "${inserted_module:-0}" == "1" ]]; then
+		rmmod nodrop_hybrid 2>/dev/null || true
+	fi
 	if [[ -n "${marker_file:-}" ]]; then
 		rm -f "${marker_file}"
 	fi
@@ -27,12 +30,21 @@ marker_file="$(mktemp /tmp/nodrop-hybrid-buf-smoke.XXXXXX)"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
-make -C "${BUILD_DIR}/bpf_framework/lkm_kmodule/src" clean >/dev/null
-cmake --build "${BUILD_DIR}" --target nodrop_hybrid_kmodule -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 
-rmmod nodrop_hybrid 2>/dev/null || true
-insmod "${HYBRID_KO}"
+inserted_module=0
+if lsmod | awk '{print $1}' | grep -qx nodrop_hybrid; then
+	if [[ "${NODROP_ALLOW_MODULE_RELOAD}" == "1" ]]; then
+		rmmod nodrop_hybrid
+		cmake --build "${BUILD_DIR}" --target nodrop_hybrid_kmodule -j"$(nproc)" >/dev/null
+		insmod "${HYBRID_KO}"
+		inserted_module=1
+	fi
+else
+	cmake --build "${BUILD_DIR}" --target nodrop_hybrid_kmodule -j"$(nproc)" >/dev/null
+	insmod "${HYBRID_KO}"
+	inserted_module=1
+fi
 
 timeout "${TIMEOUT_SEC}s" \
 	"${NODROP_BIN}" \
@@ -42,7 +54,6 @@ timeout "${TIMEOUT_SEC}s" \
 	--hybrid-threadlet-full-enable 1
 
 sleep 1
-rmmod nodrop_hybrid
 
 event_log="$(
 	find "${STORE_DIR}" -maxdepth 1 -type f -name '*.buf' -newer "${marker_file}" -printf '%T@ %p\n' |

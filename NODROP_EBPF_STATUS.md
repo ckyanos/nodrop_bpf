@@ -193,6 +193,9 @@ ls -l /proc/nodrop_hybrid /sys/kernel/btf/nodrop_hybrid 2>&1 || true
   - 验收只看新生成的 `.buf`，不生成/读取 `.log`，不引入 Lua monitor。
   - 当前固定检查: `.buf` 非空、无 NUL/不可读控制字符、包含 `write/openat/read/close` 基础事件、包含可读 path/data 字段、dmesg 增量无内核/verifier 错误。
   - 本次脚本验证通过: `seen=44 emitted=44 dropped=0 skipped=0 isolated=0 fallback_exit_regs=0`，产物 `/tmp/nodrop/36998-1777847716729305.buf`，dmesg 基线 `2026-05-04 06:35:02` 后无错误。
+  - 2026-05-04 后续修正: smoke 脚本默认不再卸载已存在的 `nodrop_hybrid`，只在脚本自己插入模块时清理；如确需强制重载，显式设置 `NODROP_ALLOW_MODULE_RELOAD=1`。
+  - 2026-05-04 后续修正: eBPF 字符串封装不再把 `bpf_probe_read_user_str()` 的结尾 NUL 计入 raw event length，覆盖通用 user string、open/openat/openat2、exec/clone/env 字符串路径，避免老 monitor `.buf` 中出现 `\0` 控制字节。
+  - 本次无卸载模块复测通过: `DURATION_SEC=1 scripts/tests/hybrid_buf_event_smoke.sh`，最终 `seen=46 emitted=46 dropped=0 skipped=0 isolated=0 fallback_exit_regs=0`，产物 `/tmp/nodrop/42698-1777854854498699.buf`，dmesg 基线 `2026-05-04 00:34:09` 后无错误。
 - 2026-05-04 第二批基础 fs/net smoke:
   - 新增 workload: `/root/nodrop_bpf/scripts/tests/hybrid_fs_net_workload.c`。
   - 新增脚本: `/root/nodrop_bpf/scripts/tests/hybrid_fs_net_event_smoke.sh`。
@@ -208,6 +211,80 @@ ls -l /proc/nodrop_hybrid /sys/kernel/btf/nodrop_hybrid 2>&1 || true
 - hybrid-full 2 秒 self trace 示例最终统计: `seen=89 emitted=88 dropped=1 dropped_ring_full=1 dropped_not_ready=0`。
 - hybrid-full 5 秒运行中 `nodrop_hybrid_ctl status --json` 示例关键字段: `enabled=1 seen=81 emitted=81 relay_seen=81 relay_emitted=81 kfunc_ready=1 relay_ready=1 hybrid_full_gate=1`。
 - hybrid-full 5 秒 self trace 示例最终统计: `seen=245 emitted=244 dropped=1 dropped_ring_full=1 dropped_not_ready=0`。
+
+## 1.4 eBPF/kmod/monitor 适配流程
+- 目标链路固定为:
+  - eBPF: 只做 syscall 采集、事件选择、参数读取、NoDrop raw event 封装。
+  - kmod 数据面: 只接收 eBPF 已封装好的 raw event，写入 NoDrop per-thread buffer，并在 watermark/exit/stop 等安全点触发 monitor。
+  - monitor 用户态: 只消费 kmod buffer 并落盘 `.buf`；不参与 syscall 采集，不通过 eBPF ringbuf 搬运事件。
+- 当前事件边界:
+  - 不再追求额外补齐 sysdig/新扩展事件全集；以 NoDrop kmod 已有事件语义为当前验收边界。
+  - `bpf/common/nodrop_event_info_table.h` 保持 NoDrop `g_event_info[NODE_EVENT_MAX] = { [NODE_xxx] = {...} }` 风格，作为 eBPF/user 共享事件元数据来源。
+  - `bpf/kernel/syscall_table.h` 保持 NoDrop/sysdig 风格 `g_syscall_event_table[] = { [__NR_xxx] = {UF_USED, NODE_xxx} }`，用于 syscall 到事件的映射。
+- 当前代码分层状态:
+  - `bpf/kernel/nodrop.bpf.c` 是当前真正构建进 `nodrop` 的 BPF 主程序。
+  - `bpf/kernel/filler_helpers.h` 的 `nod_bpf_builder_emit()` 在 `hybrid_threadlet_full_enable=1` 时走 `nod_hybrid_bpf_submit()` kfunc，这是当前主数据面。
+  - `bpf/lkm/kmodule/nod_hybrid_kfunc.c` 将 kfunc submit 转入 `nod_bpf_dataplane_submit_raw()`，再进入 kmod buffer/monitor 路径。
+  - `bpf/kernel/sysdig_tail_called/*.bpf.c` 当前是参考素材，不被 `nodrop` BPF 主程序编译；`bpf/CMakeLists.txt` 只 glob `bpf/kernel/*.bpf.c`，不会递归编译 `sysdig_tail_called/`。
+  - 复制来的 158 个 sysdig tail-called 文件仍是 sysdig 原生输出模型: 84 个使用 `ringbuf__reserve_space()/ringbuf__submit_event()`，74 个使用 `auxmap__submit_event()`；这些不能直接进入当前 dispatch。
+- 单事件适配步骤:
+  1. 确认事件属于当前 NoDrop 边界: 先查 `nodrop_event_info_table.h` 的 `g_event_info[]`，再查 `syscall_table.h/syscall_table_entries.h` 的 syscall 映射。
+  2. 确认 dispatch: `event_dispatch_table.h` 只能指向已经改造成 NoDrop builder/kfunc 语义的 filler；不能指向原始 sysdig `ringbuf/auxmap` filler。
+  3. 借鉴 sysdig 代码时只取参数读取、地址解析、flags 转换等局部逻辑；删除或绕开 `ringbuf__*`、`auxmap__*`、sysdig event header、sysdig PPM event id。
+  4. 用 `nod_bpf_event_builder` 重写输出: `nod_bpf_builder_init()`、`nod_bpf_builder_push_*()`、`nod_bpf_builder_emit()`。
+  5. 输出必须使用 NoDrop event id、NoDrop 参数顺序、NoDrop wire format；参数数量来自 `g_event_info[]`，不能另造 `nparams` 假表。
+  6. 字符串/bytebuf 必须按 NoDrop 老 monitor 可读规则处理: 不把结尾 NUL 计入 raw event length，不让 `.buf` 出现未转义 NUL 或不可读控制字符。
+  7. 编译和静态检查通过后，只做对应场景的小规模 `.buf` smoke；失败先修字段顺序/长度/触发路径，不做压力测试掩盖问题。
+- ringbuf 旧路径清理要求:
+  - `bpf/kernel/maps.h` 仍定义 `events/events_1..events_7/thread_rings` ringbuf maps。
+  - `bpf/kernel/filler_helpers.h` 仍保留 `bpf_ringbuf_output()` fallback。
+  - `bpf/user/nodrop.c` 仍保留 `ring_buffer__new/poll`、strict thread isolation ring、`--hybrid-threadlet-full-enable 0` 等旧路径。
+  - 当前默认 `hybrid_threadlet_full_enable=1` 不走这些路径；后续应删除或用编译开关彻底隔离，避免误以为还有 userspace ringbuf 数据面。
+  - `bpf/kernel/threadiso_poc.bpf.c` 和 `bpf/user/threadiso_poc.c` 是独立 POC，仍使用 ringbuf；不属于当前主路径，后续应归档或移出默认 all。
+- 用户态角色清理要求:
+  - hybrid-full 下 `bpf/user/nodrop.c` 应只负责加载/attach BPF、配置 kmod、读统计、停止控制。
+  - `.buf` 落盘应来自 kmod monitor；`bpf/user/monitor_compat.c` 只保留为兼容 selftest/解析辅助，不应作为主数据面。
+
+## 1.5 适配验收流程
+- 静态检查:
+```bash
+cd /root/nodrop_bpf
+make bpf
+python3 bpf/kernel/verify_sysdig_dispatch.py
+./build/bpf_framework/monitor_compat_selftest
+rg "NOD_EVENT_NPARAMS_TABLE|NOD_EVENT_INFO_TABLE|NOD_BPF_SYSCALL_EVENT_ENTRY" bpf -n
+rg "ringbuf__|auxmap__submit_event" bpf/kernel/nodrop.bpf.c bpf/kernel/fillers bpf/kernel/event_dispatch_table.h -n
+```
+  - `make bpf` 必须通过。
+  - `verify_sysdig_dispatch.py` 必须确认 dispatch 与已复制 sysdig filler/tail binding 对齐。
+  - `monitor_compat_selftest` 必须能输出可读 `openat/sendto/exit`。
+  - 第一个 `rg` 不应再找到旧的假表宏或 syscall dispatch 宏入口。
+  - 第二个 `rg` 不应在当前主路径里找到 sysdig ringbuf/auxmap 提交流程；`sysdig_tail_called/` 作为参考素材可以保留命中。
+- live smoke 基本流程:
+```bash
+cd /root/nodrop_bpf
+dmesg --ctime > /tmp/nodrop_dmesg_before.txt
+DURATION_SEC=1 scripts/tests/hybrid_buf_event_smoke.sh
+dmesg --ctime > /tmp/nodrop_dmesg_after.txt
+diff -u /tmp/nodrop_dmesg_before.txt /tmp/nodrop_dmesg_after.txt | \
+  rg "Oops|BUG|WARNING|invalid opcode|segfault|verifier|nodrop|BPF" || true
+```
+  - 默认不卸载已存在的 `nodrop_hybrid`；只有显式 `NODROP_ALLOW_MODULE_RELOAD=1` 才允许脚本重载模块。
+  - 验收只看新 `.buf`，不走 `.log`，不引入 Lua monitor。
+  - `.buf` 必须非空、无 NUL/不可读控制字符、基础事件名和关键字段可读。
+  - dmesg 增量不能出现 `Oops/BUG/WARNING/invalid opcode/segfault` 或 verifier 错误。
+- 分场景 smoke 顺序:
+  1. helloworld: 只运行一次 `/bin/echo helloworld` 或等价最小程序，验证 `exec/exit/write/close` 主链路可读。
+  2. FS/path: `openat/read/write/pread/pwrite/dup/fcntl/ioctl/mkdir/linkat/unlinkat`，验证路径、fd、retval、payload 可读。
+  3. Network: `socket/socketpair/bind/listen/connect/accept/sendto/recvfrom/shutdown/close`，验证地址和 payload 可读。
+  4. Process/cred/signal: `fork/clone/get*/set*/kill/rlimit/prlimit` 小样本触发，重点看字段顺序和参数数量。
+  5. Misc: mmap/time/sched/ipc 等单事件小样本，发现缺口再按 NoDrop 原表语义修对应 filler。
+- 失败处理顺序:
+  1. 没有 `.buf`: 查 kmod 状态、monitor/threadlet flush、水位和 target 生命周期。
+  2. 有 `.buf` 但事件缺失: 查 syscall table、event dispatch、tail binding、enter/exit 触发点。
+  3. 有事件但字段乱码: 查对应 eBPF filler 的参数顺序、长度、字符串/bytebuf 终止处理。
+  4. 有 ringbuf/auxmap 命中进入主路径: 先停止迁移，改成 NoDrop builder/kfunc 后再继续。
+  5. 有 dmesg 报错: 立即停止 live 测试，先修 verifier/kfunc/kmod 状态问题。
 
 ## 2. 启动
 - 快速启动脚本:
@@ -409,8 +486,19 @@ ls -l /proc/nodrop_hybrid /sys/kernel/btf/nodrop_hybrid 2>&1 || true
 2. 固化 6.8 hybrid-full kfunc 直连路径的自动化自检，覆盖 module BTF、kfunc ready、BPF attach、kmodule 计数增长。
 3. 持续对齐 threadlet full-path 机制细节，减少与论文/kmodule 的语义差距。
 4. 统一并固化统计口径（`seen/emitted/dropped/...`）与校验规则，特别是 `status --json` 用户态状态文件缺失时的 `status` 文本。
-5. 事件覆盖补齐按“kmodule 对齐优先”继续推进，避免新增无关扩展。
-6. 保持启动/停止与日志产物稳定，避免环境差异导致观测偏差。
+5. 事件工作不再按“补齐更多事件”推进；当前以 NoDrop 事件集够用为边界，优先验证现有事件能触发、`.buf` 可读、dmesg 无错误。
+   - 适配流程固定为: 确认 NoDrop 事件边界 -> 查 syscall/dispatch -> 剥离 sysdig ringbuf/auxmap 输出 -> 改成 NoDrop builder/kfunc -> 小规模 `.buf` smoke。
+   - 验证顺序固定按场景推进，不再随机挑 syscall:
+     1. helloworld: `exec/exit/write/close`。
+     2. FS/path: `openat/read/write/pread/pwrite/dup/fcntl/ioctl/mkdir/linkat/unlinkat`。
+     3. Network: `socket/socketpair/bind/listen/connect/accept/sendto/recvfrom/shutdown/close`。
+     4. Process/cred/signal: `fork/clone/get*/set*/kill/rlimit/prlimit`。
+     5. Misc: mmap/time/sched/ipc 等单事件小样本。
+   - 每个场景都只做小规模 `.buf` smoke；验收仍以 monitor `.buf` 可读、无 NUL/控制字符、dmesg 增量无错误为准。
+6. 清理旧 ringbuf 数据面残留:
+   - 当前默认主路径不走 ringbuf，但 `maps.h/filler_helpers.h/nodrop.c/threadiso_poc` 仍保留旧 ringbuf fallback/POC。
+   - 后续应删除或编译隔离这些路径，让 `nodrop` 主程序只保留 eBPF event builder + kfunc -> kmod 数据面。
+7. 保持启动/停止与日志产物稳定，避免环境差异导致观测偏差。
 
 ## 8. 快速自检命令
 ```bash

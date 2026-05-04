@@ -324,7 +324,8 @@ static __always_inline int nod_bpf_emit_open_event(unsigned short event_type,
 	unsigned short *lengths;
 	unsigned char *payload;
 	uint32_t tid = nod_bpf_tid();
-	unsigned int path_len;
+	long path_len;
+	unsigned int stored_path_len;
 	unsigned int off = 0;
 	unsigned int nargs = 6;
 	unsigned int event_size;
@@ -379,17 +380,22 @@ static __always_inline int nod_bpf_emit_open_event(unsigned short event_type,
 	off += sizeof(long long);
 
 	path_len = bpf_probe_read_user_str(payload + off, NOD_BPF_MAX_PATH, (const char *)args->pathname_ptr);
-	if((int)path_len < 0) {
+	if(path_len < 0) {
 		static const char invalid[] = "(INVAL)";
 
 #pragma unroll
 		for(int i = 0; i < (int)sizeof(invalid); ++i) {
 			payload[off + i] = invalid[i];
 		}
-		path_len = sizeof(invalid);
+		stored_path_len = sizeof(invalid) - 1;
+	} else {
+		stored_path_len = (unsigned int)path_len;
+		if(stored_path_len > 0) {
+			stored_path_len--;
+		}
 	}
-	lengths[2] = (unsigned short)path_len;
-	off += path_len;
+	lengths[2] = (unsigned short)stored_path_len;
+	off += stored_path_len;
 
 	*(unsigned int *)(payload + off) = args->flags;
 	lengths[3] = sizeof(unsigned int);

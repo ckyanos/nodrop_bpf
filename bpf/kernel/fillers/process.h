@@ -98,7 +98,7 @@ static __always_inline unsigned short nod_bpf_bounded_cstr_len(const unsigned ch
 			return max_len;
 		}
 		if(buf[i] == '\0') {
-			return (unsigned short)(i + 1);
+			return (unsigned short)i;
 		}
 	}
 
@@ -168,8 +168,11 @@ static __always_inline int nod_bpf_store_exec_args(unsigned short event_type,
 		for(int i = 0; i < (int)sizeof(invalid); ++i) {
 			args.pathname[i] = invalid[i];
 		}
-		args.pathname_len = sizeof(invalid);
+		args.pathname_len = sizeof(invalid) - 1;
 	} else {
+		if(path_len > 0) {
+			path_len--;
+		}
 		args.pathname_len = (unsigned short)path_len;
 	}
 
@@ -301,6 +304,9 @@ static __always_inline unsigned short nod_bpf_read_current_exe_and_args(unsigned
 		args_dst[0] = '\0';
 		return 1;
 	}
+	if(args_len > 0) {
+		args_len--;
+	}
 	return (unsigned short)args_len;
 }
 
@@ -334,6 +340,9 @@ static __always_inline unsigned short nod_bpf_read_current_env(unsigned char *en
 	if(env_len < 0) {
 		env_dst[0] = '\0';
 		return 1;
+	}
+	if(env_len > 0) {
+		env_len--;
 	}
 
 	return (unsigned short)env_len;
@@ -395,6 +404,7 @@ static __noinline int nod_bpf_seq_push_current_exe_args(struct nod_bpf_event_bui
 	unsigned int off;
 	unsigned int max_copy;
 	unsigned int idx;
+	unsigned int stored_len;
 	long exe_len;
 	long args_len;
 
@@ -436,8 +446,12 @@ static __noinline int nod_bpf_seq_push_current_exe_args(struct nod_bpf_event_bui
 	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
 		return -1;
 	}
-	builder->lengths[idx] = (unsigned short)exe_len;
-	builder->payload_off = off + (unsigned int)exe_len;
+	stored_len = (unsigned int)exe_len;
+	if(stored_len > 0) {
+		stored_len--;
+	}
+	builder->lengths[idx] = (unsigned short)stored_len;
+	builder->payload_off = off + stored_len;
 	builder->curarg = idx + 1;
 
 	exe_end = arg_start + (unsigned long)exe_len;
@@ -468,8 +482,12 @@ static __noinline int nod_bpf_seq_push_current_exe_args(struct nod_bpf_event_bui
 	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
 		return -1;
 	}
-	builder->lengths[idx] = (unsigned short)args_len;
-	builder->payload_off = off + (unsigned int)args_len;
+	stored_len = (unsigned int)args_len;
+	if(stored_len > 0) {
+		stored_len--;
+	}
+	builder->lengths[idx] = (unsigned short)stored_len;
+	builder->payload_off = off + stored_len;
 	builder->curarg = idx + 1;
 	return 0;
 }
@@ -483,6 +501,7 @@ static __noinline int nod_bpf_seq_push_current_env(struct nod_bpf_event_builder 
 	unsigned int off;
 	unsigned int max_copy;
 	unsigned int idx;
+	unsigned int stored_len;
 	long env_len;
 
 	if(!task) {
@@ -520,8 +539,12 @@ static __noinline int nod_bpf_seq_push_current_env(struct nod_bpf_event_builder 
 	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
 		return -1;
 	}
-	builder->lengths[idx] = (unsigned short)env_len;
-	builder->payload_off = off + (unsigned int)env_len;
+	stored_len = (unsigned int)env_len;
+	if(stored_len > 0) {
+		stored_len--;
+	}
+	builder->lengths[idx] = (unsigned short)stored_len;
+	builder->payload_off = off + stored_len;
 	builder->curarg = idx + 1;
 	return 0;
 }
@@ -1925,9 +1948,9 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		}
 		break;
 	case NODE_SYSCALL_ACCESS:
-		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
-		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
-		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
@@ -1943,7 +1966,7 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		break;
 	case NODE_SYSCALL_CHOWN:
 	case NODE_SYSCALL_LCHOWN:
-		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		if(nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
@@ -1961,7 +1984,7 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		}
 		break;
 	case NODE_SYSCALL_MKNOD:
-		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		if(nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
 		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
@@ -1971,7 +1994,7 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		break;
 	case NODE_SYSCALL_MKNODAT:
 		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
 		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
@@ -2000,19 +2023,19 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		break;
 	case NODE_SYSCALL_RENAME:
 	case NODE_SYSCALL_SYMLINK:
-		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
-		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr1) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
 		break;
 	case NODE_SYSCALL_RENAMEAT:
-		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, args->sarg1) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
-		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr1) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
@@ -2028,7 +2051,7 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		break;
 	case NODE_SYSCALL_FCHOWNAT:
 		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, args->sarg1) < 0 ||
@@ -2038,21 +2061,21 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		}
 		break;
 	case NODE_SYSCALL_RENAMEAT2:
-		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, args->sarg1) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
-		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
-		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr1) < 0 ||
+		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
 		break;
 	case NODE_SYSCALL_SYMLINKAT:
-		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
-		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr1) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
@@ -2069,7 +2092,7 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		break;
 	case NODE_SYSCALL_NEWFSTATAT:
 		if(nod_bpf_builder_push_s64(&builder, args->sarg0) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
@@ -2190,7 +2213,7 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		break;
 	case NODE_SYSCALL_OPEN:
 		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg1) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, 0) < 0) {
@@ -2200,7 +2223,7 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		break;
 	case NODE_SYSCALL_CREAT:
 		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, 0) < 0) {
 			nod_bpf_count_dropped();
@@ -2210,8 +2233,16 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 	case NODE_SYSCALL_RMDIR_2:
 	case NODE_SYSCALL_CHROOT:
 	case NODE_SYSCALL_BRK_4:
-		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
-		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		if(args->event_type == NODE_SYSCALL_BRK_4) {
+			if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
+			   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+				nod_bpf_count_dropped();
+				goto out;
+			}
+			break;
+		}
+		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
@@ -2332,7 +2363,7 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 			nod_bpf_count_dropped();
 			goto out;
 		}
-		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0) {
+		if(nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
@@ -2352,7 +2383,7 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 	case NODE_SYSCALL_STAT64:
 	case NODE_SYSCALL_LSTAT64:
 		if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr0) < 0) {
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}
@@ -2388,12 +2419,11 @@ static __noinline int nod_bpf_emit_proc_misc_event(long ret)
 		}
 		break;
 	case NODE_SYSCALL_MOUNT:
-		if(nod_bpf_builder_push_u64(&builder, args->ptr0) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr1) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, args->ptr2) < 0 ||
-		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
-		   nod_bpf_builder_push_u64(&builder, (unsigned long long)args->sarg0) < 0 ||
-		   nod_bpf_builder_push_s64(&builder, ret) < 0) {
+		if(nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
+		   nod_bpf_builder_push_s64(&builder, ret) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr0) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr1) < 0 ||
+		   nod_bpf_builder_push_user_str(&builder, (const char *)args->ptr2) < 0) {
 			nod_bpf_count_dropped();
 			goto out;
 		}

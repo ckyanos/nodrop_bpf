@@ -11,6 +11,7 @@ DURATION_SEC="${DURATION_SEC:-15}"
 WORKLOAD_LOOPS="${WORKLOAD_LOOPS:-80}"
 SMOKE_BUFFER_SIZE="${SMOKE_BUFFER_SIZE:-64*Kib}"
 TIMEOUT_SEC="$((DURATION_SEC + 12))"
+NODROP_ALLOW_MODULE_RELOAD="${NODROP_ALLOW_MODULE_RELOAD:-0}"
 
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
 BUF_BAD_RE='[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
@@ -21,7 +22,9 @@ cleanup()
 		kill "${workload_pid}" 2>/dev/null || true
 		wait "${workload_pid}" 2>/dev/null || true
 	fi
-	rmmod nodrop_hybrid 2>/dev/null || true
+	if [[ "${inserted_module:-0}" == "1" ]]; then
+		rmmod nodrop_hybrid 2>/dev/null || true
+	fi
 	if [[ -n "${marker_file:-}" ]]; then
 		rm -f "${marker_file}"
 	fi
@@ -39,12 +42,21 @@ cc -O2 -Wall -Wextra -Wno-format-truncation \
 
 cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release -DBUFFER_SIZE="${SMOKE_BUFFER_SIZE}" >/dev/null
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
-make -C "${BUILD_DIR}/bpf_framework/lkm_kmodule/src" clean >/dev/null
-cmake --build "${BUILD_DIR}" --target nodrop_hybrid_kmodule -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 
-rmmod nodrop_hybrid 2>/dev/null || true
-insmod "${HYBRID_KO}"
+inserted_module=0
+if lsmod | awk '{print $1}' | grep -qx nodrop_hybrid; then
+	if [[ "${NODROP_ALLOW_MODULE_RELOAD}" == "1" ]]; then
+		rmmod nodrop_hybrid
+		cmake --build "${BUILD_DIR}" --target nodrop_hybrid_kmodule -j"$(nproc)" >/dev/null
+		insmod "${HYBRID_KO}"
+		inserted_module=1
+	fi
+else
+	cmake --build "${BUILD_DIR}" --target nodrop_hybrid_kmodule -j"$(nproc)" >/dev/null
+	insmod "${HYBRID_KO}"
+	inserted_module=1
+fi
 
 "${WORKLOAD_BIN}" "${WORKLOAD_LOOPS}" &
 workload_pid=$!
@@ -60,7 +72,6 @@ timeout "${TIMEOUT_SEC}s" \
 wait "${workload_pid}" 2>/dev/null || true
 unset workload_pid
 sleep 1
-rmmod nodrop_hybrid
 
 mapfile -t event_logs < <(
 	find "${STORE_DIR}" -maxdepth 1 -type f -name '*.buf' -newer "${marker_file}" -printf '%T@ %p\n' |

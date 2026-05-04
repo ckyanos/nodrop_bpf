@@ -25,6 +25,7 @@
 
 #include "monitor_compat.h"
 #include "nodrop.skel.h"
+#include "../kernel/event_fillers.h"
 #include "../../include/ioctl.h"
 #include "../common/shared_defs.h"
 #include "../lkm/threadlet_relay_abi.h"
@@ -43,6 +44,212 @@ static int g_hybrid_ctl_fd = -1;
 static uint64_t g_hybrid_relay_cb_seen = 0;
 static uint64_t g_hybrid_relay_submit_ok = 0;
 static uint64_t g_hybrid_relay_submit_fail = 0;
+
+static bool nod_prog_is_tail_filler(const char *name)
+{
+	return name &&
+	       (strncmp(name, "tail_enter_", strlen("tail_enter_")) == 0 ||
+		strncmp(name, "tail_exit_", strlen("tail_exit_")) == 0);
+}
+
+static void disable_tail_filler_autoattach(struct nodrop_bpf *skel)
+{
+	struct bpf_program *prog;
+
+	bpf_object__for_each_program(prog, skel->obj) {
+		if(nod_prog_is_tail_filler(bpf_program__name(prog))) {
+			bpf_program__set_autoattach(prog, false);
+		}
+	}
+}
+
+struct nod_tail_filler_binding {
+	uint32_t filler;
+	const char *enter_prog;
+	const char *exit_prog;
+};
+
+#define NOD_TAIL_BIND(filler_id, enter_name, exit_name) \
+	{ NOD_BPF_FILLER_##filler_id, enter_name, exit_name }
+
+static const struct nod_tail_filler_binding nod_tail_filler_bindings[] = {
+	NOD_TAIL_BIND(proc_startupdate, "tail_enter_proc_startupdate", "tail_exit_proc_startupdate"),
+	NOD_TAIL_BIND(sys_accept4_x, "tail_enter_sys_accept4_x", "tail_exit_sys_accept4_x"),
+	NOD_TAIL_BIND(sys_accept_x, "tail_enter_sys_accept_x", "tail_exit_sys_accept_x"),
+	NOD_TAIL_BIND(sys_access_x, "tail_enter_sys_access_x", "tail_exit_sys_access_x"),
+	NOD_TAIL_BIND(sys_autofill, "tail_enter_sys_autofill", "tail_exit_sys_autofill"),
+	NOD_TAIL_BIND(sys_bpf_x, "tail_enter_sys_bpf_x", "tail_exit_sys_bpf_x"),
+	NOD_TAIL_BIND(sys_brk_x, "tail_enter_sys_brk_x", "tail_exit_sys_brk_x"),
+	NOD_TAIL_BIND(sys_chmod_x, "tail_enter_sys_chmod_x", "tail_exit_sys_chmod_x"),
+	NOD_TAIL_BIND(sys_chown_x, "tail_enter_sys_chown_x", "tail_exit_sys_chown_x"),
+	NOD_TAIL_BIND(sys_close_x, "tail_enter_sys_close_x", "tail_exit_sys_close_x"),
+	NOD_TAIL_BIND(sys_connect_x, "tail_enter_sys_connect_x", "tail_exit_sys_connect_x"),
+	NOD_TAIL_BIND(sys_copy_file_range_x, "tail_enter_sys_copy_file_range_x", "tail_exit_sys_copy_file_range_x"),
+	NOD_TAIL_BIND(sys_creat_x, "tail_enter_sys_creat_x", "tail_exit_sys_creat_x"),
+	NOD_TAIL_BIND(sys_dup_x, "tail_enter_sys_dup_x", "tail_exit_sys_dup_x"),
+	NOD_TAIL_BIND(sys_empty, "tail_enter_sys_empty", "tail_exit_sys_empty"),
+	NOD_TAIL_BIND(sys_epoll_create_x, "tail_enter_sys_epoll_create_x", "tail_exit_sys_epoll_create_x"),
+	NOD_TAIL_BIND(sys_epoll_wait_x, "tail_enter_sys_epoll_wait_x", "tail_exit_sys_epoll_wait_x"),
+	NOD_TAIL_BIND(sys_eventfd_x, "tail_enter_sys_eventfd_x", "tail_exit_sys_eventfd_x"),
+	NOD_TAIL_BIND(sys_fchdir_x, "tail_enter_sys_fchdir_x", "tail_exit_sys_fchdir_x"),
+	NOD_TAIL_BIND(sys_fchmod_x, "tail_enter_sys_fchmod_x", "tail_exit_sys_fchmod_x"),
+	NOD_TAIL_BIND(sys_fchmodat_x, "tail_enter_sys_fchmodat_x", "tail_exit_sys_fchmodat_x"),
+	NOD_TAIL_BIND(sys_fchown_x, "tail_enter_sys_fchown_x", "tail_exit_sys_fchown_x"),
+	NOD_TAIL_BIND(sys_fchownat_x, "tail_enter_sys_fchownat_x", "tail_exit_sys_fchownat_x"),
+	NOD_TAIL_BIND(sys_fcntl_x, "tail_enter_sys_fcntl_x", "tail_exit_sys_fcntl_x"),
+	NOD_TAIL_BIND(sys_flock_x, "tail_enter_sys_flock_x", "tail_exit_sys_flock_x"),
+	NOD_TAIL_BIND(sys_fstat_x, "tail_enter_sys_fstat_x", "tail_exit_sys_fstat_x"),
+	NOD_TAIL_BIND(sys_futex_x, "tail_enter_sys_futex_x", "tail_exit_sys_futex_x"),
+	NOD_TAIL_BIND(sys_getcwd_x, "tail_enter_sys_getcwd_x", "tail_exit_sys_getcwd_x"),
+	NOD_TAIL_BIND(sys_getdents64_x, "tail_enter_sys_getdents64_x", "tail_exit_sys_getdents64_x"),
+	NOD_TAIL_BIND(sys_getdents_x, "tail_enter_sys_getdents_x", "tail_exit_sys_getdents_x"),
+	NOD_TAIL_BIND(sys_getresuid_and_gid_x, "tail_enter_sys_getresuid_and_gid_x", "tail_exit_sys_getresuid_and_gid_x"),
+	NOD_TAIL_BIND(sys_getrlimit_x, "tail_enter_sys_getrlimit_x", "tail_exit_sys_getrlimit_x"),
+	NOD_TAIL_BIND(sys_getsockopt_x, "tail_enter_sys_getsockopt_x", "tail_exit_sys_getsockopt_x"),
+	NOD_TAIL_BIND(sys_inotify_init1_x, "tail_enter_sys_inotify_init1_x", "tail_exit_sys_inotify_init1_x"),
+	NOD_TAIL_BIND(sys_inotify_init_x, "tail_enter_sys_inotify_init_x", "tail_exit_sys_inotify_init_x"),
+	NOD_TAIL_BIND(sys_ioctl_x, "tail_enter_sys_ioctl_x", "tail_exit_sys_ioctl_x"),
+	NOD_TAIL_BIND(sys_kill_x, "tail_enter_sys_kill_x", "tail_exit_sys_kill_x"),
+	NOD_TAIL_BIND(sys_lchown_x, "tail_enter_sys_lchown_x", "tail_exit_sys_lchown_x"),
+	NOD_TAIL_BIND(sys_linkat_x, "tail_enter_sys_linkat_x", "tail_exit_sys_linkat_x"),
+	NOD_TAIL_BIND(sys_listen_x, "tail_enter_sys_listen_x", "tail_exit_sys_listen_x"),
+	NOD_TAIL_BIND(sys_lseek_x, "tail_enter_sys_lseek_x", "tail_exit_sys_lseek_x"),
+	NOD_TAIL_BIND(sys_mkdir_x, "tail_enter_sys_mkdir_x", "tail_exit_sys_mkdir_x"),
+	NOD_TAIL_BIND(sys_mkdirat_x, "tail_enter_sys_mkdirat_x", "tail_exit_sys_mkdirat_x"),
+	NOD_TAIL_BIND(sys_mknod_x, "tail_enter_sys_mknod_x", "tail_exit_sys_mknod_x"),
+	NOD_TAIL_BIND(sys_mknodat_x, "tail_enter_sys_mknodat_x", "tail_exit_sys_mknodat_x"),
+	NOD_TAIL_BIND(sys_mmap2_x, "tail_enter_sys_mmap2_x", "tail_exit_sys_mmap2_x"),
+	NOD_TAIL_BIND(sys_mmap_x, "tail_enter_sys_mmap_x", "tail_exit_sys_mmap_x"),
+	NOD_TAIL_BIND(sys_mount_x, "tail_enter_sys_mount_x", "tail_exit_sys_mount_x"),
+	NOD_TAIL_BIND(sys_mprotect_x, "tail_enter_sys_mprotect_x", "tail_exit_sys_mprotect_x"),
+	NOD_TAIL_BIND(sys_munmap_x, "tail_enter_sys_munmap_x", "tail_exit_sys_munmap_x"),
+	NOD_TAIL_BIND(sys_nanosleep_x, "tail_enter_sys_nanosleep_x", "tail_exit_sys_nanosleep_x"),
+	NOD_TAIL_BIND(sys_newfstatat_x, "tail_enter_sys_newfstatat_x", "tail_exit_sys_newfstatat_x"),
+	NOD_TAIL_BIND(sys_open_x, "tail_enter_sys_open_x", "tail_exit_sys_open_x"),
+	NOD_TAIL_BIND(sys_openat2_x, "tail_enter_sys_openat2_x", "tail_exit_sys_openat2_x"),
+	NOD_TAIL_BIND(sys_openat_x, "tail_enter_sys_openat_x", "tail_exit_sys_openat_x"),
+	NOD_TAIL_BIND(sys_pipe_x, "tail_enter_sys_pipe_x", "tail_exit_sys_pipe_x"),
+	NOD_TAIL_BIND(sys_poll_x, "tail_enter_sys_poll_x", "tail_exit_sys_poll_x"),
+	NOD_TAIL_BIND(sys_ppoll_x, "tail_enter_sys_ppoll_x", "tail_exit_sys_ppoll_x"),
+	NOD_TAIL_BIND(sys_pread64_x, "tail_enter_sys_pread64_x", "tail_exit_sys_pread64_x"),
+	NOD_TAIL_BIND(sys_preadv_x, "tail_enter_sys_preadv_x", "tail_exit_sys_preadv_x"),
+	NOD_TAIL_BIND(sys_prlimit_x, "tail_enter_sys_prlimit_x", "tail_exit_sys_prlimit_x"),
+	NOD_TAIL_BIND(sys_process_vm_readv_x, "tail_enter_sys_process_vm_readv_x", "tail_exit_sys_process_vm_readv_x"),
+	NOD_TAIL_BIND(sys_process_vm_writev_x, "tail_enter_sys_process_vm_writev_x", "tail_exit_sys_process_vm_writev_x"),
+	NOD_TAIL_BIND(sys_ptrace_x, "tail_enter_sys_ptrace_x", "tail_exit_sys_ptrace_x"),
+	NOD_TAIL_BIND(sys_pwrite64_x, "tail_enter_sys_pwrite64_x", "tail_exit_sys_pwrite64_x"),
+	NOD_TAIL_BIND(sys_pwritev_x, "tail_enter_sys_pwritev_x", "tail_exit_sys_pwritev_x"),
+	NOD_TAIL_BIND(sys_quotactl_x, "tail_enter_sys_quotactl_x", "tail_exit_sys_quotactl_x"),
+	NOD_TAIL_BIND(sys_read_x, "tail_enter_sys_read_x", "tail_exit_sys_read_x"),
+	NOD_TAIL_BIND(sys_readv_x, "tail_enter_sys_readv_x", "tail_exit_sys_readv_x"),
+	NOD_TAIL_BIND(sys_recv_x, "tail_enter_sys_recv_x", "tail_exit_sys_recv_x"),
+	NOD_TAIL_BIND(sys_recvfrom_x, "tail_enter_sys_recvfrom_x", "tail_exit_sys_recvfrom_x"),
+	NOD_TAIL_BIND(sys_recvmmsg_x, "tail_enter_sys_recvmmsg_x", "tail_exit_sys_recvmmsg_x"),
+	NOD_TAIL_BIND(sys_recvmsg_x, "tail_enter_sys_recvmsg_x", "tail_exit_sys_recvmsg_x"),
+	NOD_TAIL_BIND(sys_renameat2_x, "tail_enter_sys_renameat2_x", "tail_exit_sys_renameat2_x"),
+	NOD_TAIL_BIND(sys_renameat_x, "tail_enter_sys_renameat_x", "tail_exit_sys_renameat_x"),
+	NOD_TAIL_BIND(sys_seccomp_x, "tail_enter_sys_seccomp_x", "tail_exit_sys_seccomp_x"),
+	NOD_TAIL_BIND(sys_semctl_x, "tail_enter_sys_semctl_x", "tail_exit_sys_semctl_x"),
+	NOD_TAIL_BIND(sys_semget_x, "tail_enter_sys_semget_x", "tail_exit_sys_semget_x"),
+	NOD_TAIL_BIND(sys_semop_x, "tail_enter_sys_semop_x", "tail_exit_sys_semop_x"),
+	NOD_TAIL_BIND(sys_send_x, "tail_enter_sys_send_x", "tail_exit_sys_send_x"),
+	NOD_TAIL_BIND(sys_sendfile_x, "tail_enter_sys_sendfile_x", "tail_exit_sys_sendfile_x"),
+	NOD_TAIL_BIND(sys_sendmmsg_x, "tail_enter_sys_sendmmsg_x", "tail_exit_sys_sendmmsg_x"),
+	NOD_TAIL_BIND(sys_sendmsg_x, "tail_enter_sys_sendmsg_x", "tail_exit_sys_sendmsg_x"),
+	NOD_TAIL_BIND(sys_sendto_x, "tail_enter_sys_sendto_x", "tail_exit_sys_sendto_x"),
+	NOD_TAIL_BIND(sys_setgid_x, "tail_enter_sys_setgid_x", "tail_exit_sys_setgid_x"),
+	NOD_TAIL_BIND(sys_setns_x, "tail_enter_sys_setns_x", "tail_exit_sys_setns_x"),
+	NOD_TAIL_BIND(sys_setpgid_x, "tail_enter_sys_setpgid_x", "tail_exit_sys_setpgid_x"),
+	NOD_TAIL_BIND(sys_setresgid_x, "tail_enter_sys_setresgid_x", "tail_exit_sys_setresgid_x"),
+	NOD_TAIL_BIND(sys_setresuid_x, "tail_enter_sys_setresuid_x", "tail_exit_sys_setresuid_x"),
+	NOD_TAIL_BIND(sys_setrlimit_x, "tail_enter_sys_setrlimit_x", "tail_exit_sys_setrlimit_x"),
+	NOD_TAIL_BIND(sys_setsockopt_x, "tail_enter_sys_setsockopt_x", "tail_exit_sys_setsockopt_x"),
+	NOD_TAIL_BIND(sys_setuid_x, "tail_enter_sys_setuid_x", "tail_exit_sys_setuid_x"),
+	NOD_TAIL_BIND(sys_shutdown_x, "tail_enter_sys_shutdown_x", "tail_exit_sys_shutdown_x"),
+	NOD_TAIL_BIND(sys_signalfd_x, "tail_enter_sys_signalfd_x", "tail_exit_sys_signalfd_x"),
+	NOD_TAIL_BIND(sys_single_x, "tail_enter_sys_single_x", "tail_exit_sys_single_x"),
+	NOD_TAIL_BIND(sys_socket_bind_x, "tail_enter_sys_socket_bind_x", "tail_exit_sys_socket_bind_x"),
+	NOD_TAIL_BIND(sys_socket_x, "tail_enter_sys_socket_x", "tail_exit_sys_socket_x"),
+	NOD_TAIL_BIND(sys_socketpair_x, "tail_enter_sys_socketpair_x", "tail_exit_sys_socketpair_x"),
+	NOD_TAIL_BIND(sys_splice_x, "tail_enter_sys_splice_x", "tail_exit_sys_splice_x"),
+	NOD_TAIL_BIND(sys_symlinkat_x, "tail_enter_sys_symlinkat_x", "tail_exit_sys_symlinkat_x"),
+	NOD_TAIL_BIND(sys_tgkill_x, "tail_enter_sys_tgkill_x", "tail_exit_sys_tgkill_x"),
+	NOD_TAIL_BIND(sys_timerfd_create_x, "tail_enter_sys_timerfd_create_x", "tail_exit_sys_timerfd_create_x"),
+	NOD_TAIL_BIND(sys_tkill_x, "tail_enter_sys_tkill_x", "tail_exit_sys_tkill_x"),
+	NOD_TAIL_BIND(sys_umount_x, "tail_enter_sys_umount_x", "tail_exit_sys_umount_x"),
+	NOD_TAIL_BIND(sys_umount2_x, "tail_enter_sys_umount2_x", "tail_exit_sys_umount2_x"),
+	NOD_TAIL_BIND(sys_unlinkat_x, "tail_enter_sys_unlinkat_x", "tail_exit_sys_unlinkat_x"),
+	NOD_TAIL_BIND(sys_unshare_x, "tail_enter_sys_unshare_x", "tail_exit_sys_unshare_x"),
+	NOD_TAIL_BIND(sys_write_x, "tail_enter_sys_write_x", "tail_exit_sys_write_x"),
+	NOD_TAIL_BIND(sys_writev_x, "tail_enter_sys_writev_x", "tail_exit_sys_writev_x"),
+};
+
+#undef NOD_TAIL_BIND
+
+static int prog_fd_by_name(struct nodrop_bpf *skel, const char *name)
+{
+	struct bpf_program *prog;
+
+	prog = bpf_object__find_program_by_name(skel->obj, name);
+	if(!prog) {
+		fprintf(stderr, "missing BPF tail program: %s\n", name);
+		return -1;
+	}
+	return bpf_program__fd(prog);
+}
+
+static int install_tail_filler(struct nodrop_bpf *skel,
+			       uint32_t filler,
+			       const char *enter_prog,
+			       const char *exit_prog)
+{
+	int enter_fd;
+	int exit_fd;
+
+	enter_fd = prog_fd_by_name(skel, enter_prog);
+	if(enter_fd < 0) {
+		return -1;
+	}
+	exit_fd = prog_fd_by_name(skel, exit_prog);
+	if(exit_fd < 0) {
+		return -1;
+	}
+	if(bpf_map_update_elem(bpf_map__fd(skel->maps.sys_enter_filler_tail_table),
+			       &filler,
+			       &enter_fd,
+			       BPF_ANY) != 0) {
+		fprintf(stderr, "failed to install enter filler %u -> %s: %s\n",
+			filler, enter_prog, strerror(errno));
+		return -1;
+	}
+	if(bpf_map_update_elem(bpf_map__fd(skel->maps.sys_exit_filler_tail_table),
+			       &filler,
+			       &exit_fd,
+			       BPF_ANY) != 0) {
+		fprintf(stderr, "failed to install exit filler %u -> %s: %s\n",
+			filler, exit_prog, strerror(errno));
+		return -1;
+	}
+	return 0;
+}
+
+static int setup_tail_fillers(struct nodrop_bpf *skel)
+{
+	size_t i;
+
+	for(i = 0; i < sizeof(nod_tail_filler_bindings) / sizeof(nod_tail_filler_bindings[0]); i++) {
+		const struct nod_tail_filler_binding *binding = &nod_tail_filler_bindings[i];
+
+		if(install_tail_filler(skel,
+				       binding->filler,
+				       binding->enter_prog,
+				       binding->exit_prog) != 0) {
+			return -1;
+		}
+	}
+
+	return 0;
+}
 
 struct nod_filter_config {
 	uint32_t pid;
@@ -2057,6 +2264,7 @@ int main(int argc, char **argv)
 		err = -1;
 		goto cleanup;
 	}
+	disable_tail_filler_autoattach(skel);
 
 	filter = resolve_filter_config(&runtime);
 	if(runtime.thread_isolation_enable && runtime.strict_thread_isolation_enable) {
@@ -2113,6 +2321,11 @@ int main(int argc, char **argv)
 	err = nodrop_bpf__load(skel);
 	if(err) {
 		fprintf(stderr, "failed to load nodrop skeleton: %d\n", err);
+		goto cleanup;
+	}
+	err = setup_tail_fillers(skel);
+	if(err) {
+		fprintf(stderr, "failed to setup tail-called fillers\n");
 		goto cleanup;
 	}
 	err = load_protected_sets(skel, &runtime, &filter);

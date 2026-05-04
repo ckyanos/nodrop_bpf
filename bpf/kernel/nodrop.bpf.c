@@ -34,566 +34,774 @@ const volatile uint32_t hybrid_threadlet_full_enable =
 	NOD_BPF_DEFAULT_HYBRID_THREADLET_FULL_ENABLE;
 const volatile uint64_t thread_window_ns = NOD_BPF_DEFAULT_THREAD_WINDOW_NS;
 
-static __noinline int nod_bpf_dispatch_enter(struct nod_bpf_sys_enter_args *ctx)
-{
-	struct nod_bpf_syscall_dispatch dispatch = {};
-
-	if(!nod_bpf_lookup_syscall_dispatch(ctx->id, &dispatch)) {
-		return 0;
-	}
-
-	switch(dispatch.enter_action) {
-	case NOD_BPF_ENTER_OPEN:
-		nod_bpf_store_open_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_CLOSE:
-		nod_bpf_store_close_args(ctx);
-		break;
-	case NOD_BPF_ENTER_FCNTL:
-		nod_bpf_store_fcntl_args(ctx);
-		break;
-	case NOD_BPF_ENTER_IOCTL:
-		nod_bpf_store_ioctl_args(ctx);
-		break;
-	case NOD_BPF_ENTER_DUP:
-		nod_bpf_store_dup_args(ctx);
-		break;
-	case NOD_BPF_ENTER_LSEEK:
-		nod_bpf_store_lseek_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_EPOLLWAIT:
-		nod_bpf_store_epollwait_args(ctx);
-		break;
-	case NOD_BPF_ENTER_POLL:
-		nod_bpf_store_poll_args(ctx);
-		break;
-	case NOD_BPF_ENTER_PPOLL:
-		nod_bpf_store_ppoll_args(ctx);
-		break;
-	case NOD_BPF_ENTER_RW:
-		nod_bpf_store_rw_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_SOCKET:
-		nod_bpf_store_socket_args(ctx);
-		break;
-	case NOD_BPF_ENTER_GETNAME:
-		nod_bpf_store_getname_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_SOCKETPAIR:
-		nod_bpf_store_socketpair_args(ctx);
-		break;
-	case NOD_BPF_ENTER_BIND:
-		nod_bpf_store_bind_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_CONNECT:
-		nod_bpf_store_connect_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_ACCEPT:
-		nod_bpf_store_accept_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_SENDTO:
-		nod_bpf_store_sendto_args(ctx);
-		break;
-	case NOD_BPF_ENTER_RECVFROM:
-		nod_bpf_store_recvfrom_args(ctx);
-		break;
-	case NOD_BPF_ENTER_SEND:
-		nod_bpf_store_send_args(ctx);
-		break;
-	case NOD_BPF_ENTER_RECV:
-		nod_bpf_store_recv_args(ctx);
-		break;
-	case NOD_BPF_ENTER_SENDMSG:
-		nod_bpf_store_sendmsg_args(ctx);
-		break;
-	case NOD_BPF_ENTER_RECVMSG:
-		nod_bpf_store_recvmsg_args(ctx);
-		break;
-	case NOD_BPF_ENTER_SETSOCKOPT:
-		nod_bpf_store_setsockopt_args(ctx);
-		break;
-	case NOD_BPF_ENTER_GETSOCKOPT:
-		nod_bpf_store_getsockopt_args(ctx);
-		break;
-	case NOD_BPF_ENTER_SENDMMSG:
-		nod_bpf_store_sendmmsg_args(ctx);
-		break;
-	case NOD_BPF_ENTER_RECVMMSG:
-		nod_bpf_store_recvmmsg_args(ctx);
-		break;
-	case NOD_BPF_ENTER_LISTEN:
-		nod_bpf_store_listen_args(ctx);
-		break;
-	case NOD_BPF_ENTER_SHUTDOWN:
-		nod_bpf_store_shutdown_args(ctx);
-		break;
-	case NOD_BPF_ENTER_EXEC:
-		nod_bpf_store_exec_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_CLONE:
-		nod_bpf_store_clone_args_from_enter(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_FSTAT:
-		nod_bpf_store_fstat_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_GETCWD:
-		nod_bpf_store_getcwd_args(ctx);
-		break;
-	case NOD_BPF_ENTER_CHDIR:
-		nod_bpf_store_chdir_args(ctx);
-		break;
-	case NOD_BPF_ENTER_FCHDIR:
-		nod_bpf_store_fchdir_args(ctx);
-		break;
-	case NOD_BPF_ENTER_FLOCK:
-		nod_bpf_store_flock_args(ctx);
-		break;
-	case NOD_BPF_ENTER_SIGNAL:
-		nod_bpf_store_signal_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_GET_IDS:
-		break;
-	case NOD_BPF_ENTER_GETRES_IDS:
-		nod_bpf_store_getres_ids_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_GETDENTS:
-		if(dispatch.event_type == NODE_SYSCALL_GETDENTS) {
-			nod_bpf_store_getdents_fd(NODE_SYSCALL_GETDENTS, (int)ctx->args[0]);
-		} else if(dispatch.event_type == NODE_SYSCALL_GETDENTS64) {
-			nod_bpf_store_getdents_fd(NODE_SYSCALL_GETDENTS64, (int)ctx->args[0]);
-		}
-		break;
-	case NOD_BPF_ENTER_CHMOD:
-		if(dispatch.event_type == NODE_SYSCALL_CHMOD) {
-			nod_bpf_store_chmod_path((unsigned long long)ctx->args[0], (unsigned int)ctx->args[1]);
-		} else if(dispatch.event_type == NODE_SYSCALL_FCHMOD) {
-			nod_bpf_store_fchmod_fd((int)ctx->args[0], (unsigned int)ctx->args[1]);
-		} else if(dispatch.event_type == NODE_SYSCALL_FCHMODAT) {
-			nod_bpf_store_fchmodat_args_simple((int)ctx->args[0],
-							   (unsigned long long)ctx->args[1],
-							   (unsigned int)ctx->args[2]);
-		}
-		break;
-	case NOD_BPF_ENTER_MKDIR:
-		if(dispatch.event_type == NODE_SYSCALL_MKDIR_2) {
-			nod_bpf_store_mkdir2_args((unsigned long long)ctx->args[0], (unsigned int)ctx->args[1]);
-		} else if(dispatch.event_type == NODE_SYSCALL_MKDIRAT) {
-			nod_bpf_store_mkdirat_args_simple((int)ctx->args[0],
-							  (unsigned long long)ctx->args[1],
-							  (unsigned int)ctx->args[2]);
-		}
-		break;
-	case NOD_BPF_ENTER_LINK:
-		if(dispatch.event_type == NODE_SYSCALL_LINK_2) {
-			nod_bpf_store_link2_args((unsigned long long)ctx->args[0],
-						 (unsigned long long)ctx->args[1]);
-		} else if(dispatch.event_type == NODE_SYSCALL_LINKAT_2) {
-			nod_bpf_store_linkat2_args_simple((int)ctx->args[0],
-							  (unsigned long long)ctx->args[1],
-							  (int)ctx->args[2],
-							  (unsigned long long)ctx->args[3],
-							  (unsigned int)ctx->args[4]);
-		}
-		break;
-	case NOD_BPF_ENTER_UNLINK:
-		if(dispatch.event_type == NODE_SYSCALL_UNLINK_2) {
-			nod_bpf_store_unlink2_args((unsigned long long)ctx->args[0]);
-		} else if(dispatch.event_type == NODE_SYSCALL_UNLINKAT_2) {
-			nod_bpf_store_unlinkat2_args_simple((int)ctx->args[0],
-							    (unsigned long long)ctx->args[1],
-							    (unsigned int)ctx->args[2]);
-		}
-		break;
-	case NOD_BPF_ENTER_SET_IDS:
-		nod_bpf_store_set_ids_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_SETRES_IDS:
-		nod_bpf_store_setres_ids_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_SETPGID:
-		nod_bpf_store_setpgid_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_PIPE:
-		nod_bpf_store_pipe_args(ctx);
-		break;
-	case NOD_BPF_ENTER_EVENTFD:
-		nod_bpf_store_eventfd_args(ctx);
-		break;
-	case NOD_BPF_ENTER_TIMERFD:
-		nod_bpf_store_timerfd_args(ctx);
-		break;
-	case NOD_BPF_ENTER_FUTEX:
-		nod_bpf_store_futex_args(ctx);
-		break;
-	case NOD_BPF_ENTER_SIGNALFD:
-		nod_bpf_store_signalfd_args(ctx);
-		break;
-	case NOD_BPF_ENTER_SETNS:
-		nod_bpf_store_setns_args(ctx);
-		break;
-	case NOD_BPF_ENTER_UNSHARE:
-		nod_bpf_store_unshare_args(ctx);
-		break;
-	case NOD_BPF_ENTER_RLIMIT:
-		nod_bpf_store_rlimit_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_PRLIMIT:
-		nod_bpf_store_prlimit_args(ctx);
-		break;
-	case NOD_BPF_ENTER_PROC_MISC:
-		nod_bpf_store_proc_misc_args(dispatch.event_type, ctx);
-		break;
-	case NOD_BPF_ENTER_EXIT:
-		nod_bpf_count_seen();
-		nod_bpf_emit_autofill_enter_event(dispatch.event_type, ctx);
-		break;
-	default:
-		break;
-	}
-
-	return 0;
-}
-
-static __noinline bool nod_bpf_dispatch_exit_fs(struct nod_bpf_syscall_dispatch *dispatch,
-						struct nod_bpf_sys_exit_args *ctx)
-{
-	switch(dispatch->exit_action) {
-	case NOD_BPF_EXIT_OPEN:
-		nod_bpf_count_seen();
-		nod_bpf_emit_open_event(dispatch->event_type, ctx);
-		return true;
-	case NOD_BPF_EXIT_CLOSE:
-		nod_bpf_count_seen();
-		nod_bpf_emit_close_event(ctx);
-		return true;
-	case NOD_BPF_EXIT_FCNTL:
-		nod_bpf_count_seen();
-		nod_bpf_emit_fcntl_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_IOCTL:
-		nod_bpf_count_seen();
-		nod_bpf_emit_ioctl_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_DUP:
-		nod_bpf_count_seen();
-		nod_bpf_emit_dup_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_LSEEK:
-		nod_bpf_count_seen();
-		nod_bpf_emit_lseek_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_EPOLLWAIT:
-		nod_bpf_count_seen();
-		nod_bpf_emit_epollwait_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_POLL:
-		nod_bpf_count_seen();
-		nod_bpf_emit_poll_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_PPOLL:
-		nod_bpf_count_seen();
-		nod_bpf_emit_ppoll_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_RW:
-		nod_bpf_count_seen();
-		nod_bpf_emit_rw_event(dispatch->event_type, ctx);
-		return true;
-	case NOD_BPF_EXIT_FSTAT:
-		nod_bpf_count_seen();
-		nod_bpf_emit_fstat_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_GETCWD:
-		nod_bpf_count_seen();
-		nod_bpf_emit_getcwd_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_CHDIR:
-		nod_bpf_count_seen();
-		nod_bpf_emit_chdir_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_FCHDIR:
-		nod_bpf_count_seen();
-		nod_bpf_emit_fchdir_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_FLOCK:
-		nod_bpf_count_seen();
-		nod_bpf_emit_flock_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_GETDENTS:
-		nod_bpf_count_seen();
-		nod_bpf_emit_getdents_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_CHMOD:
-		nod_bpf_count_seen();
-		nod_bpf_emit_chmod_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_MKDIR:
-		nod_bpf_count_seen();
-		nod_bpf_emit_mkdir_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_LINK:
-		nod_bpf_count_seen();
-		nod_bpf_emit_link_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_UNLINK:
-		nod_bpf_count_seen();
-		nod_bpf_emit_unlink_event(ctx->ret);
-		return true;
-	default:
-		return false;
-	}
-}
-
-static __noinline bool nod_bpf_dispatch_exit_net(struct nod_bpf_syscall_dispatch *dispatch,
-						 struct nod_bpf_sys_exit_args *ctx)
-{
-	switch(dispatch->exit_action) {
-	case NOD_BPF_EXIT_SOCKET:
-		nod_bpf_count_seen();
-		nod_bpf_emit_socket_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_GETNAME:
-		nod_bpf_count_seen();
-		nod_bpf_emit_getname_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_SOCKETPAIR:
-		nod_bpf_count_seen();
-		nod_bpf_emit_socketpair_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_BIND_CONNECT:
-		nod_bpf_count_seen();
-		nod_bpf_emit_bind_or_connect_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_ACCEPT:
-		nod_bpf_count_seen();
-		nod_bpf_emit_accept_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_SEND_RECV:
-		nod_bpf_count_seen();
-		nod_bpf_emit_sendto_or_recvfrom_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_SENDMSG_RECVMSG:
-		nod_bpf_count_seen();
-		nod_bpf_emit_sendmsg_or_recvmsg_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_SOCKOPT:
-		nod_bpf_count_seen();
-		nod_bpf_emit_sockopt_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_SENDMMSG_RECVMMSG:
-		nod_bpf_count_seen();
-		nod_bpf_emit_sendmmsg_or_recvmmsg_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_LISTEN:
-		nod_bpf_count_seen();
-		nod_bpf_emit_listen_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_SHUTDOWN:
-		nod_bpf_count_seen();
-		nod_bpf_emit_shutdown_event(ctx->ret);
-		return true;
-	default:
-		return false;
-	}
-}
-
-static __noinline bool nod_bpf_dispatch_exit_proc(struct nod_bpf_syscall_dispatch *dispatch,
-						  struct nod_bpf_sys_exit_args *ctx)
-{
-	switch(dispatch->exit_action) {
-	case NOD_BPF_EXIT_EXEC:
-		nod_bpf_count_seen();
-		nod_bpf_emit_exec_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_CLONE:
-		nod_bpf_count_seen();
-		nod_bpf_emit_clone_event(dispatch->event_type, ctx);
-		return true;
-	case NOD_BPF_EXIT_SIGNAL:
-		nod_bpf_count_seen();
-		nod_bpf_emit_signal_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_GET_IDS:
-		nod_bpf_count_seen();
-		nod_bpf_emit_get_ids_event(dispatch->event_type, ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_GETRES_IDS:
-		nod_bpf_count_seen();
-		nod_bpf_emit_getres_ids_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_SET_IDS:
-		nod_bpf_count_seen();
-		nod_bpf_emit_set_ids_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_SETRES_IDS:
-		nod_bpf_count_seen();
-		nod_bpf_emit_setres_ids_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_SETPGID:
-		nod_bpf_count_seen();
-		nod_bpf_emit_setpgid_event(dispatch->event_type, ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_PIPE:
-		nod_bpf_count_seen();
-		nod_bpf_emit_pipe_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_EVENTFD:
-		nod_bpf_count_seen();
-		nod_bpf_emit_eventfd_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_TIMERFD:
-		nod_bpf_count_seen();
-		nod_bpf_emit_timerfd_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_FUTEX:
-		nod_bpf_count_seen();
-		nod_bpf_emit_futex_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_SIGNALFD:
-		nod_bpf_count_seen();
-		nod_bpf_emit_signalfd_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_SETNS:
-		nod_bpf_count_seen();
-		nod_bpf_emit_setns_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_UNSHARE:
-		nod_bpf_count_seen();
-		nod_bpf_emit_unshare_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_RLIMIT:
-		nod_bpf_count_seen();
-		nod_bpf_emit_rlimit_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_PRLIMIT:
-		nod_bpf_count_seen();
-		nod_bpf_emit_prlimit_event(ctx->ret);
-		return true;
-	case NOD_BPF_EXIT_PROC_MISC:
-		nod_bpf_count_seen();
-		nod_bpf_emit_proc_misc_event(ctx->ret);
-		return true;
-	default:
-		return false;
-	}
-}
-
-static __always_inline void nod_bpf_cleanup_autofill_state(unsigned char exit_action)
+static __always_inline void nod_bpf_cleanup_autofill_state(struct nod_bpf_syscall_dispatch *dispatch)
 {
 	uint32_t tid = nod_bpf_tid();
 
-	switch(exit_action) {
-	case NOD_BPF_EXIT_CLOSE:
-		bpf_map_delete_elem(&inflight_close, &tid);
-		break;
-	case NOD_BPF_EXIT_FCNTL:
+	if(!dispatch) {
+		return;
+	}
+
+	switch(dispatch->filler) {
+	case NOD_BPF_FILLER_sys_fcntl_x:
 		bpf_map_delete_elem(&inflight_fcntl, &tid);
 		break;
-	case NOD_BPF_EXIT_IOCTL:
+	case NOD_BPF_FILLER_sys_close_x:
+		bpf_map_delete_elem(&inflight_close, &tid);
+		break;
+	case NOD_BPF_FILLER_sys_ioctl_x:
 		bpf_map_delete_elem(&inflight_ioctl, &tid);
 		break;
-	case NOD_BPF_EXIT_DUP:
+	case NOD_BPF_FILLER_sys_dup_x:
 		bpf_map_delete_elem(&inflight_dup, &tid);
 		break;
-	case NOD_BPF_EXIT_SOCKET:
-	case NOD_BPF_EXIT_LISTEN:
-	case NOD_BPF_EXIT_SHUTDOWN:
+	case NOD_BPF_FILLER_sys_socket_x:
+	case NOD_BPF_FILLER_sys_listen_x:
+	case NOD_BPF_FILLER_sys_shutdown_x:
 		bpf_map_delete_elem(&inflight_net, &tid);
 		break;
-	case NOD_BPF_EXIT_SIGNAL:
-	case NOD_BPF_EXIT_SET_IDS:
-	case NOD_BPF_EXIT_SETRES_IDS:
-	case NOD_BPF_EXIT_SETPGID:
+	case NOD_BPF_FILLER_sys_kill_x:
+	case NOD_BPF_FILLER_sys_tkill_x:
+	case NOD_BPF_FILLER_sys_tgkill_x:
+	case NOD_BPF_FILLER_sys_setuid_x:
+	case NOD_BPF_FILLER_sys_setgid_x:
+	case NOD_BPF_FILLER_sys_setresuid_x:
+	case NOD_BPF_FILLER_sys_setresgid_x:
+	case NOD_BPF_FILLER_sys_setpgid_x:
 		bpf_map_delete_elem(&inflight_misc, &tid);
 		break;
+	case NOD_BPF_FILLER_sys_empty:
+		switch(dispatch->event_type) {
+		case NODE_SYSCALL_CLOSE:
+			bpf_map_delete_elem(&inflight_close, &tid);
+			break;
+		case NODE_SYSCALL_IOCTL_3:
+			bpf_map_delete_elem(&inflight_ioctl, &tid);
+			break;
+		case NODE_SYSCALL_DUP:
+			bpf_map_delete_elem(&inflight_dup, &tid);
+			break;
+		case NODE_SOCKET_SOCKET:
+		case NODE_SOCKET_LISTEN:
+			bpf_map_delete_elem(&inflight_net, &tid);
+			break;
+		case NODE_SYSCALL_KILL:
+		case NODE_SYSCALL_TKILL:
+		case NODE_SYSCALL_TGKILL:
+		case NODE_SYSCALL_SETUID:
+		case NODE_SYSCALL_SETGID:
+		case NODE_SYSCALL_SETRESUID:
+		case NODE_SYSCALL_SETRESGID:
+		case NODE_SYSCALL_SETPGID:
+			bpf_map_delete_elem(&inflight_misc, &tid);
+			break;
+		default:
+			break;
+		}
+		break;
 	default:
 		break;
 	}
 }
 
-static __noinline bool nod_bpf_dispatch_exit_autofill(struct nod_bpf_syscall_dispatch *dispatch,
-						      struct nod_bpf_sys_exit_args *ctx)
+static __always_inline struct nod_bpf_sys_enter_args *nod_bpf_enter_scratch(void)
 {
-	switch(dispatch->exit_action) {
-	case NOD_BPF_EXIT_CLOSE:
-	case NOD_BPF_EXIT_FCNTL:
-	case NOD_BPF_EXIT_IOCTL:
-	case NOD_BPF_EXIT_DUP:
-	case NOD_BPF_EXIT_SOCKET:
-	case NOD_BPF_EXIT_LISTEN:
-	case NOD_BPF_EXIT_SHUTDOWN:
-	case NOD_BPF_EXIT_SIGNAL:
-	case NOD_BPF_EXIT_GET_IDS:
-	case NOD_BPF_EXIT_SET_IDS:
-	case NOD_BPF_EXIT_SETRES_IDS:
-	case NOD_BPF_EXIT_SETPGID:
-		nod_bpf_count_seen();
-		nod_bpf_emit_autofill_exit_event(dispatch->event_type, ctx);
-		nod_bpf_cleanup_autofill_state(dispatch->exit_action);
-		return true;
-	default:
-		return false;
-	}
+	uint32_t scratch_key = 0;
+
+	return bpf_map_lookup_elem(&sys_enter_args_scratch, &scratch_key);
 }
 
-static __noinline int nod_bpf_dispatch_exit(struct nod_bpf_sys_exit_args *ctx)
+static __always_inline struct nod_bpf_sys_exit_args *nod_bpf_exit_scratch(void)
+{
+	uint32_t scratch_key = 0;
+
+	return bpf_map_lookup_elem(&sys_exit_args_scratch, &scratch_key);
+}
+
+static __always_inline unsigned short nod_bpf_event_type_from_syscall(long syscall_id)
 {
 	struct nod_bpf_syscall_dispatch dispatch = {};
 
-	if(!nod_bpf_lookup_syscall_dispatch(ctx->id, &dispatch)) {
-		return 0;
+	if(!nod_bpf_lookup_syscall_dispatch(syscall_id, &dispatch)) {
+		return NODE_GENERIC;
 	}
-
-	if(nod_bpf_dispatch_exit_autofill(&dispatch, ctx)) {
-		return 0;
-	}
-	if(nod_bpf_dispatch_exit_fs(&dispatch, ctx)) {
-		return 0;
-	}
-	if(nod_bpf_dispatch_exit_net(&dispatch, ctx)) {
-		return 0;
-	}
-	if(nod_bpf_dispatch_exit_proc(&dispatch, ctx)) {
-		return 0;
-	}
-
-	return 0;
+	return dispatch.event_type;
 }
 
-static __noinline bool nod_bpf_dispatch_exit_fast_getids(struct nod_bpf_sys_exit_args *ctx)
+static __always_inline bool nod_bpf_event_is_exec_startupdate(unsigned short event_type)
 {
-	long sid = ctx->id;
+	return event_type == NODE_SYSCALL_EXECVE_8 ||
+	       event_type == NODE_SYSCALL_EXECVE_14 ||
+	       event_type == NODE_SYSCALL_EXECVE_15 ||
+	       event_type == NODE_SYSCALL_EXECVE_16 ||
+	       event_type == NODE_SYSCALL_EXECVE_17 ||
+	       event_type == NODE_SYSCALL_EXECVE_18 ||
+	       event_type == NODE_SYSCALL_EXECVE_19 ||
+	       event_type == NODE_SYSCALL_EXECVEAT;
+}
 
-#ifdef __X32_SYSCALL_BIT
-	if(sid & __X32_SYSCALL_BIT) {
-		sid &= ~__X32_SYSCALL_BIT;
-	}
-#endif
+static __always_inline void nod_bpf_emit_autofill_exit_and_cleanup(struct nod_bpf_sys_exit_args *args)
+{
+	struct nod_bpf_syscall_dispatch dispatch = {};
 
-	switch(sid) {
-	case 39:
-		nod_bpf_count_seen();
-		nod_bpf_emit_autofill_exit_event(NODE_SYSCALL_GETPID, ctx);
-		return true;
-	case 110:
-		nod_bpf_count_seen();
-		nod_bpf_emit_autofill_exit_event(NODE_SYSCALL_GETPPID, ctx);
-		return true;
-	case 111:
-		nod_bpf_count_seen();
-		nod_bpf_emit_autofill_exit_event(NODE_SYSCALL_GETPGRP, ctx);
-		return true;
-	case 121:
-		nod_bpf_count_seen();
-		nod_bpf_emit_autofill_exit_event(NODE_SYSCALL_GETPGID, ctx);
-		return true;
-	case 186:
-		nod_bpf_count_seen();
-		nod_bpf_emit_autofill_exit_event(NODE_SYSCALL_GETTID, ctx);
-		return true;
-	default:
-		return false;
+	nod_bpf_count_seen();
+	nod_bpf_emit_autofill_exit_event(nod_bpf_event_type_from_syscall(args->id), args);
+	if(nod_bpf_lookup_syscall_dispatch(args->id, &dispatch)) {
+		nod_bpf_cleanup_autofill_state(&dispatch);
 	}
 }
+
+#define NOD_BPF_ENTER_TAIL_PROG(prog_name, body) \
+	SEC("tp_btf/sys_enter") \
+	int BPF_PROG(prog_name, struct pt_regs *regs, long id) \
+	{ \
+		struct nod_bpf_sys_enter_args *args = nod_bpf_enter_scratch(); \
+		if(!args) { \
+			return 0; \
+		} \
+		body; \
+		return 0; \
+	}
+
+#define NOD_BPF_EXIT_TAIL_PROG(prog_name, body) \
+	SEC("tp_btf/sys_exit") \
+	int BPF_PROG(prog_name, struct pt_regs *regs, long ret) \
+	{ \
+		struct nod_bpf_sys_exit_args *args = nod_bpf_exit_scratch(); \
+		if(!args) { \
+			return 0; \
+		} \
+		body; \
+		return 0; \
+	}
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_openat,
+	nod_bpf_store_open_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_openat,
+	nod_bpf_count_seen();
+	nod_bpf_emit_open_event(nod_bpf_event_type_from_syscall(args->id), args))
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_rw,
+	nod_bpf_store_rw_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_rw,
+	nod_bpf_count_seen();
+	nod_bpf_emit_rw_event(nod_bpf_event_type_from_syscall(args->id), args))
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_close, nod_bpf_store_close_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_autofill, nod_bpf_emit_autofill_exit_and_cleanup(args))
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_empty, )
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_empty, nod_bpf_count_seen())
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_fcntl, nod_bpf_store_fcntl_args(args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_ioctl, nod_bpf_store_ioctl_args(args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_dup, nod_bpf_store_dup_args(args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_lseek,
+	nod_bpf_store_lseek_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_lseek,
+	nod_bpf_count_seen();
+	nod_bpf_emit_lseek_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_epoll_wait, nod_bpf_store_epollwait_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_epoll_wait,
+	nod_bpf_count_seen();
+	nod_bpf_emit_epollwait_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_poll, nod_bpf_store_poll_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_poll,
+	nod_bpf_count_seen();
+	nod_bpf_emit_poll_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_ppoll, nod_bpf_store_ppoll_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_ppoll,
+	nod_bpf_count_seen();
+	nod_bpf_emit_ppoll_event(args->ret))
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_socket, nod_bpf_store_socket_args(args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_getname,
+	nod_bpf_store_getname_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_getname,
+	nod_bpf_count_seen();
+	nod_bpf_emit_getname_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_socketpair, nod_bpf_store_socketpair_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_socketpair,
+	nod_bpf_count_seen();
+	nod_bpf_emit_socketpair_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_bind,
+	nod_bpf_store_bind_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_connect,
+	nod_bpf_store_connect_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_bind_connect,
+	nod_bpf_count_seen();
+	nod_bpf_emit_bind_or_connect_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_accept,
+	nod_bpf_store_accept_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_accept,
+	nod_bpf_count_seen();
+	nod_bpf_emit_accept_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_sendto, nod_bpf_store_sendto_args(args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_recvfrom, nod_bpf_store_recvfrom_args(args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_send, nod_bpf_store_send_args(args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_recv, nod_bpf_store_recv_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_send_recv,
+	nod_bpf_count_seen();
+	nod_bpf_emit_sendto_or_recvfrom_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_sendmsg, nod_bpf_store_sendmsg_args(args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_recvmsg, nod_bpf_store_recvmsg_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_sendmsg_recvmsg,
+	nod_bpf_count_seen();
+	nod_bpf_emit_sendmsg_or_recvmsg_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_setsockopt, nod_bpf_store_setsockopt_args(args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_getsockopt, nod_bpf_store_getsockopt_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_sockopt,
+	nod_bpf_count_seen();
+	nod_bpf_emit_sockopt_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_sendmmsg, nod_bpf_store_sendmmsg_args(args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_recvmmsg, nod_bpf_store_recvmmsg_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_sendmmsg_recvmmsg,
+	nod_bpf_count_seen();
+	nod_bpf_emit_sendmmsg_or_recvmmsg_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_listen, nod_bpf_store_listen_args(args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_shutdown, nod_bpf_store_shutdown_args(args))
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_exec,
+	nod_bpf_store_exec_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_exec,
+	nod_bpf_count_seen();
+	nod_bpf_emit_exec_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_proc_startupdate,
+	unsigned short event_type = nod_bpf_event_type_from_syscall(args->id);
+	if(nod_bpf_event_is_exec_startupdate(event_type)) {
+		nod_bpf_store_exec_args(event_type, args);
+	} else {
+		nod_bpf_store_clone_args_from_enter(event_type, args);
+	})
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_proc_startupdate,
+	unsigned short event_type = nod_bpf_event_type_from_syscall(args->id);
+	nod_bpf_count_seen();
+	if(nod_bpf_event_is_exec_startupdate(event_type)) {
+		nod_bpf_emit_exec_event(args->ret);
+	} else {
+		nod_bpf_emit_clone_event(event_type, args);
+	})
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_fstat,
+	nod_bpf_store_fstat_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_fstat,
+	nod_bpf_count_seen();
+	nod_bpf_emit_fstat_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_getcwd_x, nod_bpf_store_getcwd_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_getcwd_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_getcwd_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_chdir, nod_bpf_store_chdir_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_chdir,
+	nod_bpf_count_seen();
+	nod_bpf_emit_chdir_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_fchdir, nod_bpf_store_fchdir_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_fchdir,
+	nod_bpf_count_seen();
+	nod_bpf_emit_fchdir_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_flock, nod_bpf_store_flock_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_flock,
+	nod_bpf_count_seen();
+	nod_bpf_emit_flock_event(args->ret))
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_chmod,
+	nod_bpf_store_chmod_path((unsigned long long)args->args[0], (unsigned int)args->args[1]))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_fchmod,
+	nod_bpf_store_fchmod_fd((int)args->args[0], (unsigned int)args->args[1]))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_fchmodat,
+	nod_bpf_store_fchmodat_args_simple((int)args->args[0],
+					   (unsigned long long)args->args[1],
+					   (unsigned int)args->args[2]))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_chmod,
+	nod_bpf_count_seen();
+	nod_bpf_emit_chmod_event(args->ret))
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_mkdir,
+	nod_bpf_store_mkdir2_args((unsigned long long)args->args[0], (unsigned int)args->args[1]))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_mkdirat,
+	nod_bpf_store_mkdirat_args_simple((int)args->args[0],
+					  (unsigned long long)args->args[1],
+					  (unsigned int)args->args[2]))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_mkdir,
+	nod_bpf_count_seen();
+	nod_bpf_emit_mkdir_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_link,
+	nod_bpf_store_link2_args((unsigned long long)args->args[0], (unsigned long long)args->args[1]))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_linkat,
+	nod_bpf_store_linkat2_args_simple((int)args->args[0],
+					  (unsigned long long)args->args[1],
+					  (int)args->args[2],
+					  (unsigned long long)args->args[3],
+					  (unsigned int)args->args[4]))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_link,
+	nod_bpf_count_seen();
+	nod_bpf_emit_link_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_unlink,
+	nod_bpf_store_unlink2_args((unsigned long long)args->args[0]))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_unlinkat,
+	nod_bpf_store_unlinkat2_args_simple((int)args->args[0],
+					    (unsigned long long)args->args[1],
+					    (unsigned int)args->args[2]))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_unlink,
+	nod_bpf_count_seen();
+	nod_bpf_emit_unlink_event(args->ret))
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_pipe, nod_bpf_store_pipe_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_pipe,
+	nod_bpf_count_seen();
+	nod_bpf_emit_pipe_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_eventfd, nod_bpf_store_eventfd_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_eventfd,
+	nod_bpf_count_seen();
+	nod_bpf_emit_eventfd_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_timerfd_create, nod_bpf_store_timerfd_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_timerfd_create,
+	nod_bpf_count_seen();
+	nod_bpf_emit_timerfd_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_futex, nod_bpf_store_futex_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_futex,
+	nod_bpf_count_seen();
+	nod_bpf_emit_futex_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_signalfd, nod_bpf_store_signalfd_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_signalfd,
+	nod_bpf_count_seen();
+	nod_bpf_emit_signalfd_event(args->ret))
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_signal,
+	nod_bpf_store_signal_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_set_ids,
+	nod_bpf_store_set_ids_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_setres_ids,
+	nod_bpf_store_setres_ids_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_setpgid,
+	nod_bpf_store_setpgid_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_getres_ids,
+	nod_bpf_store_getres_ids_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_getres_ids,
+	nod_bpf_count_seen();
+	nod_bpf_emit_getres_ids_event(args->ret))
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_getdents,
+	nod_bpf_store_getdents_fd(nod_bpf_event_type_from_syscall(args->id), (int)args->args[0]))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_getdents,
+	nod_bpf_count_seen();
+	nod_bpf_emit_getdents_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_setns, nod_bpf_store_setns_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_setns,
+	nod_bpf_count_seen();
+	nod_bpf_emit_setns_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_unshare, nod_bpf_store_unshare_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_unshare,
+	nod_bpf_count_seen();
+	nod_bpf_emit_unshare_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_rlimit,
+	nod_bpf_store_rlimit_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_rlimit,
+	nod_bpf_count_seen();
+	nod_bpf_emit_rlimit_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_prlimit, nod_bpf_store_prlimit_args(args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_prlimit,
+	nod_bpf_count_seen();
+	nod_bpf_emit_prlimit_event(args->ret))
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_proc_misc,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_proc_misc,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_access_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_access_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_bpf_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_bpf_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_brk_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_brk_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_chown_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_chown_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_copy_file_range_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_copy_file_range_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_creat_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_creat_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_epoll_create_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_epoll_create_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_fchown_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_fchown_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_fchownat_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_fchownat_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_inotify_init1_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_inotify_init1_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_inotify_init_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_inotify_init_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_lchown_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_lchown_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_mknod_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_mknod_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_mknodat_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_mknodat_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_mmap2_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_mmap2_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_mmap_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_mmap_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_mount_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_mount_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_mprotect_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_mprotect_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_munmap_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_munmap_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_nanosleep_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_nanosleep_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_newfstatat_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_newfstatat_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_open_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_open_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_process_vm_readv_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_process_vm_readv_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_process_vm_writev_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_process_vm_writev_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_ptrace_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_ptrace_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_quotactl_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_quotactl_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_renameat2_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_renameat2_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_renameat_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_renameat_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_seccomp_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_seccomp_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_semctl_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_semctl_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_semget_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_semget_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_semop_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_semop_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_sendfile_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_sendfile_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_single_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_single_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_splice_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_splice_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_symlinkat_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_symlinkat_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_umount_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXIT_TAIL_PROG(tail_exit_sys_umount_x,
+	nod_bpf_count_seen();
+	nod_bpf_emit_proc_misc_event(args->ret))
+
+#define NOD_BPF_EXACT_TAIL_PROG(filler_name, enter_body, exit_body) \
+	NOD_BPF_ENTER_TAIL_PROG(tail_enter_##filler_name, enter_body) \
+	NOD_BPF_EXIT_TAIL_PROG(tail_exit_##filler_name, \
+		nod_bpf_count_seen(); \
+		exit_body)
+
+#define NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(filler_name, enter_body) \
+	NOD_BPF_ENTER_TAIL_PROG(tail_enter_##filler_name, enter_body) \
+	NOD_BPF_EXIT_TAIL_PROG(tail_exit_##filler_name, nod_bpf_emit_autofill_exit_and_cleanup(args))
+
+NOD_BPF_EXACT_TAIL_PROG(sys_accept_x,
+	nod_bpf_store_accept_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_accept_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_accept4_x,
+	nod_bpf_store_accept_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_accept_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_chmod_x,
+	nod_bpf_store_chmod_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_chmod_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_connect_x,
+	nod_bpf_store_connect_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_bind_or_connect_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_epoll_wait_x,
+	nod_bpf_store_epollwait_args(args),
+	nod_bpf_emit_epollwait_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_eventfd_x,
+	nod_bpf_store_eventfd_args(args),
+	nod_bpf_emit_eventfd_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_fchdir_x,
+	nod_bpf_store_fchdir_args(args),
+	nod_bpf_emit_fchdir_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_fchmod_x,
+	nod_bpf_store_chmod_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_chmod_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_fchmodat_x,
+	nod_bpf_store_chmod_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_chmod_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_flock_x,
+	nod_bpf_store_flock_args(args),
+	nod_bpf_emit_flock_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_fstat_x,
+	nod_bpf_store_fstat_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_fstat_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_futex_x,
+	nod_bpf_store_futex_args(args),
+	nod_bpf_emit_futex_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_getdents_x,
+	nod_bpf_store_getdents_fd(nod_bpf_event_type_from_syscall(args->id), (int)args->args[0]),
+	nod_bpf_emit_getdents_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_getdents64_x,
+	nod_bpf_store_getdents_fd(nod_bpf_event_type_from_syscall(args->id), (int)args->args[0]),
+	nod_bpf_emit_getdents_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_getresuid_and_gid_x,
+	nod_bpf_store_getres_ids_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_getres_ids_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_getrlimit_x,
+	nod_bpf_store_rlimit_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_rlimit_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_getsockopt_x,
+	nod_bpf_store_getsockopt_args(args),
+	nod_bpf_emit_sockopt_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_linkat_x,
+	nod_bpf_store_link_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_link_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_lseek_x,
+	nod_bpf_store_lseek_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_lseek_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_mkdir_x,
+	nod_bpf_store_mkdir_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_mkdir_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_mkdirat_x,
+	nod_bpf_store_mkdir_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_mkdir_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_openat_x,
+	nod_bpf_store_open_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_open_event(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_TAIL_PROG(sys_openat2_x,
+	nod_bpf_store_open_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_open_event(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_TAIL_PROG(sys_pipe_x,
+	nod_bpf_store_pipe_args(args),
+	nod_bpf_emit_pipe_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_poll_x,
+	nod_bpf_store_poll_args(args),
+	nod_bpf_emit_poll_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_ppoll_x,
+	nod_bpf_store_ppoll_args(args),
+	nod_bpf_emit_ppoll_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_pread64_x,
+	nod_bpf_store_rw_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_rw_event(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_TAIL_PROG(sys_preadv_x,
+	nod_bpf_store_rw_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_rw_event(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_TAIL_PROG(sys_prlimit_x,
+	nod_bpf_store_prlimit_args(args),
+	nod_bpf_emit_prlimit_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_pwrite64_x,
+	nod_bpf_store_rw_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_rw_event(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_TAIL_PROG(sys_pwritev_x,
+	nod_bpf_store_rw_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_rw_event(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_TAIL_PROG(sys_read_x,
+	nod_bpf_store_rw_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_rw_event(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_TAIL_PROG(sys_readv_x,
+	nod_bpf_store_rw_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_rw_event(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_TAIL_PROG(sys_recv_x,
+	nod_bpf_store_recv_args(args),
+	nod_bpf_emit_sendto_or_recvfrom_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_recvfrom_x,
+	nod_bpf_store_recvfrom_args(args),
+	nod_bpf_emit_sendto_or_recvfrom_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_recvmmsg_x,
+	nod_bpf_store_recvmmsg_args(args),
+	nod_bpf_emit_sendmmsg_or_recvmmsg_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_recvmsg_x,
+	nod_bpf_store_recvmsg_args(args),
+	nod_bpf_emit_sendmsg_or_recvmsg_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_send_x,
+	nod_bpf_store_send_args(args),
+	nod_bpf_emit_sendto_or_recvfrom_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_sendmmsg_x,
+	nod_bpf_store_sendmmsg_args(args),
+	nod_bpf_emit_sendmmsg_or_recvmmsg_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_sendmsg_x,
+	nod_bpf_store_sendmsg_args(args),
+	nod_bpf_emit_sendmsg_or_recvmsg_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_sendto_x,
+	nod_bpf_store_sendto_args(args),
+	nod_bpf_emit_sendto_or_recvfrom_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_setns_x,
+	nod_bpf_store_setns_args(args),
+	nod_bpf_emit_setns_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_setrlimit_x,
+	nod_bpf_store_rlimit_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_rlimit_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_setsockopt_x,
+	nod_bpf_store_setsockopt_args(args),
+	nod_bpf_emit_sockopt_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_signalfd_x,
+	nod_bpf_store_signalfd_args(args),
+	nod_bpf_emit_signalfd_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_socket_bind_x,
+	nod_bpf_store_bind_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_bind_or_connect_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_socketpair_x,
+	nod_bpf_store_socketpair_args(args),
+	nod_bpf_emit_socketpair_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_timerfd_create_x,
+	nod_bpf_store_timerfd_args(args),
+	nod_bpf_emit_timerfd_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_umount2_x,
+	nod_bpf_store_proc_misc_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_proc_misc_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_unlinkat_x,
+	nod_bpf_store_unlink_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_unlink_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_unshare_x,
+	nod_bpf_store_unshare_args(args),
+	nod_bpf_emit_unshare_event(args->ret))
+NOD_BPF_EXACT_TAIL_PROG(sys_write_x,
+	nod_bpf_store_rw_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_rw_event(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_TAIL_PROG(sys_writev_x,
+	nod_bpf_store_rw_args(nod_bpf_event_type_from_syscall(args->id), args),
+	nod_bpf_emit_rw_event(nod_bpf_event_type_from_syscall(args->id), args))
+
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_close_x, nod_bpf_store_close_args(args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_dup_x, nod_bpf_store_dup_args(args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_fcntl_x, nod_bpf_store_fcntl_args(args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_ioctl_x, nod_bpf_store_ioctl_args(args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_kill_x,
+	nod_bpf_store_signal_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_listen_x, nod_bpf_store_listen_args(args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_setgid_x,
+	nod_bpf_store_set_ids_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_setpgid_x,
+	nod_bpf_store_setpgid_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_setresgid_x,
+	nod_bpf_store_setres_ids_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_setresuid_x,
+	nod_bpf_store_setres_ids_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_setuid_x,
+	nod_bpf_store_set_ids_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_shutdown_x, nod_bpf_store_shutdown_args(args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_socket_x, nod_bpf_store_socket_args(args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_tgkill_x,
+	nod_bpf_store_signal_args(nod_bpf_event_type_from_syscall(args->id), args))
+NOD_BPF_EXACT_AUTOFILL_TAIL_PROG(sys_tkill_x,
+	nod_bpf_store_signal_args(nod_bpf_event_type_from_syscall(args->id), args))
+
+#undef NOD_BPF_EXACT_AUTOFILL_TAIL_PROG
+#undef NOD_BPF_EXACT_TAIL_PROG
+
+NOD_BPF_ENTER_TAIL_PROG(tail_enter_sys_autofill,
+	unsigned short event_type = nod_bpf_event_type_from_syscall(args->id);
+	if(event_type == NODE_SYSCALL_EXIT || event_type == NODE_SYSCALL_EXIT_GROUP) {
+		nod_bpf_count_seen();
+		nod_bpf_emit_autofill_enter_event(event_type, args);
+	})
+
+#undef NOD_BPF_EXIT_TAIL_PROG
+#undef NOD_BPF_ENTER_TAIL_PROG
 
 SEC("tp_btf/sys_enter")
 int BPF_PROG(handle_sys_enter, struct pt_regs *regs, long id)
@@ -625,7 +833,14 @@ int BPF_PROG(handle_sys_enter, struct pt_regs *regs, long id)
 	args->args[4] = PT_REGS_PARM5_CORE_SYSCALL(regs);
 	args->args[5] = PT_REGS_PARM6_CORE_SYSCALL(regs);
 
-	return nod_bpf_dispatch_enter(args);
+	struct nod_bpf_syscall_dispatch dispatch = {};
+	if(!nod_bpf_lookup_syscall_dispatch(id, &dispatch)) {
+		return 0;
+	}
+
+	bpf_tail_call(ctx, &sys_enter_filler_tail_table, dispatch.filler);
+	nod_bpf_count_skipped();
+	return 0;
 }
 
 SEC("tp_btf/sys_exit")
@@ -661,11 +876,14 @@ int BPF_PROG(handle_sys_exit, struct pt_regs *regs, long ret)
 	args->args[4] = PT_REGS_PARM5_CORE_SYSCALL(regs);
 	args->args[5] = PT_REGS_PARM6_CORE_SYSCALL(regs);
 
-	if(nod_bpf_dispatch_exit_fast_getids(args)) {
+	struct nod_bpf_syscall_dispatch dispatch = {};
+	if(!nod_bpf_lookup_syscall_dispatch(args->id, &dispatch)) {
 		return 0;
 	}
 
-	return nod_bpf_dispatch_exit(args);
+	bpf_tail_call(ctx, &sys_exit_filler_tail_table, dispatch.filler);
+	nod_bpf_count_skipped();
+	return 0;
 }
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";

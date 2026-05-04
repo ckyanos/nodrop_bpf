@@ -197,6 +197,7 @@ static __always_inline int nod_bpf_builder_push_user_str(struct nod_bpf_event_bu
 						    const char *ptr)
 {
 	long copied;
+	unsigned int stored_len;
 	unsigned int off;
 	unsigned int max_copy;
 	unsigned int idx;
@@ -224,7 +225,7 @@ static __always_inline int nod_bpf_builder_push_user_str(struct nod_bpf_event_bu
 					 ptr);
 	if(copied < 0) {
 		static const char invalid[] = "(INVAL)";
-		unsigned int invalid_len = sizeof(invalid);
+		unsigned int invalid_len = sizeof(invalid) - 1;
 
 		if(off > builder->capacity ||
 		   off > NOD_BPF_BUILDER_MAX_PAYLOAD ||
@@ -247,12 +248,16 @@ static __always_inline int nod_bpf_builder_push_user_str(struct nod_bpf_event_bu
 		return 0;
 	}
 
+	stored_len = (unsigned int)copied;
+	if(stored_len > 0) {
+		stored_len--;
+	}
 	idx = builder->curarg;
 	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
 		return -1;
 	}
-	builder->lengths[idx] = (unsigned short)copied;
-	builder->payload_off = off + (unsigned int)copied;
+	builder->lengths[idx] = (unsigned short)stored_len;
+	builder->payload_off = off + stored_len;
 	builder->curarg = idx + 1;
 	return 0;
 }

@@ -1,11 +1,10 @@
 #include "event_table.h"
 
-#include <ctype.h>
 #include <stddef.h>
-#include <string.h>
 
 #include "../common/event_param_defs.h"
 #include "../common/event_table_defs.h"
+#include "../common/nodrop_event_info_table.h"
 #include "../common/shared_defs.h"
 
 static const struct nod_user_event_param_desc g_default_params[NOD_BPF_MAX_EVENT_PARAMS] = {
@@ -70,77 +69,23 @@ static const struct nod_user_param_override g_user_param_overrides[] = {
 
 #undef NOD_USER_PARAM_OVERRIDE
 
-#define NOD_USER_EVENT_ROW(evt, np)                                             \
-	{                                                                        \
-		.event_type = (uint16_t)(evt),                                   \
-		.event_token = #evt,                                             \
-		.event_name = NULL,                                              \
-		.nparams = (uint16_t)(np),                                       \
-		.category = 0,                                                   \
-		.flags = 0,                                                      \
-		.params = g_default_params,                                      \
-	},
-
-static const struct nod_user_event_info g_user_event_table[] = {
-	NOD_EVENT_NPARAMS_TABLE(NOD_USER_EVENT_ROW)
-};
-
-#undef NOD_USER_EVENT_ROW
-
 static const struct nod_user_event_info *nod_find_event_info(uint16_t event_type)
 {
-	size_t i;
+	const struct nod_bpf_event_info *info = nod_bpf_event_info_get(event_type);
+	static __thread struct nod_user_event_info user_info;
 
-	for(i = 0; i < sizeof(g_user_event_table) / sizeof(g_user_event_table[0]); ++i) {
-		if(g_user_event_table[i].event_type == event_type) {
-			return &g_user_event_table[i];
-		}
-	}
-	return NULL;
-}
-
-static const char *nod_render_event_name(const char *token)
-{
-	static __thread char buf[64];
-	const char *src = token;
-	size_t len;
-	size_t wi = 0;
-
-	if(!src) {
-		return "syscall";
-	}
-	if(strcmp(token, "NODE_SOCKET_ACCEPT4_5") == 0) {
-		return "accept";
-	}
-	if(strcmp(token, "NODE_SYSCALL_EPOLLWAIT") == 0) {
-		return "epoll_wait";
-	}
-	if(strcmp(token, "NODE_GENERIC") == 0) {
-		return "syscall";
+	if(!info) {
+		return NULL;
 	}
 
-	if(strncmp(src, "NODE_SYSCALL_", 13) == 0) {
-		src += 13;
-	} else if(strncmp(src, "NODE_SOCKET_", 12) == 0) {
-		src += 12;
-	}
-
-	len = strlen(src);
-	while(len > 0 && src[len - 1] >= '0' && src[len - 1] <= '9') {
-		--len;
-	}
-	if(len > 0 && src[len - 1] == '_') {
-		--len;
-	}
-
-	for(size_t i = 0; i < len && wi + 1 < sizeof(buf); ++i) {
-		buf[wi++] = (char)tolower((unsigned char)src[i]);
-	}
-	buf[wi] = '\0';
-	if(buf[0] == '\0') {
-		return token;
-	}
-	return buf;
+	user_info.event_type = event_type;
+	user_info.event_token = NULL;
+	user_info.event_name = info->name;
+	user_info.nparams = info->nparams;
+	user_info.category = info->category;
+	user_info.flags = info->flags;
+	user_info.params = g_default_params;
+	return &user_info;
 }
 
 const struct nod_user_event_info *nod_user_event_info_get(uint16_t event_type)
@@ -155,7 +100,7 @@ const char *nod_user_event_name(uint16_t event_type)
 	if(!info) {
 		return "syscall";
 	}
-	return nod_render_event_name(info->event_token);
+	return info->event_name ? info->event_name : "syscall";
 }
 
 unsigned int nod_user_event_expected_nparams(uint16_t event_type)

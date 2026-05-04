@@ -1,6 +1,7 @@
 #ifndef NODROP_BPF_EVENT_ABI_H_
 #define NODROP_BPF_EVENT_ABI_H_
 
+#include "../common/event_table_defs.h"
 #include "event_table.h"
 
 enum nod_bpf_autofill_source {
@@ -14,6 +15,7 @@ enum nod_bpf_autofill_width {
 	NOD_BPF_AUTOFILL_U32 = 2,
 	NOD_BPF_AUTOFILL_S64 = 3,
 	NOD_BPF_AUTOFILL_U64 = 4,
+	NOD_BPF_AUTOFILL_STR = 5,
 };
 
 struct nod_bpf_autofill_spec {
@@ -43,6 +45,7 @@ static __always_inline bool nod_bpf_event_autofill_lookup(unsigned short event_t
 #define NOD_BPF_AUTOFILL_WIDTH_U32 NOD_BPF_AUTOFILL_U32
 #define NOD_BPF_AUTOFILL_WIDTH_S64 NOD_BPF_AUTOFILL_S64
 #define NOD_BPF_AUTOFILL_WIDTH_U64 NOD_BPF_AUTOFILL_U64
+#define NOD_BPF_AUTOFILL_WIDTH_STR NOD_BPF_AUTOFILL_STR
 #define NOD_BPF_AUTOFILL_IF(evt, idx, src, val, width_name) \
 	if(event_type == (unsigned short)(evt) && param_index == (unsigned int)(idx)) { \
 		spec->source = NOD_BPF_AUTOFILL_SOURCE_##src; \
@@ -57,6 +60,7 @@ static __always_inline bool nod_bpf_event_autofill_lookup(unsigned short event_t
 #undef NOD_BPF_AUTOFILL_WIDTH_S64
 #undef NOD_BPF_AUTOFILL_WIDTH_U32
 #undef NOD_BPF_AUTOFILL_WIDTH_S32
+#undef NOD_BPF_AUTOFILL_WIDTH_STR
 #undef NOD_BPF_AUTOFILL_SOURCE_DEFAULT
 #undef NOD_BPF_AUTOFILL_SOURCE_RET
 #undef NOD_BPF_AUTOFILL_SOURCE_ARG

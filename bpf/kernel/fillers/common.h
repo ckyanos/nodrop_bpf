@@ -3,12 +3,6 @@
 
 #include "../filler_helpers.h"
 
-/*
- * Shared filler entry points live here as we migrate syscall groups out of the
- * old kernel module. Group-specific headers in this directory will build on the
- * helpers declared above.
- */
-
 static __always_inline int
 nod_bpf_autofill_push_value(struct nod_bpf_event_builder *builder,
 			    const struct nod_bpf_autofill_spec *spec,
@@ -47,6 +41,8 @@ nod_bpf_autofill_push_value(struct nod_bpf_event_builder *builder,
 		return nod_bpf_builder_push_s64(builder, (long long)raw);
 	case NOD_BPF_AUTOFILL_U64:
 		return nod_bpf_builder_push_u64(builder, raw);
+	case NOD_BPF_AUTOFILL_STR:
+		return nod_bpf_builder_push_user_str(builder, (const char *)raw);
 	default:
 		return -1;
 	}
@@ -86,6 +82,16 @@ nod_bpf_emit_autofill_event(unsigned short event_type,
 	do { if(!sys_args || nod_bpf_builder_push_u64(&builder, (unsigned long long)sys_args[(idx)]) < 0) goto drop; } while(0)
 #define NOD_BPF_PUSH_RET_S64() \
 	do { if(nod_bpf_builder_push_s64(&builder, (long long)ret) < 0) goto drop; } while(0)
+#define NOD_BPF_PUSH_AUTOFILL_PARAM(idx) \
+	do { \
+		struct nod_bpf_autofill_spec spec = {}; \
+		if(nargs > (idx)) { \
+			if(!nod_bpf_event_autofill_lookup(event_type, (idx), &spec) || \
+			   nod_bpf_autofill_push_value(&builder, &spec, sys_args, ret) < 0) { \
+				goto drop; \
+			} \
+		} \
+	} while(0)
 
 	switch(event_type) {
 	case NODE_SYSCALL_CLOSE:
@@ -165,7 +171,15 @@ nod_bpf_emit_autofill_event(unsigned short event_type,
 		NOD_BPF_PUSH_RET_S64();
 		break;
 	default:
-		goto drop;
+		NOD_BPF_PUSH_AUTOFILL_PARAM(0);
+		NOD_BPF_PUSH_AUTOFILL_PARAM(1);
+		NOD_BPF_PUSH_AUTOFILL_PARAM(2);
+		NOD_BPF_PUSH_AUTOFILL_PARAM(3);
+		NOD_BPF_PUSH_AUTOFILL_PARAM(4);
+		NOD_BPF_PUSH_AUTOFILL_PARAM(5);
+		NOD_BPF_PUSH_AUTOFILL_PARAM(6);
+		NOD_BPF_PUSH_AUTOFILL_PARAM(7);
+		break;
 	}
 
 	if(nod_bpf_builder_emit(&builder) < 0) {
@@ -179,6 +193,7 @@ drop:
 	return -1;
 
 #undef NOD_BPF_PUSH_RET_S64
+#undef NOD_BPF_PUSH_AUTOFILL_PARAM
 #undef NOD_BPF_PUSH_ARG_U64
 #undef NOD_BPF_PUSH_ARG_S64
 #undef NOD_BPF_PUSH_ARG_U32
