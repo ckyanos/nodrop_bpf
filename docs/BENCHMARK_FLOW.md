@@ -1,74 +1,85 @@
-# Benchmark 流程说明
+# Benchmark Flow
 
-更新时间: 2026-04-24
+更新时间: 2026-05-06
 项目路径: `/root/nodrop_bpf`
+Sysdig 源码路径: `/root/sysdig`
 
-## 1. 目标
+## 1. 范围
 
-本文档用于固定当前 6.8 环境下的 benchmark 测试流程，便于后续重复对比:
+本文档固定当前 benchmark 对比流程，比较对象为:
 
-- `sysdig-kmod`
-- `sysdig-bpf`
-- `nodrop hybrid-full`
+- `sysdig-kmod`: `/root/sysdig` libscap kmod engine，使用 `scap.ko`。
+- `sysdig-bpf`: `/root/sysdig` libscap legacy BPF engine，使用 `driver/bpf/probe.o`。
+- `sysdig-modern-bpf`: `/root/sysdig` libscap modern BPF engine，使用 `scap-open --modern_bpf`。
+- `nodrop-ebpf-hybrid`: NoDrop BPF 采集和事件封装，kfunc 直传，`nodrop_hybrid` kmod/threadlet 数据面，上级 `monitor/` 用户态消费。
 
-当前重点不是跑全量业务 benchmark，而是先得到一张口径清楚、可重复的小表，用来观察 `eBPF -> kfunc -> kmod` 路径是否稳定。
+本轮 benchmark 必须是落盘测试。每个 collector 至少要证明:
 
-注意: 当前对比中的 `sysdig-kmod` / `sysdig-bpf` 使用 `/root/sysdig` 源码树构建出的 `scap-open` 和 driver，不再使用 Ubuntu 系统包里的 `/usr/bin/sysdig --bpf`。
+- 能启动采集。
+- 能运行同一个小 workload。
+- 能把采集到的目标事件写到磁盘文件。
+- 能解析落盘文件中目标事件。
+- 每个小阶段结束后删除大日志/大事件文件，只保留摘要和必要小样本。
 
-## 2. 当前测试脚本
+当前 NoDrop 架构边界是:
 
-脚本:
-
-```bash
-/root/nodrop_bpf/scripts/tests/kfunc_sysdig_compare_bench.py
+```text
+eBPF 采集和事件封装
+  -> kfunc 直传
+  -> nodrop_hybrid kmod/threadlet 数据面
+  -> 上级 monitor/ 用户态 monitor
+  -> /tmp/nodrop/*.buf
 ```
 
-默认输出目录:
+`bpf/user/monitor_compat` 不是生产的 kmod-to-monitor consumer，只是兼容解析和自测辅助。
+
+## 2. 安全约束
+
+默认 benchmark 流程不得卸载 `nodrop_hybrid`。之前出现过断连/kdump，模块卸载属于维护窗口动作，不是 benchmark cleanup 动作。
+
+默认允许:
+
+- 构建 `/root/sysdig` 和 `/root/nodrop_bpf`。
+- 运行短采集和短落盘检查。
+- 启停用户态 benchmark workload。
+- 查看 `/tmp/nodrop`、`lsmod`、进程状态和 `dmesg`。
+- 删除本轮 benchmark 自己创建的 per-run 大文件。
+
+默认禁止:
+
+- `rmmod nodrop_hybrid`
+- benchmark cleanup 中重载 NoDrop hybrid module
+- 删除无关的 `/tmp/nodrop/*.buf`
+- 删除非本轮 benchmark 目录下的文件
+- 短烟测通过前运行长压力测试
+
+`sysdig-kmod` 可能需要插入 sysdig 的 `scap.ko`，这和 NoDrop 模块是两件事，必须记录到运行日志。任何 live driver/BPF 运行后都必须检查 `dmesg`。
+
+磁盘保护规则:
+
+- 每个 mode 使用独立目录: `bench/<run>/logs/<stage>/<mode>/`。
+- 每个 mode 结束后立即运行 `du -sh` 记录目录大小。
+- 默认只保留:
+  - `summary.env`
+  - `stdout.head.log`
+  - `stderr.tail.log`
+  - `sample.events.log`
+  - `dmesg.delta.log`
+- 默认删除:
+  - 大 `.scap`
+  - 大 `.buf`
+  - 完整大 `events.log`
+  - workload 产生的临时大文件
+- 如果需要保留完整事件文件，必须显式设置 `KEEP_EVENT_LOGS=1`，并先确认 `df -h /root /tmp`。
+- 每个小阶段完成后必须记录一次 `df -h /root /tmp`。
+
+## 3. 构建输入
+
+从 `/root/sysdig` 源码构建:
 
 ```bash
-/root/nodrop_bpf/bench/kfunc_sysdig_compare_<timestamp>/
-```
-
-输出文件:
-
-- `raw_runs.csv`: 每一轮原始数据。
-- `summary.csv`: 按 collector 聚合后的 CSV。
-- `summary.md`: 便于直接阅读/粘贴的 Markdown 表格。
-- `compact_metrics.csv`: 正式对比口径，字段对齐 `compact_seen_compare.csv`。
-- `compact_metrics.md`: 正式对比口径的 Markdown 表格。
-- `compact_seen_compare_like.csv`: 接近仓库根目录 `compact_seen_compare.csv` 的扩展表，含吞吐字段。
-- `compact_seen_compare_like.md`: 上述扩展表的 Markdown 版本。
-- `logs/<workload>/<mode>_runN/`: 每个小项的落盘日志目录。
-
-## 3. 测试前准备
-
-确认 nodrop eBPF/kmodule 已构建:
-
-```bash
-cd /root/nodrop_bpf
-make -C build bpf -j$(nproc)
-```
-
-确认 hybrid module BTF 可生成:
-
-```bash
-ln -sf /sys/kernel/btf/vmlinux /usr/src/linux-headers-$(uname -r)/vmlinux
-```
-
-确认 sysdig 可用:
-
-```bash
-ls -l /root/sysdig/build-nodrop-bench/libscap/examples/01-open/scap-open
-ls -l /root/sysdig/build-nodrop-bench/driver/scap.ko
-ls -l /root/sysdig/build-nodrop-bench/driver/bpf/probe.o
-```
-
-如 `/root/sysdig` 尚未构建:
-
-```bash
-python3 -m pip install --user 'cmake>=3.24,<3.30'
-
-/root/.local/bin/cmake -S /root/sysdig -B /root/sysdig/build-nodrop-bench \
+cd /root/sysdig
+cmake -S /root/sysdig -B /root/sysdig/build-nodrop-bench \
   -DUSE_BUNDLED_DEPS=ON \
   -DBUILD_LIBSCAP_GVISOR=OFF \
   -DCREATE_TEST_TARGETS=OFF \
@@ -80,574 +91,327 @@ python3 -m pip install --user 'cmake>=3.24,<3.30'
   -DMODERN_BPFTOOL_EXE=/usr/sbin/bpftool \
   -DCMAKE_BUILD_TYPE=Release
 
-/root/.local/bin/cmake --build /root/sysdig/build-nodrop-bench \
-  --target scap-open driver ProbeSkeleton -j$(nproc)
+cmake --build /root/sysdig/build-nodrop-bench \
+  --target scap-open sinsp-example driver ProbeSkeleton -j"$(nproc)"
 
 CLANG=clang-18 LLC=llc-18 DEBUG= \
-  /root/.local/bin/cmake --build /root/sysdig/build-nodrop-bench \
-  --target bpf -j$(nproc)
+  cmake --build /root/sysdig/build-nodrop-bench --target bpf -j"$(nproc)"
 ```
 
-Ubuntu 系统包 `sysdig 0.27.1` 的 `--bpf` 路径在 kernel `6.8.0-101-generic` 上不可作为本轮对比依据。已观察到的问题包括:
-
-- 缺少 `sysdig-probe-loader`。
-- 缺少 `/root/.sysdig/sysdig-probe-bpf.o`。
-- 从 `/usr/src/sysdig-0.27.1/bpf` 编译 probe 时，6.8 headers 下存在 `mm->rss_stat.count[member]` 结构兼容问题。
-
-因此，本轮 `sysdig-bpf` 使用 `/root/sysdig/build-nodrop-bench/driver/bpf/probe.o`。
-
-## 4. 当前默认 workloads
-
-默认跑三类 workload:
-
-| workload | 工具 | 默认参数 | 吞吐口径 |
-| --- | --- | --- | --- |
-| `io_super_producer_6s` | `/root/nodrop_bpf/scripts/tests/bpf_super_producer.sh` | `6 4 4096 1` | `loops/sec` |
-| `nginx_wrk_6s` | nginx + wrk | `wrk -t 4 -c 200 -d 6s http://127.0.0.1:8089/test.html` | `requests/sec` |
-| `redis_benchmark_300k` | redis-server + redis-benchmark | `redis-benchmark -q -n 300000 -c 100 -t get,set` | `requests/sec` |
-
-二进制路径:
+必须存在的 sysdig 产物:
 
 ```bash
-ls -l /root/nodrop_bpf/benchmark/nginx/nginx_/sbin/nginx
-ls -l /root/nodrop_bpf/benchmark/nginx/wrk_/wrk
-ls -l /root/nodrop_bpf/benchmark/redis/redis_/src/redis-server
-ls -l /root/nodrop_bpf/benchmark/redis/redis_/src/redis-benchmark
-ls -l /root/nodrop_bpf/benchmark/redis/memtier_/memtier_benchmark
+/root/sysdig/build-nodrop-bench/libscap/examples/01-open/scap-open
+/root/sysdig/build-nodrop-bench/libsinsp/examples/sinsp-example
+/root/sysdig/build-nodrop-bench/driver/scap.ko
+/root/sysdig/build-nodrop-bench/driver/bpf/probe.o
+/root/sysdig/build-nodrop-bench/skel_dir/bpf_probe.skel.h
 ```
 
-nginx 当前安装在 `/root/nodrop_bpf/benchmark/nginx/nginx_`，监听 `8089`。由于测试页面位于 `/root/nodrop_bpf` 下，runner 使用 `nginx -g 'user root;'` 启动，避免 worker 降权后无法读取 `/root/.../html/test.html`。
-
-原始 IO workload:
-
-```bash
-/root/nodrop_bpf/scripts/tests/bpf_super_producer.sh 6 4 4096 1
-```
-
-含义:
-
-- 运行 6 秒。
-- 4 个 worker。
-- 每次写/读 4096 bytes。
-- 每轮 `dd` 写入 1 个 block。
-
-该 workload 主要用于制造稳定的文件 I/O syscall 事件。
-
-## 5. 标准运行命令
-
-运行三种 collector、三类 workload，每个组合 3 轮:
+构建 NoDrop BPF:
 
 ```bash
 cd /root/nodrop_bpf
-./scripts/tests/kfunc_sysdig_compare_bench.py
+cmake --build build --target bpf -j"$(nproc)"
 ```
 
-显式指定参数示例:
+NoDrop benchmark 前置检查:
 
 ```bash
-./scripts/tests/kfunc_sysdig_compare_bench.py \
-  --repeats 3 \
-  --workload-sec 6 \
-  --capture-sec 8 \
-  --workloads io_super_producer_6s,nginx_wrk_6s,redis_benchmark_300k \
-  --producer /root/nodrop_bpf/scripts/tests/bpf_super_producer.sh \
-  --nginx-bin /root/nodrop_bpf/benchmark/nginx/nginx_/sbin/nginx \
-  --wrk-bin /root/nodrop_bpf/benchmark/nginx/wrk_/wrk \
-  --redis-server /root/nodrop_bpf/benchmark/redis/redis_/src/redis-server \
-  --redis-benchmark /root/nodrop_bpf/benchmark/redis/redis_/src/redis-benchmark \
-  --redis-requests 300000 \
-  --scap-open /root/sysdig/build-nodrop-bench/libscap/examples/01-open/scap-open \
-  --scap-ko /root/sysdig/build-nodrop-bench/driver/scap.ko \
-  --scap-bpf-probe /root/sysdig/build-nodrop-bench/driver/bpf/probe.o \
-  --nodrop-bin /root/nodrop_bpf/build/bpf_framework/nodrop \
-  --nodrop-hybrid-ko /root/nodrop_bpf/build/bpf_framework/lkm_kmodule/src/nodrop_hybrid.ko
+python3 scripts/nodrop_bpf_active_check.py
+python3 scripts/nodrop_bpf_table_check.py
+lsmod | rg 'nodrop|scap|sysdig' || true
+dmesg --ctime | tail -200
 ```
 
-## 5.1 日志落盘与清理约束
+## 4. Sysdig 三种采集源和落盘方式
 
-benchmark 运行时必须有可追溯日志，但不能无限保留大事件文件。
+三种 sysdig 模式统一使用 `/root/sysdig` 构建产物，确保 userspace 解析和统计输出来自同一份源码。
 
-默认策略:
-
-- 每个小项，即 `workload + mode + run`，都会创建独立目录:
+启动可用性检查使用 `scap-open`:
 
 ```bash
-/root/nodrop_bpf/bench/<run>/logs/<workload>/<mode>_runN/
+# sysdig-kmod
+insmod /root/sysdig/build-nodrop-bench/driver/scap.ko
+/root/sysdig/build-nodrop-bench/libscap/examples/01-open/scap-open --kmod
+
+# sysdig-bpf
+/root/sysdig/build-nodrop-bench/libscap/examples/01-open/scap-open \
+  --bpf /root/sysdig/build-nodrop-bench/driver/bpf/probe.o
+
+# sysdig-modern-bpf
+/root/sysdig/build-nodrop-bench/libscap/examples/01-open/scap-open --modern_bpf
 ```
 
-- `sysdig-kmod` / `sysdig-bpf` 当前使用 `scap-open`，会保留:
-  - `scap-open.stdout.log`
-  - `scap-open.stderr.log`
-- `hybrid-full` 使用 `nodrop_hybrid_ctl start/status/stop`，会保留:
-  - `hybrid_collector.log`
-  - `hybrid_stats.env`
-- 可能写爆磁盘的大事件文件默认不保留，每个小项结束后立即清理:
-  - sysdig fallback 生成的 `*.scap`
-  - nodrop classic/hybrid output dir 中的 `*.buf`
-  - `/tmp/nodrop_bpf/*.buf`
-- 只有显式加 `--keep-event-logs` 时才保留大事件文件。正式 benchmark 默认不要加这个参数。
+`scap-open --modern_bpf` 不需要 probe path；modern BPF engine 使用同一 build 生成的 skeleton。
+
+落盘测试使用 `sinsp-example`，把目标事件写入 per-mode `events.log`:
+
+```bash
+FILTER='proc.name=echo and evt.type=write'
+FIELDS='*%evt.num %evt.time %evt.type %proc.name %evt.args'
+SINSP=/root/sysdig/build-nodrop-bench/libsinsp/examples/sinsp-example
+PROBE=/root/sysdig/build-nodrop-bench/driver/bpf/probe.o
+SCAP_KO=/root/sysdig/build-nodrop-bench/driver/scap.ko
+
+# sysdig-kmod 文本落盘
+env KERNEL_MODULE="${SCAP_KO}" "${SINSP}" \
+  -k -f "${FILTER}" -n 1 -o "${FIELDS}" \
+  > logs/sysdig-kmod/events.log 2> logs/sysdig-kmod/stderr.log
+
+# sysdig-bpf 文本落盘
+"${SINSP}" \
+  -b "${PROBE}" -f "${FILTER}" -n 1 -o "${FIELDS}" \
+  > logs/sysdig-bpf/events.log 2> logs/sysdig-bpf/stderr.log
+
+# sysdig-modern-bpf 文本落盘
+"${SINSP}" \
+  -m -f "${FILTER}" -n 1 -o "${FIELDS}" \
+  > logs/sysdig-modern-bpf/events.log 2> logs/sysdig-modern-bpf/stderr.log
+```
 
 注意:
 
-- `scap-open` 没有写 `.scap` 文件的选项；它的 per-run stdout/stderr 会被保存为小日志。
-- hybrid-full 主链路是 `eBPF -> kfunc -> kmod`，userspace 只保留控制/统计日志，不搬运完整事件数据。
-- 如果后续改成 sysdig CLI `-w file.scap` 或 nodrop classic 输出事件文件，必须仍然遵守“每个小项结束立即清理大日志”的规则。
+- 当前 `/root/sysdig` 这份源码树没有构建出 `sysdig` CLI，`scap-open` 也没有 `-w file.scap` 写文件选项。
+- 因此当前 sysdig 三模式落盘测试以 `sinsp-example` 文本事件落盘为准。
+- 如果后续补齐 `sysdig` CLI，`.scap` 落盘可作为增强测试，但必须仍遵守每阶段删除大文件的规则。
+- `sinsp-example -k` 可通过 `KERNEL_MODULE=/root/sysdig/.../scap.ko` 插入并退出时卸载 sysdig `scap` 模块；这不涉及 `nodrop_hybrid`。
 
-## 6. 表格字段口径
+短自动检查流程:
 
-正式对比表以 `compact_metrics.csv` 为准，字段固定为:
+1. 启动一种 `scap-open` 模式。
+2. 等到启动成功输出。
+3. 运行一个小 workload。
+4. 向 `scap-open` 发送 `SIGINT`。
+5. 解析启动状态、`n_evts`、`n_drops` 和 `n_drops_buffer_total`。
+6. 使用同一种 engine 的 `sinsp-example` 做文本事件落盘。
+7. 确认 `events.log` 非空且包含目标事件。
+8. 提取 `sample.events.log` 后删除完整 `events.log`，除非 `KEEP_EVENT_LOGS=1`。
 
-| 字段 | 含义 |
-| --- | --- |
-| `tool` | 工具族，当前为 `sysdig` 或 `nodrop_ebpf`。 |
-| `mode` | 采集模式，当前为 `kmod`、`bpf`、`hybrid_full`。 |
-| `workload` | workload 名称，当前为 `io_super_producer_6s`、`nginx_wrk_6s`、`redis_benchmark_300k`。 |
-| `ebpf_seen` | eBPF 侧看到的事件数；sysdig 行为空，nodrop hybrid 行使用 hybrid 采集侧 seen 口径。 |
-| `driver_seen` | driver/kmod 侧看到的事件数。 |
-| `userspace_success` | userspace 成功收到或 collector 成功捕获的事件数。 |
-| `success_gap` | `driver_seen - userspace_success`，用于观察未成功交付/未成功捕获的差值。 |
-| `gap_rate` | `success_gap / driver_seen`。 |
-| `dropped_total` | collector 明确上报的 drop counter；这是自报 drop，不等价于 end-to-end loss。 |
-| `capture_success_ratio` | `userspace_success / driver_seen`。 |
+## 5. NoDrop Hybrid 模式
 
-`compact_metrics.csv` 字段参考仓库根目录的 `compact_seen_compare.csv`，并额外保留 `success_gap/gap_rate`。读取 sysdig 结果时不要只看 `dropped_total`，因为 sysdig/scap 的 `n_drops` 不一定覆盖 skip/filter/filler 非 success 等所有未进入 userspace success 的路径。
+NoDrop under test 不是集中式 userspace audit 路径，而是分布式上下文:
 
-sysdig/scap-open 的 `dropped_total` 口径:
+- eBPF 负责事件选择、参数采集和 NoDrop 事件封装。
+- kfunc 将封装后的事件片段直传给 `nodrop_hybrid`。
+- kmod/threadlet 负责数据面和 buffer。
+- 上级 `monitor/` 消费 buffer 并写 `/tmp/nodrop/*.buf`。
 
-- 当前 benchmark 的 sysdig 行来自 `/root/sysdig/build-nodrop-bench/libscap/examples/01-open/scap-open`。
-- runner 解析的是 scap-open 输出中的 `[1] n_drops`。
-- `n_drops` 是 sysdig driver/libscap 的 kernel-side drop counter，不是“workload 理论 syscall 总量 - userspace success”。
-- kmod 下 `n_drops = n_drops_buffer + n_drops_page_faults`；bpf 下 `n_drops = n_drops_buffer + n_drops_scratch_map + n_drops_page_faults + n_drops_bug`。
-- 因此 `dropped_total=0` 只能说明 sysdig 已经计入 `n_evts` 的事件没有发生这些 driver 统计到的 drop，不代表所有 workload 产生的系统事件都被捕获。
-- 如果事件在 sysdig 采集策略、事件兴趣集合、内核/BPF 分支、过滤或 stop 窗口之前就没有进入 `n_evts`，它不会体现在 `n_drops` 中。
-- 所以 sysdig 行需要同时看 `driver_seen`、`userspace_success`、`success_gap`、`gap_rate`。其中 `success_gap = driver_seen - userspace_success` 是本 benchmark 对“driver 已见但 userspace 未成功返回”的补充观察。
+正式 benchmark 前先跑短 smoke:
 
-hybrid-full 的 benchmark runner 使用 `nodrop_hybrid_ctl start/status/stop` 采集指标。2026-04-25 起，hybrid 行以 stop 后写入 `hybrid_stats.env` 的 `tag=nodrop-final` 为准，而不是运行中 `status --json` 快照。
+```bash
+scripts/tests/hybrid_strict_helloworld_buf_smoke.sh
+scripts/tests/hybrid_open_read_write_smoke.sh
+```
 
-- `ebpf_seen` 来自 final stats 的 `seen`，即 eBPF 采集侧最终 seen。
-- `driver_seen` 在 compact 兼容表中对 hybrid-full 填 final `seen`，避免把 kmod 运行中快照和 eBPF final stats 混用。
-- `userspace_success` 在 compact 兼容表中对 hybrid-full 填 final `emitted`；这里的 userspace 只是为了对齐表头，不代表 hybrid-full 把完整事件搬运到 userspace。
-- `success_gap = seen - emitted = dropped + skipped + isolated`。
-- `dropped_total` 只表示 final `dropped`，不包含 `skipped`/`isolated`。
-- runner 额外输出 `hybrid_final_metrics.csv` / `hybrid_final_metrics.md`，用于查看准确 hybrid 口径和 drop 归因。
-- runner 额外输出 `final_metrics_full.csv` / `final_metrics_full.md`，用于最终整理。该表包含正式对比指标和 hybrid 细分指标。
+这些 smoke 要求 `nodrop_hybrid` 已经加载；脚本自身不得插入或卸载模块。
 
-最终整理表字段:
+NoDrop 落盘测试以 `/tmp/nodrop/*.buf` 为准。每个 NoDrop 小阶段必须:
 
-| 字段 | 含义 |
-| --- | --- |
-| `tool` | 工具族。 |
-| `mode` | 采集模式。 |
-| `workload` | workload 名称。 |
-| `run` | 第几轮。 |
-| `throughput_per_sec` | workload 吞吐。 |
-| `throughput_metric` | workload 吞吐单位，当前为 `requests/sec` 或 `loops/sec`。 |
-| `ebpf_seen` | eBPF 侧看到的事件数；sysdig 行为空。 |
-| `driver_seen` | 对 sysdig 是 driver seen；对 hybrid-full 使用 final `seen`。 |
-| `userspace_success` | 对 sysdig 是 userspace success；对 hybrid-full 使用 final `emitted`。 |
-| `dropped_total` | 明确 drop counter；对 hybrid-full 是 final `dropped`。 |
-| `capture_success_ratio` | `userspace_success / driver_seen`。 |
-| `success_gap` | `driver_seen - userspace_success`。 |
-| `gap_rate` | `success_gap / driver_seen`。 |
-| `hybrid_seen` | hybrid final `seen`。 |
-| `hybrid_emitted` | hybrid final `emitted`。 |
-| `hybrid_dropped` | hybrid final `dropped`。 |
-| `hybrid_skipped` | hybrid final `skipped`。 |
-| `hybrid_isolated` | hybrid final `isolated`。 |
-| `hybrid_loss_total` | hybrid final `seen - emitted`。 |
-| `drop_build_fail` | hybrid 事件构造/filler 失败。 |
-| `drop_submit_enospc` | hybrid kfunc submit 返回 ENOSPC。 |
-| `drop_submit_not_ready` | hybrid submit/kfunc 非 ENOSPC not-ready 类失败。 |
-| `drop_output_full` | 非 hybrid 输出 buffer full 类失败；hybrid-full 中应为 0。 |
-| `fallback_exit_regs` | hybrid exit 侧在 `inflight_*` 缺失时，使用 `sys_exit` 的 `pt_regs` 参数完成降级封装的次数。 |
+1. 在启动采集前创建 marker 文件。
+2. 只统计 marker 之后生成的 `.buf`。
+3. 验证新 `.buf` 非空。
+4. 验证目标 workload 事件存在。
+5. 复制最多一个小样本到 `sample.events.log` 或 `sample.buf.txt`。
+6. 记录新 `.buf` 的文件名、大小和总大小。
+7. 默认删除本轮新生成的 `.buf`；如需保留，必须设置 `KEEP_EVENT_LOGS=1` 并确认磁盘空间。
 
-`raw_runs.csv` 仍保留调试字段:
+## 6. 指标口径
 
-- `run`: 第几轮。
-- `status`: `ok` 或 `fail`。
-- `workload_units`: workload 自身完成的单位数，IO 为 loops，nginx/redis 为 requests。
-- `throughput_per_sec`: 每秒吞吐。
-- `throughput_metric`: 吞吐单位，当前为 `loops/sec` 或 `requests/sec`。
-- `success`: runner 内部字段，等价于正式口径里的 `userspace_success`。
+Sysdig 行:
+
+- `driver_seen`: `scap-open` 的 `n_evts`。
+- `userspace_success`: `scap-next`/统计输出中的成功事件数。
+- `dropped_total`: `scap-open` 的 `n_drops`。
 - `success_gap`: `driver_seen - userspace_success`。
 - `gap_rate`: `success_gap / driver_seen`。
-- `dropped_ring_full`: ring/full 类 drop。
-- `dropped_not_ready`: not-ready 类 drop。
-- `error`: 失败原因。
 
-重要: `dropped_total` 不一定等于 `driver_seen - userspace_success`。
+NoDrop 行:
 
-对于 hybrid-full，最终 eBPF 统计应满足:
+- `ebpf_seen`: final eBPF `seen`。
+- `driver_seen`: compact 对比中使用 final eBPF `seen`。
+- `userspace_success`: final eBPF `emitted`。
+- `dropped_total`: final `dropped`。
+- `success_gap`: `seen - emitted`。
+- `gap_rate`: `success_gap / seen`。
+- `drop_build_fail`、`drop_submit_enospc`、`drop_submit_not_ready`、`drop_output_full`: NoDrop 专有归因字段。
 
-```text
-seen = emitted + dropped + skipped + isolated
-loss_total = seen - emitted
-loss_total = dropped + skipped + isolated
-```
+`fallback_exit_regs` 是历史兼容统计字段，不是当前 NoDrop BPF 路径里的有效补救机制，当前预期为 `0`。
 
-其中:
+任何名为 `relay_seen` 的字段都只是历史列名，不代表当前架构存在 relay。
 
-- `dropped`: 采集侧明确 drop，当前进一步拆成 `drop_build_fail`、`drop_submit_enospc`、`drop_submit_not_ready`、`drop_output_full`。
-- `skipped`: filler/事件策略明确跳过的事件，不应混同为 buffer drop。
-- `isolated`: isolated 计数。
+## 7. 四路落盘 benchmark 顺序
 
-阅读 benchmark 表时必须同时看:
-
-```text
-success_gap = driver_seen - userspace_success
-gap_rate = success_gap / driver_seen
-```
-
-脚本已经补充 `success_gap` 和 `gap_rate` 两列，避免只看 `dropped_total` 造成误读。hybrid-full 的精确解释优先看 `hybrid_final_metrics.csv`。
-
-## 7. 当前已知结果样例
-
-最近一次结果目录:
+阶段 0: 构建和环境检查。
 
 ```bash
-/root/nodrop_bpf/bench/kfunc_sysdig_compare_20260424_231936/
-```
-
-汇总:
-
-| mode | ok_runs | throughput_avg | throughput_median | seen_avg | success_avg | dropped_avg | capture_ratio_avg |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| sysdig-kmod | 3 | 611.11 | 651.17 | 4413371.67 | 4279649.67 | 0.00 | 0.969573 |
-| sysdig-bpf | 0 | N/A | N/A | N/A | N/A | N/A | N/A |
-| hybrid-full | 3 | 688.67 | 687.33 | 1732390.00 | 1721379.67 | 1.00 | 0.993651 |
-
-解释:
-
-- `hybrid-full` 不是全部丢失；本轮成功率约 `99.3651%`。
-- `dropped_avg=1` 只是明确 drop counter 的均值。
-- `seen_avg - success_avg` 约为 `11010`，这是当前需要继续归因的 success gap。
-- 上表来自旧的系统包 sysdig 尝试，其中 `sysdig-bpf` 环境不可运行，不进入成功均值。
-- 当前 `/root/sysdig` 环境已跑通短烟测，`sysdig-kmod` 和 `sysdig-bpf` 都能进入成功均值。
-
-`/root/sysdig` 环境短烟测结果:
-
-```bash
-./scripts/tests/kfunc_sysdig_compare_bench.py \
-  --repeats 1 \
-  --workload-sec 2 \
-  --capture-sec 4 \
-  --out-dir /root/nodrop_bpf/bench/kfunc_sysdig_env_smoke_20260424_2340
-```
-
-| mode | ok_runs | throughput_avg | seen_avg | success_avg | success_gap_avg | gap_rate_avg | dropped_avg | capture_ratio_avg |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| sysdig-kmod | 1 | 522.00 | 1263105.00 | 1261875.00 | 1230.00 | 0.000974 | 0.00 | 0.999026 |
-| sysdig-bpf | 1 | 549.00 | 1268013.00 | 1267047.00 | 966.00 | 0.000762 | 0.00 | 0.999238 |
-| hybrid-full | 1 | 697.00 | 662033.00 | 657793.00 | 4240.00 | 0.006405 | 1.00 | 0.993595 |
-
-三 workload 短烟测结果:
-
-```bash
-./scripts/tests/kfunc_sysdig_compare_bench.py \
-  --repeats 1 \
-  --workload-sec 2 \
-  --capture-sec 4 \
-  --redis-requests 10000 \
-  --nginx-wrk-connections 20 \
-  --nginx-wrk-threads 2 \
-  --workloads io_super_producer_6s,nginx_wrk_6s,redis_benchmark_300k \
-  --out-dir /root/nodrop_bpf/bench/kfunc_sysdig_three_workloads_smoke_20260424_235837
-```
-
-| mode | workload | ok_runs | throughput_avg | throughput_metric | seen_avg | success_avg | success_gap_avg | gap_rate_avg | dropped_avg | capture_ratio_avg |
-| --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| sysdig-kmod | io_super_producer_6s | 1 | 378.00 | loops/sec | 912747.00 | 911501.00 | 1246.00 | 0.001365 | 0.00 | 0.998635 |
-| sysdig-bpf | io_super_producer_6s | 1 | 560.50 | loops/sec | 1299686.00 | 1298620.00 | 1066.00 | 0.000820 | 0.00 | 0.999180 |
-| hybrid-full | io_super_producer_6s | 1 | 693.00 | loops/sec | 660412.00 | 656196.00 | 4216.00 | 0.006384 | 1.00 | 0.993616 |
-| sysdig-kmod | nginx_wrk_6s | 1 | 25932.13 | requests/sec | 2458216.00 | 2457759.00 | 457.00 | 0.000186 | 0.00 | 0.999814 |
-| sysdig-bpf | nginx_wrk_6s | 1 | 22045.08 | requests/sec | 2154776.00 | 2154289.00 | 487.00 | 0.000226 | 0.00 | 0.999774 |
-| hybrid-full | nginx_wrk_6s | 1 | 26216.52 | requests/sec | 1361245.00 | 1361190.00 | 55.00 | 0.000040 | 1.00 | 0.999960 |
-| sysdig-kmod | redis_benchmark_300k | 1 | 128734.11 | requests/sec | 255685.00 | 255258.00 | 427.00 | 0.001670 | 0.00 | 0.998330 |
-| sysdig-bpf | redis_benchmark_300k | 1 | 102631.58 | requests/sec | 214503.00 | 214209.00 | 294.00 | 0.001371 | 0.00 | 0.998629 |
-| hybrid-full | redis_benchmark_300k | 1 | 92167.85 | requests/sec | 213701.00 | 213651.00 | 50.00 | 0.000234 | 1.00 | 0.999766 |
-
-hybrid 指标专项检查:
-
-```bash
-./scripts/tests/kfunc_sysdig_compare_bench.py \
-  --repeats 1 \
-  --workload-sec 1 \
-  --capture-sec 3 \
-  --workloads redis_benchmark_300k \
-  --redis-requests 1000 \
-  --redis-clients 10 \
-  --hybrid-status-settle-sec 1 \
-  --out-dir /root/nodrop_bpf/bench/hybrid_metric_check_20260425_000807
-```
-
-`compact_metrics.csv` 中 hybrid 行:
-
-| tool | mode | workload | ebpf_seen | driver_seen | userspace_success | success_gap | gap_rate | dropped_total | capture_success_ratio |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| nodrop_ebpf | hybrid_full | redis_benchmark_300k | 57832.00 | 58175.00 | 57764.00 | 411.00 | 0.007065 | 8.00 | 0.992935 |
-
-三 workload 一轮 benchmark 结果:
-
-```bash
-./scripts/tests/kfunc_sysdig_compare_bench.py \
-  --repeats 1 \
-  --workload-sec 6 \
-  --capture-sec 8 \
-  --workloads io_super_producer_6s,nginx_wrk_6s,redis_benchmark_300k \
-  --redis-requests 300000 \
-  --redis-clients 100 \
-  --nginx-wrk-threads 4 \
-  --nginx-wrk-connections 200 \
-  --hybrid-status-settle-sec 2 \
-  --out-dir /root/nodrop_bpf/bench/kfunc_sysdig_1round_20260425_001106
-```
-
-`compact_metrics.csv`:
-
-| tool | mode | workload | ebpf_seen | driver_seen | userspace_success | success_gap | gap_rate | dropped_total | capture_success_ratio |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| sysdig | kmod | io_super_producer_6s |  | 4193807.00 | 4191804.00 | 2003.00 | 0.000478 | 0.00 | 0.999522 |
-| sysdig | bpf | io_super_producer_6s |  | 3888907.00 | 3887844.00 | 1063.00 | 0.000273 | 1.00 | 0.999727 |
-| nodrop_ebpf | hybrid_full | io_super_producer_6s | 1874821.00 | 1863455.00 | 1863084.00 | 371.00 | 0.000199 | 14.00 | 0.999801 |
-| sysdig | kmod | nginx_wrk_6s |  | 6919906.00 | 6919432.00 | 474.00 | 0.000068 | 0.00 | 0.999932 |
-| sysdig | bpf | nginx_wrk_6s |  | 6036520.00 | 6036144.00 | 376.00 | 0.000062 | 0.00 | 0.999938 |
-| nodrop_ebpf | hybrid_full | nginx_wrk_6s | 5157626.00 | 5157672.00 | 5157512.00 | 160.00 | 0.000031 | 15.00 | 0.999969 |
-| sysdig | kmod | redis_benchmark_300k |  | 5662564.00 | 5662323.00 | 241.00 | 0.000043 | 0.00 | 0.999957 |
-| sysdig | bpf | redis_benchmark_300k |  | 5726245.00 | 5725950.00 | 295.00 | 0.000052 | 0.00 | 0.999948 |
-| nodrop_ebpf | hybrid_full | redis_benchmark_300k | 5614556.00 | 5614563.00 | 5614476.00 | 87.00 | 0.000015 | 17.00 | 0.999985 |
-
-三 workload 大压力一轮 benchmark 结果:
-
-```bash
-./scripts/tests/kfunc_sysdig_compare_bench.py \
-  --repeats 1 \
-  --workload-sec 12 \
-  --capture-sec 16 \
-  --workloads io_super_producer_6s,nginx_wrk_6s,redis_benchmark_300k \
-  --producer-workers 32 \
-  --producer-block-size 4096 \
-  --producer-block-count 1 \
-  --nginx-wrk-threads 8 \
-  --nginx-wrk-connections 800 \
-  --redis-requests 1000000 \
-  --redis-clients 300 \
-  --hybrid-status-settle-sec 2 \
-  --out-dir /root/nodrop_bpf/bench/kfunc_sysdig_pressure_1round_20260425_010841
-```
-
-`compact_metrics.csv`:
-
-| tool | mode | workload | ebpf_seen | driver_seen | userspace_success | success_gap | gap_rate | dropped_total | capture_success_ratio |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| sysdig | kmod | io_super_producer_6s |  | 8695686.00 | 6539195.00 | 2156491.00 | 0.247996 | 2145433.00 | 0.752004 |
-| sysdig | bpf | io_super_producer_6s |  | 8414948.00 | 5929582.00 | 2485366.00 | 0.295351 | 2484259.00 | 0.704649 |
-| nodrop_ebpf | hybrid_full | io_super_producer_6s | 3616018.00 | 3594233.00 | 3593681.00 | 552.00 | 0.000154 | 19.00 | 0.999846 |
-| sysdig | kmod | nginx_wrk_6s |  | 11912390.00 | 11912087.00 | 303.00 | 0.000025 | 0.00 | 0.999975 |
-| sysdig | bpf | nginx_wrk_6s |  | 11139598.00 | 11137409.00 | 2189.00 | 0.000197 | 0.00 | 0.999803 |
-| nodrop_ebpf | hybrid_full | nginx_wrk_6s | 8768668.00 | 8769291.00 | 8768528.00 | 763.00 | 0.000087 | 20.00 | 0.999913 |
-| sysdig | kmod | redis_benchmark_300k |  | 18655941.00 | 18655879.00 | 62.00 | 0.000003 | 0.00 | 0.999997 |
-| sysdig | bpf | redis_benchmark_300k |  | 18884194.00 | 18883676.00 | 518.00 | 0.000027 | 0.00 | 0.999973 |
-| nodrop_ebpf | hybrid_full | redis_benchmark_300k | 18716498.00 | 18716485.00 | 18716243.00 | 242.00 | 0.000013 | 99.00 | 0.999987 |
-
-注意: 上面这份 `compact_metrics.csv` 是本轮运行时生成的原始 compact 表，其中 hybrid-full 行混用了 stop 前 `status --json` 快照和 final stats，不能用于做 hybrid 守恒校验。已补充修正版:
-
-```bash
-/root/nodrop_bpf/bench/kfunc_sysdig_pressure_1round_20260425_010841/compact_metrics_corrected.csv
-/root/nodrop_bpf/bench/kfunc_sysdig_pressure_1round_20260425_010841/compact_metrics_corrected.md
-/root/nodrop_bpf/bench/kfunc_sysdig_pressure_1round_20260425_010841/final_metrics_full.csv
-/root/nodrop_bpf/bench/kfunc_sysdig_pressure_1round_20260425_010841/final_metrics_full.md
-/root/nodrop_bpf/bench/kfunc_sysdig_pressure_1round_20260425_010841/hybrid_final_metrics.csv
-/root/nodrop_bpf/bench/kfunc_sysdig_pressure_1round_20260425_010841/hybrid_final_metrics.md
-```
-
-`hybrid_final_metrics.md`:
-
-| tool | mode | workload | run | seen | emitted | dropped | skipped | isolated | loss_total | emit_ratio | drop_build_fail | drop_submit_enospc | drop_submit_not_ready | drop_output_full |
-| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| nodrop_ebpf | hybrid_full | io_super_producer_6s | 1 | 3616670 | 3594310 | 40 | 22320 | 0 | 22360 | 0.993818 | 26 | 0 | 14 | 0 |
-| nodrop_ebpf | hybrid_full | nginx_wrk_6s | 1 | 8769532 | 8769368 | 42 | 122 | 0 | 164 | 0.999981 | 28 | 0 | 14 | 0 |
-| nodrop_ebpf | hybrid_full | redis_benchmark_300k | 1 | 18716842 | 18716565 | 119 | 158 | 0 | 277 | 0.999985 | 106 | 0 | 13 | 0 |
-
-本轮观察:
-
-- IO producer 压力下 sysdig drop 被明显放大: `sysdig-kmod dropped_total=2145433`，`sysdig-bpf dropped_total=2484259`。
-- 同一 IO 压力下 hybrid-full final stats 为 `dropped=40`，`emit_ratio=0.993818`。其中 `skipped=22320` 是明确 skip，不是 kfunc/kmod buffer drop。
-- 本轮 hybrid-full 没有 kfunc ENOSPC 和输出 buffer full: 三个 workload 的 `drop_submit_enospc=0`、`drop_output_full=0`。
-- nginx/Redis workload 下 sysdig 自报 drop 仍接近 0，但仍应同时看 `success_gap/gap_rate`。
-- 本轮日志已按每个小项落盘到 `logs/<workload>/<mode>_run1/`，且未保留 `.scap/.buf` 大文件。
-
-nginx/Redis 增压一轮 benchmark 结果:
-
-```bash
-./scripts/tests/kfunc_sysdig_compare_bench.py \
-  --repeats 1 \
-  --workload-sec 20 \
-  --capture-sec 26 \
-  --workloads nginx_wrk_6s,redis_benchmark_300k \
-  --nginx-wrk-threads 16 \
-  --nginx-wrk-connections 2000 \
-  --redis-requests 2000000 \
-  --redis-clients 800 \
-  --hybrid-status-settle-sec 2 \
-  --out-dir /root/nodrop_bpf/bench/kfunc_sysdig_nginx_redis_pressure2_20260425_015008
-```
-
-结果文件:
-
-```bash
-/root/nodrop_bpf/bench/kfunc_sysdig_nginx_redis_pressure2_20260425_015008/final_metrics_full.csv
-/root/nodrop_bpf/bench/kfunc_sysdig_nginx_redis_pressure2_20260425_015008/final_metrics_full.md
-```
-
-`final_metrics_full.md` 摘要:
-
-| tool | mode | workload | throughput_per_sec | throughput_metric | driver_seen | userspace_success | dropped_total | capture_success_ratio | success_gap | gap_rate | hybrid_skipped | drop_build_fail | drop_submit_enospc | drop_submit_not_ready | drop_output_full |
-| --- | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| sysdig | kmod | nginx_wrk_6s | 19908.30 | requests/sec | 18560313 | 18560046 | 0 | 0.999986 | 267 | 0.000014 |  |  |  |  |  |
-| sysdig | bpf | nginx_wrk_6s | 18762.69 | requests/sec | 17355302 | 17354813 | 0 | 0.999972 | 489 | 0.000028 |  |  |  |  |  |
-| nodrop_ebpf | hybrid_full | nginx_wrk_6s | 17327.41 | requests/sec | 15100486 | 15100320 | 48 | 0.999989 | 166 | 0.000011 | 118 | 35 | 0 | 13 | 0 |
-| sysdig | kmod | redis_benchmark_300k | 84235.41 | requests/sec | 37979049 | 37979002 | 0 | 0.999999 | 47 | 0.000001 |  |  |  |  |  |
-| sysdig | bpf | redis_benchmark_300k | 69639.39 | requests/sec | 38294757 | 38293651 | 0 | 0.999971 | 1106 | 0.000029 |  |  |  |  |  |
-| nodrop_ebpf | hybrid_full | redis_benchmark_300k | 60437.64 | requests/sec | 37774909 | 37774494 | 161 | 0.999989 | 415 | 0.000011 | 254 | 148 | 0 | 13 | 0 |
-
-说明:
-
-- 这轮 nginx/Redis 事件量已经达到千万级到三千万级，但 sysdig 在这两类 workload 下自报 `dropped_total` 仍为 0。
-- 已检查原始 `scap-open.stdout.log`: nginx/Redis 的 sysdig kmod/bpf 行中 `[1] n_drops`、`n_drops_buffer_total`、各 per-cpu/per-device `n_drops_*` 均为 0；所以 `dropped_total=0` 不是 runner 解析错误。
-- 但 `dropped_total=0` 仍只是 sysdig driver drop 口径。比如 Redis bpf 有 `driver_seen=38294757`、`userspace_success=38293651`、`success_gap=1106`，这部分不由 `[1] n_drops` 表达。
-- sysdig-bpf Redis 的 `success_gap=1106`，但比例只有 `0.000029`，仍不是严重 drop。
-- hybrid-full 仍无 kfunc ENOSPC 或输出 buffer full: `drop_submit_enospc=0`、`drop_output_full=0`。
-- 继续盲目提高连接数会先撞到 workload/服务上限。尝试过 nginx `wrk -t64 -c8000` 和 Redis `-n 5000000 -c2000`，其中 Redis 超过脚本 120 秒 workload timeout，nginx/hybrid 也出现 workload 失败；该轮不纳入正式对比。
-
-接近 `compact_seen_compare.csv` 格式的表格:
-
-```bash
-/root/nodrop_bpf/bench/kfunc_sysdig_pressure_1round_20260425_010841/compact_seen_compare_like.csv
-/root/nodrop_bpf/bench/kfunc_sysdig_pressure_1round_20260425_010841/compact_seen_compare_like.md
-```
-
-字段:
-
-```text
-tool,mode,workload,ebpf_seen,relay_seen,driver_seen,userspace_success,dropped_total,capture_success_ratio,throughput_metric,throughput_value,success_gap,gap_rate
-```
-
-## 8. benchmark 后清理
-
-公平可比一轮 benchmark:
-
-```bash
-./scripts/tests/kfunc_sysdig_compare_bench.py \
-  --repeats 1 \
-  --workload-sec 12 \
-  --capture-sec 16 \
-  --workloads io_super_producer_6s,nginx_wrk_6s,redis_benchmark_300k \
-  --producer-workers 32 \
-  --producer-block-size 4096 \
-  --producer-block-count 1 \
-  --nginx-wrk-threads 8 \
-  --nginx-wrk-connections 800 \
-  --redis-requests 1000000 \
-  --redis-clients 300 \
-  --hybrid-status-settle-sec 2 \
-  --out-dir /root/nodrop_bpf/bench/fair_comparable_valid_1round_20260425_022041
-```
-
-结果文件:
-
-```bash
-/root/nodrop_bpf/bench/fair_comparable_valid_1round_20260425_022041/comparable_metrics.csv
-/root/nodrop_bpf/bench/fair_comparable_valid_1round_20260425_022041/comparable_metrics.md
-/root/nodrop_bpf/bench/fair_comparable_valid_1round_20260425_022041/final_metrics_full.csv
-/root/nodrop_bpf/bench/fair_comparable_valid_1round_20260425_022041/hybrid_final_metrics.csv
-```
-
-`comparable_metrics.md`:
-
-| tool | mode | workload | throughput_per_sec | throughput_metric | seen | success | reported_drop | delivery_gap | delivery_gap_rate | delivery_ratio | hybrid_skipped | drop_build_fail | drop_submit_enospc | drop_submit_not_ready | drop_output_full |
-| --- | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| sysdig | kmod | io_super_producer_6s | 594.00 | loops/sec | 8503673 | 7017685 | 1485869 | 1485988 | 0.174747 | 0.825253 |  |  |  |  |  |
-| sysdig | bpf | io_super_producer_6s | 571.33 | loops/sec | 8114594 | 6684612 | 1346693 | 1429982 | 0.176223 | 0.823777 |  |  |  |  |  |
-| nodrop_ebpf | hybrid_full | io_super_producer_6s | 627.33 | loops/sec | 3645190 | 3622683 | 40 | 22507 | 0.006174 | 0.993826 | 22467 | 27 | 0 | 13 | 0 |
-| sysdig | kmod | nginx_wrk_6s | 22686.79 | requests/sec | 12419245 | 12417871 | 0 | 1374 | 0.000111 | 0.999889 |  |  |  |  |  |
-| sysdig | bpf | nginx_wrk_6s | 19963.51 | requests/sec | 11023523 | 11020786 | 0 | 2737 | 0.000248 | 0.999752 |  |  |  |  |  |
-| nodrop_ebpf | hybrid_full | nginx_wrk_6s | 18570.97 | requests/sec | 9673694 | 9673554 | 40 | 140 | 0.000014 | 0.999986 | 100 | 27 | 0 | 13 | 0 |
-| sysdig | kmod | redis_benchmark_300k | 109849.76 | requests/sec | 19696054 | 19694282 | 0 | 1772 | 0.000090 | 0.999910 |  |  |  |  |  |
-| sysdig | bpf | redis_benchmark_300k | 92374.87 | requests/sec | 18925091 | 18924732 | 1 | 359 | 0.000019 | 0.999981 |  |  |  |  |  |
-| nodrop_ebpf | hybrid_full | redis_benchmark_300k | 76920.15 | requests/sec | 18779632 | 18779427 | 55 | 205 | 0.000011 | 0.999989 | 150 | 42 | 0 | 13 | 0 |
-
-本轮 9 个组合均为 `ok`，无 `.scap/.buf` 大文件残留。可比主指标为 `seen/success/reported_drop/delivery_gap/delivery_ratio`。
-
-hybrid IO `hybrid_skipped=22467` 说明:
-
-- 本轮 IO hybrid final stats 为 `seen=3645190 emitted=3622683 dropped=40 skipped=22467 isolated=0`，满足 `seen = emitted + dropped + skipped + isolated`。
-- 这不是 kfunc/kmod buffer 满；本轮 `drop_submit_enospc=0`、`drop_output_full=0`。
-- 当前 eBPF 侧 `skipped` 主要来自 exit 侧已经命中 syscall dispatch 并计入 `seen`，但 filler 在 inflight map 中找不到对应 enter 参数，例如 `nod_bpf_emit_rw_event()` 查不到 `inflight_rw` 后调用 `nod_bpf_count_skipped()`。
-- “找不到 enter 参数”不是指 kfunc/kmod 输出空间不足，也不是事件持续时间太短。syscall enter tracepoint 才能拿到 fd/buf/count/path 等入参，syscall exit tracepoint 通常只有返回值；因此 enter 侧会先把参数保存到 `inflight_*` BPF hash map，exit 侧再按 tid 取出并构造完整事件。若 exit 侧 lookup 失败，就只能记为 `skipped`。
-- 可能原因包括采集窗口从已有 syscall 中途开始/结束、enter 侧 map update 失败、enter/exit dispatch 覆盖不一致、共享 inflight map 的 event type 不匹配，或高 churn workload 下短生命周期进程制造大量配对压力。当前只有全局 `skipped`，还不能把 22467 精确拆到这些原因。
-- IO workload 使用 `bpf_super_producer.sh`，会高频循环启动 `dd` 和 `head`，产生大量 read/write/open/close/exec/exit 事件；在短生命周期进程和高频 enter/exit 配对场景下，少量 exit 找不到 enter-side inflight 参数，会形成 `skipped`。
-- 因此 `skipped` 是当前实现的“未能构造完整事件但已纳入 seen 的策略性跳过/配对缺失”计数，不表示 kfunc submit 丢失。下一步若要精确归因，应新增 `skip_no_inflight_rw`、`skip_no_inflight_open` 等 per-reason/per-event counters。
-- 2026-04-25 已实现当前路线下的 exit-regs fallback: `tp_btf/sys_exit` 侧填充 6 个 syscall 参数；`open/close/read/write` 以及 `clone/fork/vfork/clone3` 在 `inflight_*` lookup 失败时可直接用 exit regs 构造降级事件，并计入 `fallback_exit_regs`。
-- 短烟测 `/root/nodrop_bpf/bench/hybrid_exit_regs_fallback_smoke3_20260425_024653/` 显示: `seen=707029 emitted=706927 dropped=41 skipped=61 fallback_exit_regs=4186 emit_ratio=0.999856`。对比同参数改造前烟测 `skipped=4164 fallback_exit_regs=0`，主要 skipped 已被 fallback 接住。
-- 曾尝试在 exit 侧通用调用 `dispatch_enter()` 补种所有 inflight map，但 6.8 verifier 拒绝加载，报 `combined stack size ... 608`；因此后续应继续按事件类型做小栈 fallback，避免把完整 enter 路径叠到 exit filler 上。
-
-脚本会尽量自动卸载相关模块。必要时手动清理:
-
-```bash
-rmmod nodrop_hybrid 2>/dev/null || true
-rmmod sysdig_probe 2>/dev/null || true
-rmmod scap 2>/dev/null || true
-pkill -x nodrop 2>/dev/null || true
-pkill -x sysdig 2>/dev/null || true
-pkill -x redis-server 2>/dev/null || true
-/root/nodrop_bpf/benchmark/nginx/nginx_/sbin/nginx -s quit 2>/dev/null || true
-find /tmp/nodrop_bpf -maxdepth 1 -name '*.buf' -delete 2>/dev/null || true
-```
-
-检查:
-
-```bash
+df -h /root /tmp
 lsmod | rg 'nodrop|scap|sysdig' || true
-ps aux | rg 'sysdig|nodrop --live|bpf_super_producer|nginx|redis-server' || true
+dmesg --ctime | tail -200
 ```
 
-## 9. 后续改进项
-
-2026-04-25 exit-regs fallback 后公平可比一轮:
+阶段 0.5: 最小启动 smoke，不作为正式落盘 benchmark 统计项。
 
 ```bash
-./scripts/tests/kfunc_sysdig_compare_bench.py \
-  --repeats 1 \
-  --workload-sec 12 \
-  --capture-sec 16 \
-  --workloads io_super_producer_6s,nginx_wrk_6s,redis_benchmark_300k \
-  --producer-workers 32 \
-  --producer-block-size 4096 \
-  --producer-block-count 1 \
-  --nginx-wrk-threads 8 \
-  --nginx-wrk-connections 800 \
-  --redis-requests 1000000 \
-  --redis-clients 300 \
-  --hybrid-status-settle-sec 2 \
-  --out-dir /root/nodrop_bpf/bench/fair_comparable_exit_regs_fallback_1round_20260425_152206
+/bin/echo helloworld
 ```
 
-主要结果:
+该阶段只用于确认四种 collector 能在最小事件下启动、采集、落盘、清理。正式落盘 benchmark 分为 I/O 和 Redis 两类。
 
-| tool | mode | workload | throughput_per_sec | throughput_metric | seen | success | reported_drop | delivery_gap | delivery_gap_rate | delivery_ratio | hybrid_skipped | drop_build_fail | drop_submit_enospc | drop_submit_not_ready | drop_output_full | fallback_exit_regs |
-| --- | --- | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| sysdig | kmod | io_super_producer_6s | 575.83 | loops/sec | 8421064 | 7688888 | 701493 | 732176 | 0.086946 | 0.913054 |  |  |  |  |  |  |
-| sysdig | bpf | io_super_producer_6s | 605.58 | loops/sec | 8487749 | 5344081 | 3055057 | 3143668 | 0.370377 | 0.629623 |  |  |  |  |  |  |
-| nodrop_ebpf | hybrid_full | io_super_producer_6s | 650.75 | loops/sec | 3784965 | 3784875 | 39 | 90 | 0.000024 | 0.999976 | 51 | 26 | 0 | 13 | 0 | 23559 |
-| sysdig | kmod | nginx_wrk_6s | 22942.47 | requests/sec | 12636382 | 12635364 | 0 | 1018 | 0.000081 | 0.999919 |  |  |  |  |  |  |
-| sysdig | bpf | nginx_wrk_6s | 22181.12 | requests/sec | 12086714 | 12085698 | 0 | 1016 | 0.000084 | 0.999916 |  |  |  |  |  |  |
-| nodrop_ebpf | hybrid_full | nginx_wrk_6s | 19270.75 | requests/sec | 9973895 | 9973796 | 41 | 99 | 0.000010 | 0.999990 | 58 | 28 | 0 | 13 | 0 | 38 |
-| sysdig | kmod | redis_benchmark_300k | 144502.70 | requests/sec | 18655350 | 18655299 | 0 | 51 | 0.000003 | 0.999997 |  |  |  |  |  |  |
-| sysdig | bpf | redis_benchmark_300k | 112059.10 | requests/sec | 18740667 | 18740370 | 0 | 297 | 0.000016 | 0.999984 |  |  |  |  |  |  |
-| nodrop_ebpf | hybrid_full | redis_benchmark_300k | 88895.64 | requests/sec | 18644980 | 18644469 | 434 | 511 | 0.000027 | 0.999973 | 77 | 421 | 0 | 13 | 0 | 80 |
+顺序固定为:
 
-hybrid 的 `delivery_gap = seen - success = dropped + skipped + isolated`。这轮 `drop_submit_enospc=0`、`drop_output_full=0`，因此 gap 不是 kfunc/kmod buffer 满，而是少量构造失败/submit not-ready/剩余 skipped。IO 的 `fallback_exit_regs=23559` 说明 exit-regs fallback 已接住原先大量 enter inflight 缺失事件。
+1. `nodrop-ebpf-hybrid`
+2. `sysdig-kmod`
+3. `sysdig-bpf`
+4. `sysdig-modern-bpf`
 
-1. 继续收敛 hybrid-full 的 `skipped` 来源，尤其是 IO producer 大压力下剩余无法 fallback 的事件；优先补小栈事件，谨慎处理 `exec` 这类带 pathname 大缓冲的事件。
-2. 根据三类 workload 的短烟测结果，固定正式三轮 benchmark 的机器空闲状态、CPU 频率和后台进程约束。
-3. 如需扩展 Redis 压力模型，可增加 `/root/nodrop_bpf/benchmark/redis/memtier_/memtier_benchmark` workload。
+每个 mode 完成后立刻执行:
+
+```bash
+du -sh logs/<stage>/<mode>
+df -h /root /tmp
+dmesg --since "${stage_start_time}" > logs/<stage>/<mode>/dmesg.delta.log
+```
+
+然后清理该 mode 的大文件，只保留摘要和小样本。
+
+阶段 1: I/O 落盘 benchmark，四种模式逐个落盘。
+
+```bash
+/root/nodrop_bpf/scripts/tests/bpf_super_producer.sh 1 1 4096 1
+```
+
+I/O 阶段验收重点:
+
+- 落盘文件中能看到文件 I/O 相关事件。
+- `read/write/open/openat/close` 等常见事件至少有一类被目标 workload 命中。
+- 每个 mode 完成后立即裁剪样本并删除完整大事件文件。
+- 记录事件文件大小、样本行数和 cleanup 后磁盘空间。
+
+阶段 2: Redis 落盘 benchmark，四种模式逐个落盘。
+
+Redis 使用本仓库 benchmark 目录下的 Redis:
+
+```bash
+/root/nodrop_bpf/benchmark/redis/redis_/src/redis-server
+/root/nodrop_bpf/benchmark/redis/redis_/src/redis-benchmark
+```
+
+建议先用小请求量:
+
+```bash
+redis-benchmark -q -n 10000 -c 10 -t get,set
+```
+
+Redis 阶段验收重点:
+
+- Redis server 和 redis-benchmark 都能正常退出。
+- 落盘文件中能看到 Redis 进程相关事件。
+- 至少覆盖网络/进程/文件 I/O 中的一类 Redis 相关事件；不要把 sysdig 和 NoDrop 的事件集合差异误判为 drop。
+- 每个 mode 完成后立即裁剪样本并删除完整大事件文件。
+- 记录 Redis 吞吐、事件文件大小、样本行数和 cleanup 后磁盘空间。
+
+只有 I/O 和 Redis 两类四路落盘都通过后，才运行更大规模 Redis 或其他业务 benchmark。
+
+阶段 3: 扩展 benchmark。该阶段本轮不默认执行，只有 I/O 和 Redis 两类落盘测试全部通过后再开启。
+
+## 8. 验收项
+
+每次运行必须记录:
+
+- 精确命令
+- start/stop 时间
+- mode
+- workload
+- stdout/stderr log
+- 落盘文件路径和大小
+- 解析后的 metrics
+- `lsmod | rg 'nodrop|scap|sysdig' || true`
+- 本次运行后的 `dmesg` delta
+- NoDrop 运行时的 `/tmp/nodrop` 文件列表
+- cleanup 后的 `df -h /root /tmp`
+
+有效的 sysdig 短对比必须满足:
+
+- `sysdig-kmod` 启动并打印 kernel module success。
+- `sysdig-bpf` 启动并打印 legacy BPF verifier/load success。
+- `sysdig-modern-bpf` 启动并打印 modern BPF verifier/load success。
+- 三种模式在同一个短 workload 下都产生非零 `n_evts`。
+- 三种模式的 `sinsp-example` 文本落盘文件非空。
+- 三种模式的文本落盘文件包含目标 workload 事件。
+- `dmesg` 没有新增 oops、verifier failure、BPF load failure 或 NoDrop error。
+
+有效的 NoDrop 短运行必须满足:
+
+- strict helloworld smoke 的 workload 输出只有目标 `helloworld`。
+- 预期 monitor 消费事件时，`/tmp/nodrop/*.buf` 能生成。
+- 本轮新生成的 `.buf` 非空，且包含目标 workload 事件。
+- 事件序列化不引入 unknown-symbol corruption。
+- `dmesg` 没有新增 oops、kfunc error、monitor loader error 或 NoDrop dataplane error。
+
+清理验收:
+
+- 每个 mode 结束后大事件文件已经删除，除非 `KEEP_EVENT_LOGS=1`。
+- cleanup 后 `df -h /root /tmp` 没有明显异常增长。
+- 不存在残留 `scap`/`sysdig_probe` 模块。
+- `nodrop_hybrid` 状态保持不被 benchmark 改动。
+
+## 9. 历史结果
+
+旧 benchmark 记录和旧 fallback 实验已经归档:
+
+```bash
+docs/archive/BENCHMARK_FLOW_2026-05-06_pre_rewrite.md
+```
+
+不要把归档 fallback 结果作为当前 baseline。它描述的是旧实现路线。
+
+## 10. 当前 sysdig smoke 和落盘结果
+
+验证时间: 2026-05-06
+Kernel: `6.8.0-111-generic`
+
+构建产物:
+
+```bash
+/root/sysdig/build-nodrop-bench/libscap/examples/01-open/scap-open
+/root/sysdig/build-nodrop-bench/driver/scap.ko
+/root/sysdig/build-nodrop-bench/driver/bpf/probe.o
+/root/sysdig/build-nodrop-bench/skel_dir/bpf_probe.skel.h
+```
+
+运行目录:
+
+```bash
+/root/nodrop_bpf/bench/sysdig_three_modes_smoke_20260506_084919/
+```
+
+workload:
+
+```bash
+/bin/echo helloworld
+```
+
+结果:
+
+| mode | 启动确认 | n_evts | n_drops |
+| --- | --- | ---: | ---: |
+| `sysdig-kmod` | `OK! Kernel module correctly loaded.` | 73098 | 0 |
+| `sysdig-bpf` | `OK! BPF probe correctly loaded: NO VERIFIER ISSUES :)` | 9897 | 0 |
+| `sysdig-modern-bpf` | `OK! modern BPF probe correctly loaded: NO VERIFIER ISSUES :)` | 7771 | 0 |
+
+本次 `dmesg` delta 只有正常的 `scap` load、consumer allocation、buffer initialization、consumer deallocation 和 unload 日志。未观察到新的 verifier error、oops、panic、BUG 或 NoDrop error。
+
+文本落盘验证:
+
+```bash
+/root/nodrop_bpf/bench/sysdig_three_modes_disk_smoke_20260506_085644/
+```
+
+| mode | 落盘文件 | 目标事件 | rc |
+| --- | --- | --- | ---: |
+| `sysdig-kmod` | `sysdig-kmod.events.log` | `write echo ... data=helloworld` | 0 |
+| `sysdig-bpf` | `sysdig-bpf.events.log` | `write echo ... data=helloworld` | 0 |
+| `sysdig-modern-bpf` | `sysdig-modern-bpf.events.log` | `write echo ... data=helloworld` | 0 |
+
+这次验证只证明 sysdig 三种 engine 可以把目标事件文本落盘；它不是 `.scap` 文件落盘。当前 `/root/sysdig` 构建产物没有 `sysdig` CLI writer，因此 `.scap` 落盘不作为当前必选项。

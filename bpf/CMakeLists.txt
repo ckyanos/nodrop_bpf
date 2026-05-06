@@ -132,7 +132,6 @@ file(GLOB_RECURSE bpf_dep_headers RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
   kernel/nodrop_bpf_tail_called/*.bpf.c
   common/*.h
 )
-list(FILTER bpf_dep_headers EXCLUDE REGEX "^kernel/quarantine/")
 list(FILTER bpf_dep_headers EXCLUDE REGEX "^kernel/reference/")
 if(NOT CARGO_EXISTS)
   list(REMOVE_ITEM apps kernel/profile.bpf.c)

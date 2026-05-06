@@ -71,7 +71,7 @@
 | `PT_SOCKADDR/PT_SOCKTUPLE/PT_FDLIST` 只写“对照 NoDrop” | 这些依赖 fd/file/socket/task 上下文，不是简单读 syscall 参数；BPF 是否能安全读要逐项证明 | 每个复杂类型必须有 `bpf_source` 字段: syscall arg、task_struct、fdtable、sock、current fs、kfunc assist；没有来源不得 active |
 | kmod 校验写得像会查 `g_event_info`，但 bpf/lkm/kmodule 不是完整 NoDrop kmod | 当前 hybrid kmod 未必编进 NoDrop `events_table.c`，校验没有表就只能做弱校验 | kmod 数据面必须共享同一份 NoDrop BPF table ABI，或直接链接 NoDrop kmod 表；否则不能声称 schema 校验 |
 | active manifest 只说“不能列未实现” | 没说 CMake、loader、prog array、测试如何共同使用同一 manifest，容易又出现绑定多于实现 | manifest 必须是单一源: 同时生成 `programs.h`、loader binding、CMake deps、active check，不能手写四份 |
-| “quarantine”没有目录和构建规则 | 没有实际路径，旧文件仍可能被 include 或被 CMake glob 编进去 | 明确目录 `bpf/kernel/quarantine/nodrop_bpf_tail_called_legacy/`、`bpf/kernel/reference/sysdig_tail_called/`，CMake 默认排除 |
+| 旧错误构件只隔离不删除 | 隔离目录容易变成新的暂存区，后续又被 include 或被 CMake glob 编进去 | 错误构件已删除；外部对照代码只允许放 `bpf/kernel/reference/sysdig_tail_called/` 且 CMake 默认排除 |
 | 测试说按 active filler，但没定义每个 filler 的 expected buf | 没有 expected schema/param value，就会变成“有 buf 就算过” | 每个 active test 必须包含 expected event type、nparams、每个参数长度/值匹配规则、dmesg 增量规则 |
 
 这意味着当前计划里的“完整 raw event 在 eBPF 侧构造再 submit”要撤掉。正确实现是: eBPF 做事件选择、过滤、参数采集、参数顺序和类型决策；kfunc 只是按 eBPF 给出的 param append 指令把 bytes 写进 kmod 侧 NoDrop buffer。大 buffer 不在 eBPF。
@@ -83,7 +83,7 @@
 | `NODROP_EBPF_STATUS.md` | 当前唯一状态和计划入口 | 本项目现状、NoDrop/sysdig 对照 | 可执行计划、完成口径、测试口径 | 不能把部分完成写成全部完成 |
 | `docs/archive/NODROP_EBPF_STATUS_2026-05-05_pre_replan.md` | 旧 status 原样归档 | 旧 status | 历史记录 | 不能作为当前事实依据 |
 | `Makefile` | 顶层构建入口 | bpf/kmod/user/scripts 子构建 | 一键构建/测试目标 | 不能绕过表校验直接构建 active BPF |
-| `bpf/CMakeLists.txt` | BPF 和用户态构建入口 | `bpf/kernel`、`bpf/user`、生成的 NoDrop BPF 真表 | BPF object、loader、测试工具 | 不能把 quarantine/reference 文件编进 active |
+| `bpf/CMakeLists.txt` | BPF 和用户态构建入口 | `bpf/kernel`、`bpf/user`、生成的 NoDrop BPF 真表 | BPF object、loader、测试工具 | 不能把 reference 文件编进 active，不能依赖已删除的旧错误构件 |
 | `bpf/lkm/kmodule/CMakeLists.txt` | kfunc 数据面 kmod 构建入口 | `bpf/lkm/kmodule/*.c` | kmod object | 不能把旧 relay 当新数据面 |
 | `bpf/lkm/kmodule/Makefile.in` | kmod Makefile 模板 | CMake 配置 | kernel module build | 不能改变 NoDrop kmod 外部 ABI 而不记录 |
 | `scripts/CMakeLists.txt` | 脚本/测试构建入口 | `scripts/tests`、`scripts/ctrl` | 测试和控制工具 | 不能让压力测试成为事件正确性的替代 |
@@ -131,7 +131,7 @@
 | 文件 | 最终职责 | 输入 | 输出 | 不能做什么 |
 | --- | --- | --- | --- | --- |
 | `bpf/kernel/nodrop_bpf_active_fillers.h` | 当前 active filler manifest | 已实现 filler、测试结果、NoDrop source 对照 | loader binding 和 `programs.h` include 清单 | 不能把未实现 filler 列进去 |
-| `bpf/kernel/nodrop_bpf_tail_called/programs.h` | active tail program include 入口 | active manifest | 编译 active filler `.bpf.c` | 不能 include quarantine/reference 文件 |
+| `bpf/kernel/nodrop_bpf_tail_called/programs.h` | active tail program include 入口 | active manifest | 编译 active filler `.bpf.c` | 不能 include reference 文件，不能 include 未适配文件 |
 | `bpf/kernel/nodrop_bpf_tail_called/macros.h` | tail program section/name 宏 | libbpf SEC、filler id | 统一 BPF prog 定义 | 不能放事件参数逻辑 |
 | `bpf/kernel/nodrop_bpf_tail_called/sys_empty.bpf.c` | NoDrop 真实 `sys_empty` autofill | event_filler_table、schema、regs/ret | typed append kfunc 调用 | 不能是空 filler |
 | `bpf/kernel/nodrop_bpf_tail_called/<filler>.bpf.c` | 一个 NoDrop `f_sys_*()` 对应一个 active filler 文件，文件内必须显式定义 tail-called `SEC/BPF_PROG` 和该 filler 的参数封装主体 | NoDrop `fillers.c`、schema、sysdig 取参参考 | typed append kfunc 调用 | 不能只是宏壳，不能把事件主体藏在中心大 switch 里 |
@@ -150,13 +150,13 @@
 | `bpf/kernel/syscall_table.h` | 替换为 `nodrop_bpf_tables/syscall_event_table.h` 的 include facade，或撤出 active | syscall 表必须来自 NoDrop kmod |
 | `bpf/kernel/syscall_table_entries.h` | 撤出 active | 不能维护第二套 syscall 投影 |
 | `bpf/kernel/nod_event_fillers_list.h` | 撤出 active，改为 `nodrop_bpf_active_fillers.h` | 名字和职责都不准确 |
-| `bpf/kernel/fillers/` | 已撤出 active 并移动到 `bpf/kernel/quarantine/legacy_grouped_fillers/` | 自造分类，NoDrop/sysdig 不按 common/fs/net/process 推进 |
+| `bpf/kernel/fillers/` | 已从 active 删除 | 自造分类，NoDrop/sysdig 不按 common/fs/net/process 推进 |
 | `bpf/kernel/nodrop_bpf_tail_called/fillers.h` | 当前 active NoDrop BPF filler 单一实现入口 | 对齐 nodrop-kmod `fillers.c` 的单文件 filler 组织，内部只允许真实 filler 参数封装和 kfunc append | 不能再按 file/process/socket 或 helpers/impl shard 分类 |
 | `bpf/kernel/nodrop_bpf_tail_called/nodrop_bpf_filler_impls.h` | 兼容 include facade | 不再承载实现，只保留 active include 链路稳定 | 不能再 include 分类实现 |
 | `bpf/kernel/nodrop_bpf_tail_called/*.bpf.c` | sysdig 风格平铺 tail-called 程序；一个 active NoDrop filler 一个文件 | 调用 `fillers.h` 中对应 NoDrop filler 逻辑 | 不能把未适配 filler 伪装成 active |
 | `bpf/kernel/reference/sysdig_tail_called/*.bpf.c` | reference-only，不进 active 编译 | 只能借取参方法，不能继承 sysdig 数据面/事件格式 |
-| `bpf/kernel/sysdig_fillers_table.c` | reference-only 或删除候选 | 不能作为 NoDrop 表来源 |
-| `bpf/kernel/sysdig_ppm_fillers.h` | reference-only 或删除候选 | 不能把 PPME/PPM filler 混入 NoDrop |
+| `bpf/kernel/sysdig_fillers_table.c` | 已删除 | 不能作为 NoDrop 表来源 |
+| `bpf/kernel/sysdig_ppm_fillers.h` | 已删除 | 不能把 PPME/PPM filler 混入 NoDrop |
 | `bpf/kernel/verify_nodrop_event_table.py` | 替换/并入 `scripts/nodrop_bpf_table_check.py` | 校验入口统一 |
 | `bpf/kernel/verify_sysdig_dispatch.py` | reference 校验或删除候选 | active 校验必须以 NoDrop BPF 为准 |
 | `bpf/kernel/test.bpf.c` | 测试专用，不进生产 active | 不能混入主 BPF object |
@@ -346,13 +346,9 @@ monitor 不负责:
 - `sys_procstart` 已从 active manifest 移除: NoDrop `fillers_table.c` 引用了 `FILLER_REF(sys_procstart)`，但 `/root/test/NoDrop/kmodule/fillers.c` 没有 `f_sys_procstart()` 实现，不能 active。
 - `bpf/kernel/nodrop_bpf_tail_called/programs.h` 已改为从 active manifest emit program includes，不再手写 include 全量机械拆分文件。
 - `bpf/user/nodrop.c` 的 tail binding 已改为 `NODROP_BPF_ACTIVE_FILLERS(NOD_TAIL_BIND)`，不再维护独立手写绑定表。
-- `bpf/kernel/nodrop_bpf_tail_called/` 只保留 active manifest 需要 include 的 57 个 active tail 文件；未 active 的机械拆分文件已移到 `bpf/kernel/quarantine/nodrop_bpf_tail_called_legacy/`。
-- 旧投影表和旧校验脚本已撤出 active 目录:
-  - `bpf/kernel/quarantine/legacy_tables/event_dispatch_table.h`
-  - `bpf/kernel/quarantine/legacy_tables/syscall_table_entries.h`
-  - `bpf/kernel/quarantine/legacy_tables/nod_event_fillers_list.h`
-  - `bpf/kernel/quarantine/legacy_checks/`
-- `bpf/CMakeLists.txt` 已排除 `kernel/quarantine/` 和 `kernel/reference/`，quarantine 文件不会进入 active BPF deps。
+- `bpf/kernel/nodrop_bpf_tail_called/` 只保留 active manifest 需要 include 的 57 个 active tail 文件；未 active 的机械拆分文件已删除，不能作为“待补救实现”继续留在 active 树。
+- 旧投影表、旧校验脚本、自造分组 filler、机械拆分 legacy tail 文件已删除；后续未适配代码不能再建新的暂存目录冒充实现。
+- `bpf/CMakeLists.txt` 已排除 `kernel/reference/`；`kernel/reference/` 只能保存 sysdig 外部参考，不能进入 active BPF deps。
 - `bpf/kernel/event_table.h` 已改成 NoDrop 生成表 facade，运行时 `nparams/param_type/event_filler/autofill` 读 `bpf/kernel/nodrop_bpf_tables/*`，不再维护手写 schema 大表。
 - `bpf/kernel/syscall_table.h` 已切换为读取生成的 `nodrop_bpf_tables/syscall_event_table.h`，不再包含手写 `syscall_table_entries.h`。
 - `bpf/kernel/syscall_table.h` 的 dispatch 已改为 `syscall -> event -> generated event_filler_table -> NoDrop filler id`，不再 include `event_dispatch_table.h`。
@@ -652,7 +648,7 @@ monitor 不负责:
 | `bpf/common/event_table_defs.h` 里的 `NOD_EVENT_AUTOFILL_TABLE` | 这是我把 autofill 抽成另一张假表，破坏了 NoDrop `g_nod_events[]` 的原始结构 | 删除 active 依赖，改从 NoDrop `fillers_table.c` 生成 event -> filler/autofill 配置 | 每个 `FILLER_REF()`、`APT_REG/APT_SOCK`、autofill arg 都能回溯到 kmod 源表 |
 | `bpf/kernel/event_table.h` 里只有 `NOD_BPF_EVENT(sys_execve, 19)` 这种简写 | 只写 nparams 没有列出 19 个参数的来源和类型，无法证明可用 | 改成 `bpf/kernel/nodrop_bpf_tables/event_schema.h + event_filler_table.h`，schema 列完整参数，filler 表列真实 filler/autofill | `execve` 19/21/23 参数每一项都有 schema 和实现来源；不能采集的项 marked blocked，不进入 active |
 | `nod_bpf_store_proc_misc_args()` / `nod_bpf_emit_proc_misc_event()` 兜底 | NoDrop kmod 没有这种泛化 filler，属于假事件封装 | 从 active path 移除；对应事件要么走真实 `sys_empty` autofill，要么走对应 `f_sys_*` eBPF 实现 | active 检查禁止 `proc_misc` 兜底 |
-| 机械生成的 `bpf/kernel/nodrop_bpf_tail_called/*.bpf.c` | 文件存在不等于按 NoDrop filler 真实适配 | 放入 quarantine 或从 active manifest 移除；只把完成对照和测试的文件重新加入 `nodrop_bpf_active_fillers.h` | `NOD_TAIL_BIND` 只绑定 active manifest，不绑定机械拆分文件 |
+| 机械生成的 `bpf/kernel/nodrop_bpf_tail_called/*.bpf.c` | 文件存在不等于按 NoDrop filler 真实适配 | 删除或从 active manifest 移除；只把完成对照和测试的文件重新加入 `nodrop_bpf_active_fillers.h` | `NOD_TAIL_BIND` 只绑定 active manifest，不绑定机械拆分文件 |
 | 从 sysdig 复制来的 `ringbuf__` / `auxmap__` 路径 | sysdig 的数据面不是 NoDrop kmod 数据面 | active NoDrop tail file 只使用 NoDrop typed append + kfunc builder；sysdig 文件只当参考，不进 active 编译路径 | active 文件中搜索不到 `ringbuf__`、`auxmap__` |
 | 为每个 syscall 加 map 保存参数 | sysdig 不是这样全部保存，NoDrop kmod 也不是这样组织；map 只能用于必须跨 enter/exit 的状态 | dispatcher 默认 exit 取 regs/ret；只有 argv/env、sockaddr、路径指针等确需跨阶段时才加最小 inflight map | map 清单能逐项说明对应 NoDrop filler 的哪个参数需要跨阶段 |
 | 按 IO/进程/网络推进 | 这是我自己分类，和 NoDrop `FILLER_LIST_MAPPER`、sysdig flat tail-called 都不一致 | 严格按 NoDrop `FILLER_LIST_MAPPER` 顺序推进；sys_empty/autofill 也按 NoDrop 表覆盖 | status 和测试报告不再用自造分类作为完成口径 |
@@ -1407,6 +1403,7 @@ monitor 不负责:
   - 当前 active include 仍只来自 `bpf/kernel/nodrop_bpf_active_fillers.h` 中的 `bpf/kernel/nodrop_bpf_tail_called/*.bpf.c`。
   - `find bpf/kernel/sysdig_tail_called -maxdepth 1 -type f`: 0。
   - `find bpf/kernel/reference/sysdig_tail_called -maxdepth 1 -type f`: 158。
+  - `bpf/kernel/sysdig_fillers_table.c`、`bpf/kernel/sysdig_ppm_fillers.h` 已删除；NoDrop BPF 表只来自 NoDrop kmod 同步表。
 - active fallback 移除:
   - 已从 active `bpf/kernel/nodrop_bpf_tail_called/*.bpf.c` 和 `fillers.h` 删除 exit-regs 重建参数路径。
   - 影响范围:
