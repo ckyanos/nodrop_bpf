@@ -26,6 +26,8 @@ struct nod_bpf_stats {
 	uint64_t dropped_ring_full;
 	uint64_t dropped_not_ready;
 	uint64_t skipped;
+	uint64_t skip_tail_call_miss;
+	uint64_t skip_filler_internal;
 	uint64_t isolated;
 	uint64_t drop_build_fail;
 	uint64_t drop_submit_enospc;

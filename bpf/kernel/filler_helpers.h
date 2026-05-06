@@ -337,6 +337,17 @@ static __always_inline void nod_bpf_count_skipped(void)
 
 	if(stats) {
 		__sync_fetch_and_add(&stats->skipped, 1);
+		__sync_fetch_and_add(&stats->skip_filler_internal, 1);
+	}
+}
+
+static __always_inline void nod_bpf_count_tail_call_miss(void)
+{
+	struct nod_bpf_stats *stats = nod_bpf_get_stats();
+
+	if(stats) {
+		__sync_fetch_and_add(&stats->skipped, 1);
+		__sync_fetch_and_add(&stats->skip_tail_call_miss, 1);
 	}
 }
 

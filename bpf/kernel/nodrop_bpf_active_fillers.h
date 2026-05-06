@@ -11,6 +11,7 @@
  * NoDrop kmod FILLER_LIST_MAPPER name for active code.
  */
 #define NODROP_BPF_ACTIVE_FILLERS(FN) \
+	FN(sys_generic, sys_generic, "tail_enter_sys_generic", "tail_exit_sys_generic") \
 	FN(sys_open, sys_open, "tail_enter_sys_open", "tail_exit_sys_open") \
 	FN(sys_empty, sys_empty, "tail_enter_sys_empty", "tail_exit_sys_empty") \
 	FN(sys_read, sys_read, "tail_enter_sys_read", "tail_exit_sys_read") \
@@ -81,6 +82,7 @@
 #endif
 
 #ifdef NODROP_BPF_ACTIVE_EMIT_PROGRAM_INCLUDES
+#include "nodrop_bpf_tail_called/sys_generic.bpf.c"
 #include "nodrop_bpf_tail_called/proc_startupdate.bpf.c"
 #include "nodrop_bpf_tail_called/sys_accept.bpf.c"
 #include "nodrop_bpf_tail_called/sys_accept4.bpf.c"

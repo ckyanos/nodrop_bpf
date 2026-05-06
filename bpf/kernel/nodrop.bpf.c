@@ -137,9 +137,8 @@ int BPF_PROG(handle_sys_enter, struct pt_regs *regs, long id)
 	if(!nod_bpf_lookup_syscall_dispatch(id, &dispatch)) {
 		return 0;
 	}
-
 	bpf_tail_call(ctx, &sys_enter_filler_tail_table, dispatch.filler);
-	nod_bpf_count_skipped();
+	nod_bpf_count_tail_call_miss();
 	return 0;
 }
 
@@ -180,9 +179,8 @@ int BPF_PROG(handle_sys_exit, struct pt_regs *regs, long ret)
 	if(!nod_bpf_lookup_syscall_dispatch(args->id, &dispatch)) {
 		return 0;
 	}
-
 	bpf_tail_call(ctx, &sys_exit_filler_tail_table, dispatch.filler);
-	nod_bpf_count_skipped();
+	nod_bpf_count_tail_call_miss();
 	return 0;
 }
 

@@ -181,6 +181,8 @@ struct nod_runtime_stats {
 	uint64_t dropped_ring_full;
 	uint64_t dropped_not_ready;
 	uint64_t skipped;
+	uint64_t skip_tail_call_miss;
+	uint64_t skip_filler_internal;
 	uint64_t isolated;
 	uint64_t drop_build_fail;
 	uint64_t drop_submit_enospc;
@@ -196,6 +198,8 @@ struct nod_percpu_stats {
 	uint64_t dropped_ring_full;
 	uint64_t dropped_not_ready;
 	uint64_t skipped;
+	uint64_t skip_tail_call_miss;
+	uint64_t skip_filler_internal;
 	uint64_t isolated;
 	uint64_t drop_build_fail;
 	uint64_t drop_submit_enospc;
@@ -594,6 +598,8 @@ static int read_runtime_stats(struct nodrop_bpf *skel, struct nod_runtime_stats 
 	out->dropped_ring_full = 0;
 	out->dropped_not_ready = 0;
 	out->skipped = 0;
+	out->skip_tail_call_miss = 0;
+	out->skip_filler_internal = 0;
 	out->isolated = 0;
 	out->drop_build_fail = 0;
 	out->drop_submit_enospc = 0;
@@ -607,6 +613,8 @@ static int read_runtime_stats(struct nodrop_bpf *skel, struct nod_runtime_stats 
 		out->dropped_ring_full += values[i].dropped_ring_full;
 		out->dropped_not_ready += values[i].dropped_not_ready;
 		out->skipped += values[i].skipped;
+		out->skip_tail_call_miss += values[i].skip_tail_call_miss;
+		out->skip_filler_internal += values[i].skip_filler_internal;
 		out->isolated += values[i].isolated;
 		out->drop_build_fail += values[i].drop_build_fail;
 		out->drop_submit_enospc += values[i].drop_submit_enospc;
@@ -681,6 +689,12 @@ static int write_runtime_stats_file(const char *path,
 		"dropped_not_ready=%llu\n",
 		(unsigned long long)stats->dropped_not_ready);
 	fprintf(fp, "skipped=%llu\n", (unsigned long long)stats->skipped);
+	fprintf(fp,
+		"skip_tail_call_miss=%llu\n",
+		(unsigned long long)stats->skip_tail_call_miss);
+	fprintf(fp,
+		"skip_filler_internal=%llu\n",
+		(unsigned long long)stats->skip_filler_internal);
 	fprintf(fp, "isolated=%llu\n", (unsigned long long)stats->isolated);
 	fprintf(fp, "drop_build_fail=%llu\n", (unsigned long long)stats->drop_build_fail);
 	fprintf(fp,
@@ -711,7 +725,7 @@ static void print_runtime_stats(FILE *out,
 				uint64_t active_threads)
 {
 	fprintf(out,
-		"%s stats seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu drop_build_fail=%llu drop_submit_enospc=%llu drop_submit_not_ready=%llu drop_output_full=%llu fallback_exit_regs=%llu attach_ok=%llu attach_fail=%llu active_threads=%llu\n",
+		"%s stats seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu skip_tail_call_miss=%llu skip_filler_internal=%llu isolated=%llu drop_build_fail=%llu drop_submit_enospc=%llu drop_submit_not_ready=%llu drop_output_full=%llu fallback_exit_regs=%llu attach_ok=%llu attach_fail=%llu active_threads=%llu\n",
 		tag,
 		(unsigned long long)stats->seen,
 		(unsigned long long)stats->emitted,
@@ -719,6 +733,8 @@ static void print_runtime_stats(FILE *out,
 		(unsigned long long)stats->dropped_ring_full,
 		(unsigned long long)stats->dropped_not_ready,
 		(unsigned long long)stats->skipped,
+		(unsigned long long)stats->skip_tail_call_miss,
+		(unsigned long long)stats->skip_filler_internal,
 		(unsigned long long)stats->isolated,
 		(unsigned long long)stats->drop_build_fail,
 		(unsigned long long)stats->drop_submit_enospc,

@@ -32,6 +32,7 @@ BAD_PATTERNS = (
 )
 REAL_TAIL_CALLED = {
     "proc_startupdate",
+    "sys_generic",
     "sys_accept",
     "sys_accept4",
     "sys_access",
