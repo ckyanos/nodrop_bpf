@@ -40,6 +40,10 @@ struct nod_stack_info {
 	long code;
 	unsigned long fsbase;
 	unsigned long hash;
+	uint64_t stack_start;
+	uint64_t stack_end;
+	uint64_t stack_addr;
+	uint64_t stack_info_addr;
 	char *buffer;
 	struct nod_buffer_info *buffer_info;
 };
@@ -53,7 +57,9 @@ static unsigned long
 nod_calc_hash(struct nod_stack_info *stack)
 {
 	return stack->fsbase ^ (stack->ioctl_fd + 42) ^ (stack->pkey - 42) ^ 
-		(unsigned long)stack->buffer ^ (unsigned long)stack->buffer_info;
+		(unsigned long)stack->buffer ^ (unsigned long)stack->buffer_info ^
+		(unsigned long)stack->stack_start ^ (unsigned long)stack->stack_end ^
+		(unsigned long)stack->stack_addr ^ (unsigned long)stack->stack_info_addr;
 }
 
 #endif //_COMMON_H_

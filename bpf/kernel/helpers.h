@@ -275,14 +275,6 @@ static __always_inline void nod_bpf_cleanup_current_tid_state(void)
 
 	bpf_map_delete_elem(&inflight_open, &tid);
 	bpf_map_delete_elem(&inflight_rw, &tid);
-	bpf_map_delete_elem(&inflight_close, &tid);
-	bpf_map_delete_elem(&inflight_fcntl, &tid);
-	bpf_map_delete_elem(&inflight_ioctl, &tid);
-	bpf_map_delete_elem(&inflight_dup, &tid);
-	bpf_map_delete_elem(&inflight_lseek, &tid);
-	bpf_map_delete_elem(&inflight_epollwait, &tid);
-	bpf_map_delete_elem(&inflight_poll, &tid);
-	bpf_map_delete_elem(&inflight_ppoll, &tid);
 	bpf_map_delete_elem(&inflight_exec, &tid);
 	bpf_map_delete_elem(&inflight_clone, &tid);
 	bpf_map_delete_elem(&inflight_net, &tid);

@@ -87,6 +87,213 @@ nod_mmap_check(unsigned long addr, unsigned long length)
     return check_mapping(get_monitor_addr, (void *)arg) == MAPPING_OK ? 1 : 0;
 }
 
+static uint64_t
+calc_phdr_addr(const struct elfhdr *exec,
+               const struct elf_phdr *phdrs,
+               uint64_t load_addr)
+{
+    int i;
+
+    for (i = 0; i < exec->e_phnum; i++) {
+        const struct elf_phdr *p = &phdrs[i];
+
+        if (p->p_type != PT_LOAD)
+            continue;
+
+        if (p->p_offset <= exec->e_phoff &&
+            exec->e_phoff < p->p_offset + p->p_filesz) {
+            return load_addr + (exec->e_phoff - p->p_offset + p->p_vaddr);
+        }
+    }
+
+    return load_addr + exec->e_phoff;
+}
+
+static unsigned long
+create_stack_with_red_zone(unsigned long addr, unsigned long size)
+{
+    unsigned long stack_begin;
+    unsigned long prefer_addr = addr;
+
+    if (prefer_addr > PAGE_SIZE)
+        prefer_addr -= PAGE_SIZE;
+
+    stack_begin = vm_mmap(NULL, prefer_addr, size + PAGE_SIZE + PAGE_SIZE,
+                          0, MAP_PRIVATE | MAP_ANONYMOUS, 0);
+    if (BAD_ADDR(stack_begin))
+        return stack_begin;
+
+    addr = stack_begin + PAGE_SIZE;
+    vm_munmap(addr, size);
+
+    addr = vm_mmap(NULL, addr, size, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, 0);
+    return addr;
+}
+
+static int
+count_current_envc(void)
+{
+    int envc = 0;
+    uint64_t env_start = current->mm->env_start;
+
+    while (env_start < current->mm->env_end) {
+        size_t len = strnlen_user((void __user *)env_start, MAX_ARG_STRLEN);
+
+        if (!len || len > MAX_ARG_STRLEN)
+            return -EFAULT;
+
+        env_start += len;
+        envc++;
+    }
+
+    return envc;
+}
+
+static int
+plan_separated_stack(struct nod_stack_info *stack_info,
+                     uint64_t *stack_info_addr,
+                     uint64_t *target_sp,
+                     int argc,
+                     char *argv[])
+{
+#define STACK_ROUND_LOCAL(sp, items)  ((elf_addr_t __user *)(((uint64_t)((sp) - (items))) & ~15UL))
+#define STACK_ADD_LOCAL(sp, items)    ((elf_addr_t __user *)(sp) - (items))
+#define STACK_ALLOC_LOCAL(sp, len)    ({ (sp) -= (len); sp; })
+    const int aux_items = 11 * 2;
+    int envc, i, items;
+    uint64_t p;
+
+    p = create_stack_with_red_zone(0, NOD_MONITOR_STACK_SIZE);
+    if (BAD_ADDR(p))
+        return (int)p;
+
+    stack_info->stack_start = p;
+    stack_info->stack_end = p + NOD_MONITOR_STACK_SIZE;
+    p = stack_info->stack_end - sizeof(void *);
+
+    p = STACK_ALLOC_LOCAL(p, 16);
+    *stack_info_addr = p = STACK_ALLOC_LOCAL(p, sizeof(*stack_info));
+
+    for (i = argc - 1; i >= 0; --i)
+        p = STACK_ALLOC_LOCAL(p, strlen(argv[i]) + 1);
+
+    envc = count_current_envc();
+    if (envc < 0)
+        return envc;
+
+    items = (argc + 1) + (envc + 1) + 1 + 1;
+    *target_sp = (uint64_t)STACK_ROUND_LOCAL(STACK_ADD_LOCAL(p, aux_items), items);
+    return 0;
+}
+
+static int
+create_bootstrap_tbls(struct elfhdr *exec,
+                      uint64_t load_addr,
+                      uint64_t phdr_addr,
+                      uint64_t interp_load_addr,
+                      const struct pt_regs *regs,
+                      const struct nod_stack_info *stack_info,
+                      uint64_t *bootstrap_stack_info_addr,
+                      uint64_t *target_sp,
+                      int argc,
+                      char *argv[])
+{
+#define STACK_ROUND_BOOT(sp, items)  ((elf_addr_t __user *)(((uint64_t)((sp) - (items))) & ~15UL))
+#define STACK_ADD_BOOT(sp, items)    ((elf_addr_t __user *)(sp) - (items))
+#define STACK_ALLOC_BOOT(sp, len)    ({ (sp) -= (len); sp; })
+    int i, envc, elf_info_idx, items;
+    uint64_t p, arg_start, original_rsp;
+    unsigned char k_rand_bytes[16];
+    elf_addr_t __user *sp;
+    elf_addr_t __user *u_rand_bytes;
+    elf_addr_t *elf_info = NULL;
+
+    p = original_rsp = regs->sp;
+
+    get_random_bytes(k_rand_bytes, sizeof(k_rand_bytes));
+    u_rand_bytes = (elf_addr_t __user *)STACK_ALLOC_BOOT(p, sizeof(k_rand_bytes));
+    if (copy_to_user(u_rand_bytes, k_rand_bytes, sizeof(k_rand_bytes)))
+        goto err;
+
+    *bootstrap_stack_info_addr = p = STACK_ALLOC_BOOT(p, sizeof(*stack_info));
+    if (copy_to_user((char __user *)p, stack_info, sizeof(*stack_info)))
+        goto err;
+
+    for (i = argc - 1; i >= 0; --i) {
+        int len = strlen(argv[i]) + 1;
+        p = STACK_ALLOC_BOOT(p, len);
+        if (copy_to_user((char __user *)p, argv[i], len))
+            goto err;
+    }
+    arg_start = p;
+
+#define INSERT_BOOT_AUX(id, val) \
+    do { \
+        elf_info[elf_info_idx++] = id; \
+        elf_info[elf_info_idx++] = val; \
+    } while (0)
+
+    elf_info_idx = 0;
+    elf_info = vmalloc(sizeof(elf_addr_t) * 11 * 2);
+    if (!elf_info)
+        goto err;
+    INSERT_BOOT_AUX(AT_HWCAP, ELF_HWCAP);
+    INSERT_BOOT_AUX(AT_PAGESZ, ELF_EXEC_PAGESIZE);
+    INSERT_BOOT_AUX(AT_CLKTCK, CLOCKS_PER_SEC);
+    INSERT_BOOT_AUX(AT_PHDR, phdr_addr);
+    INSERT_BOOT_AUX(AT_PHENT, sizeof(struct elf_phdr));
+    INSERT_BOOT_AUX(AT_PHNUM, exec->e_phnum);
+    INSERT_BOOT_AUX(AT_BASE, interp_load_addr);
+    INSERT_BOOT_AUX(AT_FLAGS, 0);
+    INSERT_BOOT_AUX(AT_ENTRY, load_addr + exec->e_entry);
+    INSERT_BOOT_AUX(AT_RANDOM, (elf_addr_t)(unsigned long)u_rand_bytes);
+    INSERT_BOOT_AUX(AT_NULL, 0);
+
+    envc = 0;
+
+    items = (argc + 1) + (envc + 1) + 1 + 1;
+    sp = STACK_ADD_BOOT(p, elf_info_idx);
+    sp = STACK_ROUND_BOOT(sp, items);
+    *target_sp = (unsigned long)sp;
+
+    if (__put_user(argc + 1, sp++))
+        goto err;
+
+    for (i = 0; i < argc; ++i) {
+        if (put_user((elf_addr_t)arg_start, sp++))
+            goto err;
+        arg_start += strlen(argv[i]) + 1;
+    }
+
+    if (put_user((elf_addr_t)*bootstrap_stack_info_addr, sp++))
+        goto err;
+
+    if (put_user(0, sp++))
+        goto err;
+
+    if (__put_user(0, sp++))
+        goto err;
+
+    if (copy_to_user(sp, elf_info, elf_info_idx * sizeof(elf_addr_t)))
+        goto err;
+
+    vfree(elf_info);
+    return NOD_SUCCESS;
+
+err:
+    *target_sp = original_rsp;
+    if (elf_info)
+        vfree(elf_info);
+    return -EFAULT;
+}
+
+static int
+update_stack_info(const struct nod_stack_info *stack_info, uint64_t stack_info_addr)
+{
+    return copy_to_user((char __user *)stack_info_addr, stack_info, sizeof(*stack_info));
+}
+
 static int resolve_phdr_vaddr(const struct elfhdr *elf_ex,
                               const struct elf_phdr *elf_phdrs,
                               uint64_t *phdr_vaddr)
@@ -108,7 +315,7 @@ static int resolve_phdr_vaddr(const struct elfhdr *elf_ex,
     return -ENOEXEC;
 }
 
-static int
+static int __maybe_unused
 create_elf_tbls(struct elfhdr *exec,
                 uint64_t load_addr,
                 uint64_t exec_phdr_addr,
@@ -334,18 +541,8 @@ do_load_monitor(const struct pt_regs *regs, uint64_t *entry, uint64_t *load,
     }
 
     monitor_map_addr = 0;
-    load_addr = elf_load_binary_anon(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
+    load_addr = elf_load_binary(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
                     ELF_ET_DYN_BASE, monitor_elf_phdata);
-	if (BAD_ADDR(load_addr)) {
-        monitor_map_addr = 0;
-        load_addr = elf_load_binary_anon(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
-                        0, monitor_elf_phdata);
-    }
-    if (BAD_ADDR(load_addr)) {
-        monitor_map_addr = 0;
-        load_addr = elf_load_binary(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
-                        ELF_ET_DYN_BASE, monitor_elf_phdata);
-    }
     if (BAD_ADDR(load_addr)) {
         monitor_map_addr = 0;
         load_addr = elf_load_binary(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
@@ -383,14 +580,14 @@ int
 nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
 {
     int retval;
-    uint64_t entry, sp;
-    unsigned long saved_sp;
-    struct elf64_hdr *cur_elf_ex;
-    uint64_t load_addr = 0, phdr_addr = 0, interp_load_addr = 0;
+    uint64_t active_sp;
+    uint64_t active_stack_info_addr;
+    uint64_t phdr_addr = 0;
     // nanoseconds start1, end1;
     // nanoseconds start2, end2;
 
     char *argv[] = { MONITOR_PATH, NULL };
+    const int argc = 1;
 
     if (!p || !regs || !current->mm || current->flags & PF_EXITING) {
         retval = -ESRCH;
@@ -412,52 +609,43 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
         break;
     }
 
-    if (!p->load_addr) {
+    if (!p->entry_addr) {
         // start1 = nod_nsecs();
-        retval = do_load_monitor(regs, &entry, &load_addr, &phdr_addr, &interp_load_addr);
+        retval = do_load_monitor(regs, &p->entry_addr, &p->load_addr, &phdr_addr, &p->interp_load_addr);
         // end1 = nod_nsecs();
         if (retval != NOD_SUCCESS) {
             goto out;
         }
-        cur_elf_ex = &monitor_elf_ex;
-    } else {
-        cur_elf_ex = NULL;
-        entry = p->load_addr + monitor_elf_ex.e_entry;
     }
 
+    phdr_addr = calc_phdr_addr(&monitor_elf_ex, monitor_elf_phdata, p->load_addr);
     p->stack.nr = syscall_get_nr(current, regs);
     syscall_get_arguments_deprecated(current, regs, 0, 1, &p->stack.code);
 
-    if (!p->monitor_stack_addr) {
-        unsigned long stack_addr;
-
-        stack_addr = vm_mmap(NULL, 0, NOD_MONITOR_STACK_SIZE,
-                             PROT_READ | PROT_WRITE,
-                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, 0);
-        if (BAD_ADDR(stack_addr)) {
-            retval = IS_ERR((void *)stack_addr) ? (int)stack_addr : -EINVAL;
-            goto out;
+    if (!p->stack_addr || !p->stack_info_addr || !p->stack.fsbase) {
+        if (!(p->stack.stack_start && p->stack.stack_end)) {
+            retval = plan_separated_stack(&p->stack, &p->stack_info_addr,
+                                          &p->stack_addr, argc, argv);
+            if (retval != NOD_SUCCESS)
+                goto out;
         }
-        p->monitor_stack_addr = stack_addr;
-        p->monitor_stack_len = NOD_MONITOR_STACK_SIZE;
-    }
+        p->stack.stack_addr = p->stack_addr;
+        p->stack.stack_info_addr = p->stack_info_addr;
 
-    saved_sp = regs->sp;
-    regs->sp = p->monitor_stack_addr + p->monitor_stack_len - 16;
-
-    // if (cur_elf_ex) start2 = nod_nsecs();
-    retval = create_elf_tbls(cur_elf_ex, load_addr, phdr_addr, interp_load_addr,
-                             regs, &p->stack, &sp, argv);
-    regs->sp = saved_sp;
-    // if (cur_elf_ex) {
-    //   end2 = nod_nsecs();
-    //   pr_info("%llu\n", (end1 - start1) + (end2 - start2));
-    // }
-    if (retval != NOD_SUCCESS) {
-        goto out;
-    }
-    if (!p->load_addr) {
-        p->load_addr = load_addr;
+        retval = create_bootstrap_tbls(&monitor_elf_ex, p->load_addr, phdr_addr,
+                                       p->interp_load_addr, regs, &p->stack,
+                                       &active_stack_info_addr, &active_sp,
+                                       argc, argv);
+        if (retval != NOD_SUCCESS)
+            goto out;
+    } else {
+        active_sp = p->stack_addr;
+        active_stack_info_addr = p->stack_info_addr;
+        p->stack.stack_addr = p->stack_addr;
+        p->stack.stack_info_addr = p->stack_info_addr;
+        retval = update_stack_info(&p->stack, active_stack_info_addr);
+        if (retval != 0)
+            goto out;
     }
 
     nod_proc_set_in(p);
@@ -469,11 +657,11 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
     // end1 = nod_nsecs();
     // pr_info("pre %llu\n", end1 - start1);
 
-    elf_reg_init(&current->thread, regs, 0);
-    regs->sp = sp;
-    regs->cx = regs->ip = entry;
+	elf_reg_init(&current->thread, regs, 0);
+	regs->sp = active_sp;
+	regs->cx = regs->ip = p->entry_addr;
 
-    return NOD_SUCCESS_LOAD;
+	return NOD_SUCCESS_LOAD;
 
 out:
     vpr_err("cannot transfer logging buffer (%d), tail=%u nevents=%llu flags=0x%lx status=%d\n",

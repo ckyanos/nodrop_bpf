@@ -1,5 +1,6 @@
 #include <linux/errno.h>
 #include <linux/hashtable.h>
+#include <linux/ktime.h>
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
@@ -29,6 +30,7 @@
 #define NOD_BPF_SUBMIT_F_FORCE_FLUSH	(1ULL << 0)
 #define NOD_BPF_SUBMIT_F_FROM_EXIT	(1ULL << 1)
 #define NOD_BPF_FLUSH_WATERMARK_BYTES	(BUFFER_SIZE * 3 / 4)
+#define NOD_BPF_KFUNC_MAX_EVENT_SIZE	PAGE_SIZE
 
 static DEFINE_HASHTABLE(g_proc_table, 10);
 static DEFINE_SPINLOCK(g_proc_table_lock);
@@ -37,6 +39,96 @@ static struct proc_dir_entry *g_nodrop_proc;
 static bool g_recording;
 
 static void nod_bpf_monitor_task_work(struct callback_head *work);
+
+struct nod_bpf_event_builder {
+	bool active;
+	u16 type;
+	u32 nargs;
+	u32 curarg;
+	u32 data_off;
+	u64 flags;
+	u8 data[NOD_BPF_KFUNC_MAX_EVENT_SIZE];
+};
+
+static DEFINE_PER_CPU(struct nod_bpf_event_builder, g_bpf_event_builder);
+
+static int nod_bpf_dataplane_builder_append(struct nod_bpf_event_builder *builder,
+					    u16 idx, const void *data, u32 len)
+{
+	struct nod_event_hdr *hdr;
+	u16 *sizes;
+
+	if(!data && len != 0) {
+		return -EINVAL;
+	}
+	if(len > NOD_MAX_ARG_SIZE) {
+		return -E2BIG;
+	}
+	if(!builder || !builder->active) {
+		return -EINVAL;
+	}
+	if(idx != builder->curarg || idx >= builder->nargs) {
+		return -EINVAL;
+	}
+	if(builder->data_off + len > NOD_BPF_KFUNC_MAX_EVENT_SIZE) {
+		return -ENOSPC;
+	}
+
+	sizes = (u16 *)(builder->data + sizeof(struct nod_event_hdr));
+	sizes[idx] = (u16)len;
+	if(len != 0) {
+		memcpy(builder->data + builder->data_off, data, len);
+		builder->data_off += len;
+	}
+	builder->curarg++;
+
+	hdr = (struct nod_event_hdr *)builder->data;
+	hdr->len = builder->data_off;
+	return 0;
+}
+
+static bool nod_bpf_param_len_valid(enum nod_param_type type, u32 len)
+{
+	switch(type) {
+	case PT_CHARBUF:
+	case PT_FSPATH:
+	case PT_FSRELPATH:
+	case PT_BYTEBUF:
+	case PT_SOCKADDR:
+	case PT_SOCKTUPLE:
+	case PT_FDLIST:
+	case PT_DYN:
+		return len <= NOD_MAX_ARG_SIZE;
+	case PT_FLAGS8:
+	case PT_UINT8:
+	case PT_SIGTYPE:
+	case PT_INT8:
+		return len == sizeof(u8);
+	case PT_FLAGS16:
+	case PT_UINT16:
+	case PT_SYSCALLID:
+	case PT_INT16:
+		return len == sizeof(u16);
+	case PT_FLAGS32:
+	case PT_UINT32:
+	case PT_MODE:
+	case PT_UID:
+	case PT_GID:
+	case PT_SIGSET:
+	case PT_INT32:
+		return len == sizeof(u32);
+	case PT_RELTIME:
+	case PT_ABSTIME:
+	case PT_UINT64:
+	case PT_INT64:
+	case PT_ERRNO:
+	case PT_FD:
+	case PT_PID:
+		return len == sizeof(u64);
+	default:
+		return false;
+	}
+}
 
 static bool nod_bpf_task_can_run_monitor(struct task_struct *task,
 					 struct nod_proc_info *p)
@@ -72,7 +164,11 @@ static void nod_bpf_refresh_proc_mm(struct nod_proc_info *p)
 	}
 	p->monitor_stack_addr = 0;
 	p->monitor_stack_len = 0;
+	p->entry_addr = 0;
 	p->load_addr = 0;
+	p->interp_load_addr = 0;
+	p->stack_addr = 0;
+	p->stack_info_addr = 0;
 	p->stack.fsbase = 0;
 	p->stack.ioctl_fd = -1;
 	p->mm = mm;
@@ -333,9 +429,12 @@ int nod_bpf_dataplane_submit_raw(const struct nod_bpf_raw_submit *submit)
 	nod_hybrid_runtime_note_seen();
 	p = nod_bpf_find_proc_info(current->pid);
 	if(!p) {
-		nod_hybrid_runtime_note_dropped_not_ready();
-		nod_hybrid_runtime_set_last_error(-EAGAIN);
-		return -EAGAIN;
+		p = nod_bpf_get_or_create_current();
+		if(!p) {
+			nod_hybrid_runtime_note_dropped_not_ready();
+			nod_hybrid_runtime_set_last_error(-ENOMEM);
+			return -ENOMEM;
+		}
 	}
 	if(p->status == NOD_IN ||
 	   p->status == NOD_RESTORE_CONTEXT ||
@@ -392,15 +491,194 @@ int nod_bpf_dataplane_submit_raw(const struct nod_bpf_raw_submit *submit)
 	return 0;
 }
 
+int nod_bpf_dataplane_event_begin(u16 type, u64 flags)
+{
+	struct nod_bpf_event_builder *builder;
+	struct nod_event_hdr *hdr;
+	u32 nargs;
+	u32 data_off;
+
+	if(type >= NODE_EVENT_MAX) {
+		return -EINVAL;
+	}
+	if(!READ_ONCE(g_recording) || !nod_hybrid_runtime_is_recording()) {
+		return -EAGAIN;
+	}
+	if(!nod_hybrid_runtime_should_trace_task(current)) {
+		nod_hybrid_runtime_note_isolated();
+		return -EAGAIN;
+	}
+
+	nargs = g_event_info[type].nparams;
+	if(nargs > NOD_MAX_EVENT_PARAMS) {
+		return -EINVAL;
+	}
+	data_off = sizeof(*hdr) + nargs * sizeof(u16);
+	if(data_off > NOD_BPF_KFUNC_MAX_EVENT_SIZE) {
+		return -E2BIG;
+	}
+
+	builder = this_cpu_ptr(&g_bpf_event_builder);
+	if(builder->active) {
+		return -EBUSY;
+	}
+
+	memset(builder, 0, sizeof(*builder));
+	builder->active = true;
+	builder->type = type;
+	builder->nargs = nargs;
+	builder->data_off = data_off;
+	builder->flags = flags;
+
+	hdr = (struct nod_event_hdr *)builder->data;
+	hdr->ts = ktime_get_ns();
+	hdr->tid = current->pid;
+	hdr->cpuid = raw_smp_processor_id();
+	hdr->type = type;
+	hdr->len = data_off;
+	hdr->nargs = nargs;
+	hdr->magic = NOD_EVENT_HDR_MAGIC;
+	return 0;
+}
+
+int nod_bpf_dataplane_event_append_param(u16 idx, u16 param_type,
+					 const void *data, u32 len)
+{
+	struct nod_bpf_event_builder *builder;
+	const struct nod_param_info *param_info;
+
+	if(!data && len != 0) {
+		return -EINVAL;
+	}
+	if(len > NOD_MAX_ARG_SIZE) {
+		return -E2BIG;
+	}
+
+	builder = this_cpu_ptr(&g_bpf_event_builder);
+	if(!builder->active) {
+		return -EINVAL;
+	}
+	if(idx != builder->curarg || idx >= builder->nargs) {
+		return -EINVAL;
+	}
+	if(builder->data_off + len > NOD_BPF_KFUNC_MAX_EVENT_SIZE) {
+		return -ENOSPC;
+	}
+
+	param_info = &g_event_info[builder->type].params[idx];
+	if(param_type != PT_NONE &&
+	   param_info->type != PT_DYN &&
+	   param_info->type != param_type) {
+		return -EINVAL;
+	}
+	if(!nod_bpf_param_len_valid(param_info->type, len)) {
+		return -EINVAL;
+	}
+
+	return nod_bpf_dataplane_builder_append(builder, idx, data, len);
+}
+
+int nod_bpf_dataplane_event_append_scalar(u16 idx, s64 value)
+{
+	struct nod_bpf_event_builder *builder;
+	const struct nod_param_info *param_info;
+	union {
+		u8 u8_value;
+		u16 u16_value;
+		u32 u32_value;
+		u64 u64_value;
+	} scalar;
+	u32 len;
+
+	builder = this_cpu_ptr(&g_bpf_event_builder);
+	if(!builder->active) {
+		return -EINVAL;
+	}
+	if(idx != builder->curarg || idx >= builder->nargs) {
+		return -EINVAL;
+	}
+
+	param_info = &g_event_info[builder->type].params[idx];
+	switch(param_info->type) {
+	case PT_FLAGS8:
+	case PT_UINT8:
+	case PT_SIGTYPE:
+	case PT_INT8:
+		scalar.u8_value = (u8)value;
+		len = sizeof(scalar.u8_value);
+		return nod_bpf_dataplane_builder_append(builder, idx, &scalar.u8_value, len);
+	case PT_FLAGS16:
+	case PT_UINT16:
+	case PT_SYSCALLID:
+	case PT_INT16:
+		scalar.u16_value = (u16)value;
+		len = sizeof(scalar.u16_value);
+		return nod_bpf_dataplane_builder_append(builder, idx, &scalar.u16_value, len);
+	case PT_FLAGS32:
+	case PT_UINT32:
+	case PT_MODE:
+	case PT_UID:
+	case PT_GID:
+	case PT_SIGSET:
+	case PT_INT32:
+		scalar.u32_value = (u32)value;
+		len = sizeof(scalar.u32_value);
+		return nod_bpf_dataplane_builder_append(builder, idx, &scalar.u32_value, len);
+	case PT_RELTIME:
+	case PT_ABSTIME:
+	case PT_UINT64:
+	case PT_INT64:
+	case PT_ERRNO:
+	case PT_FD:
+	case PT_PID:
+		scalar.u64_value = (u64)value;
+		len = sizeof(scalar.u64_value);
+		return nod_bpf_dataplane_builder_append(builder, idx, &scalar.u64_value, len);
+	default:
+		return -EINVAL;
+	}
+}
+
+int nod_bpf_dataplane_event_commit(void)
+{
+	struct nod_bpf_event_builder *builder;
+	struct nod_bpf_raw_submit submit;
+	int ret;
+
+	builder = this_cpu_ptr(&g_bpf_event_builder);
+	if(!builder->active) {
+		return -EINVAL;
+	}
+	if(builder->curarg != builder->nargs) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	submit.data = builder->data;
+	submit.len = ((struct nod_event_hdr *)builder->data)->len;
+	submit.flags = builder->flags;
+	ret = nod_bpf_dataplane_submit_raw(&submit);
+
+out:
+	memset(builder, 0, sizeof(*builder));
+	return ret;
+}
+
+int nod_bpf_dataplane_event_abort(u32 reason)
+{
+	struct nod_bpf_event_builder *builder;
+
+	(void)reason;
+	builder = this_cpu_ptr(&g_bpf_event_builder);
+	memset(builder, 0, sizeof(*builder));
+	return 0;
+}
+
 int nod_bpf_dataplane_flush_current(struct pt_regs *regs)
 {
 	struct nod_proc_info *p;
 	int rc;
 
-	(void)regs;
-	if(!READ_ONCE(g_recording)) {
-		return 0;
-	}
 	p = nod_bpf_find_proc_info(current->pid);
 	if(!p || p->status == NOD_IN) {
 		return 0;
@@ -413,24 +691,15 @@ int nod_bpf_dataplane_flush_current(struct pt_regs *regs)
 	   (p->buffer.info->tail == 0 && !p->buffer.overflow.filled)) {
 		return 0;
 	}
-	pr_warn_ratelimited("nodrop_bpf: flush pending pid=%d flags=0x%lx tail=%u nevents=%llu overflow=%u status=%d\n",
-			    current->pid,
-			    p->bpf_flush_flags,
-			    p->buffer.info->tail,
-			    (unsigned long long)p->buffer.info->nevents,
-			    p->buffer.overflow.filled,
-			    p->status);
-	if(p->monitor_work_queued) {
-		return 0;
-	}
-	p->monitor_work_queued = true;
-	rc = task_work_add(current, &p->monitor_work, TWA_RESUME);
-	if(rc != 0) {
+	rc = nod_load_monitor_regs(p, regs);
+	if(rc == NOD_SUCCESS_LOAD) {
+		p->bpf_flush_flags = 0;
 		p->monitor_work_queued = false;
-		nod_hybrid_runtime_set_last_error(rc);
-		return rc;
+		nod_hybrid_runtime_note_flush(NOD_THREADLET_FLUSH_BUFFER_WATERMARK);
+		return NOD_SUCCESS_LOAD;
 	}
-	return 0;
+	nod_hybrid_runtime_set_last_error(rc);
+	return rc;
 }
 
 int nod_bpf_dataplane_force_exit_flush_current(struct pt_regs *regs)
@@ -532,40 +801,15 @@ static int __proc_bufcount_read(struct nod_proc_info *p, unsigned long *ret, va_
 
 static int __proc_queue_stop_flush(struct nod_proc_info *p, unsigned long *ret, va_list args)
 {
-	struct task_struct *task;
-	int rc;
-
 	(void)ret;
 	(void)args;
 	if(!p->buffer.info ||
 	   p->status == NOD_IN ||
-	   p->monitor_work_queued ||
 	   (p->buffer.info->tail == 0 && !p->buffer.overflow.filled)) {
 		return 0;
 	}
 
 	p->bpf_flush_flags |= NOD_BPF_FLUSH_F_WATERMARK;
-	rcu_read_lock();
-	task = pid_task(find_vpid(p->pid), PIDTYPE_PID);
-	if(task) {
-		get_task_struct(task);
-	}
-	rcu_read_unlock();
-	if(!task) {
-		return 0;
-	}
-	if(!nod_bpf_task_can_run_monitor(task, p)) {
-		put_task_struct(task);
-		return 0;
-	}
-
-	p->monitor_work_queued = true;
-	rc = task_work_add(task, &p->monitor_work, TWA_SIGNAL);
-	put_task_struct(task);
-	if(rc != 0) {
-		p->monitor_work_queued = false;
-		nod_hybrid_runtime_set_last_error(rc);
-	}
 	return 0;
 }
 
@@ -743,20 +987,35 @@ static long nod_bpf_proc_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 		nod_bpf_dataplane_stop();
 		break;
 	case NOD_IOCTL_RESTORE_SECURITY:
-	case NOD_IOCTL_RESTORE_CONTEXT:
-		if(!p || p->pid != current->pid) {
-			ret = -ENODEV;
-			break;
-		}
-		if(copy_from_user(&stack, (void __user *)arg, sizeof(stack))) {
-			ret = -EFAULT;
-			break;
-		}
-		if(stack.hash != nod_calc_hash(&stack)) {
-			ret = -EINVAL;
-			break;
-		}
+		case NOD_IOCTL_RESTORE_CONTEXT:
+			if(!p || p->pid != current->pid) {
+				pr_warn_ratelimited("nodrop_bpf: restore ioctl no proc current=%d p=%px\n",
+						    current->pid, p);
+				ret = -ENODEV;
+				break;
+			}
+			if(copy_from_user(&stack, (void __user *)arg, sizeof(stack))) {
+				pr_warn_ratelimited("nodrop_bpf: restore ioctl copy stack failed pid=%d\n",
+						    current->pid);
+				ret = -EFAULT;
+				break;
+			}
+			if(stack.hash != nod_calc_hash(&stack)) {
+				pr_warn_ratelimited("nodrop_bpf: restore ioctl hash mismatch pid=%d got=%lx want=%lx fd=%d stack=%llx-%llx sp=%llx info=%llx\n",
+						    current->pid,
+						    stack.hash,
+						    nod_calc_hash(&stack),
+						    stack.ioctl_fd,
+						    (unsigned long long)stack.stack_start,
+						    (unsigned long long)stack.stack_end,
+						    (unsigned long long)stack.stack_addr,
+						    (unsigned long long)stack.stack_info_addr);
+				ret = -EINVAL;
+				break;
+			}
 		memcpy(&p->stack, &stack, sizeof(stack));
+		p->stack_addr = stack.stack_addr;
+		p->stack_info_addr = stack.stack_info_addr;
 		if(cmd == NOD_IOCTL_RESTORE_CONTEXT) {
 			ret = p->ctx.available ? (int)p->ctx.regs.ax : 0;
 			nod_restore_security(p);

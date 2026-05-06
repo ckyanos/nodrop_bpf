@@ -8,17 +8,7 @@
 #endif
 
 #include "event_fillers.h"
-
-#define UF_USED (1U << 0)
-#define UF_NEVER_DROP (1U << 1)
-#define UF_ALWAYS_DROP (1U << 2)
-#define UF_SIMPLEDRIVER_KEEP (1U << 3)
-#define NOD_BPF_SYSCALL_TABLE_SIZE 512
-
-struct nod_bpf_syscall_event_row {
-	unsigned int flags;
-	unsigned short event_type;
-};
+#include "nodrop_bpf_tables/syscall_event_table.h"
 
 struct nod_bpf_syscall_dispatch {
 	unsigned short event_type;
@@ -29,34 +19,10 @@ struct nod_bpf_event_dispatch {
 	unsigned short filler;
 };
 
-static __always_inline bool nod_bpf_lookup_event_dispatch(unsigned short event_type,
-							  struct nod_bpf_event_dispatch *out)
-{
-	if(!out) {
-		return false;
-	}
-
-	switch(event_type) {
-	#define NOD_BPF_EVENT_DISPATCH_ENTRY(event, filler_id) \
-	case event: \
-		out->filler = filler_id; \
-		return true;
-#include "event_dispatch_table.h"
-#undef NOD_BPF_EVENT_DISPATCH_ENTRY
-	default:
-		return false;
-	}
-}
-
-static const struct nod_bpf_syscall_event_row g_syscall_event_table[NOD_BPF_SYSCALL_TABLE_SIZE] = {
-#include "syscall_table_entries.h"
-};
-
 static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 							     struct nod_bpf_syscall_dispatch *out)
 {
-	struct nod_bpf_event_dispatch event_dispatch = {};
-	struct nod_bpf_syscall_event_row syscall_event = {};
+	struct nodrop_bpf_syscall_event_row syscall_event = {};
 	long sid = syscall_id;
 
 	if(!out) {
@@ -69,20 +35,35 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 	}
 #endif
 
-	if(sid < 0 || sid >= NOD_BPF_SYSCALL_TABLE_SIZE) {
+	if(sid < 0 || sid >= NODROP_BPF_SYSCALL_TABLE_SIZE) {
 		return false;
 	}
 
-	syscall_event = g_syscall_event_table[sid];
+#ifdef __NR_exit
+	if(sid == __NR_exit) {
+		out->event_type = NODE_SYSCALL_EXIT;
+		out->filler = nod_bpf_event_filler_id(NODE_SYSCALL_EXIT);
+		return out->filler < NOD_BPF_FILLER_MAX;
+	}
+#endif
+#ifdef __NR_exit_group
+	if(sid == __NR_exit_group) {
+		out->event_type = NODE_SYSCALL_EXIT_GROUP;
+		out->filler = nod_bpf_event_filler_id(NODE_SYSCALL_EXIT_GROUP);
+		return out->filler < NOD_BPF_FILLER_MAX;
+	}
+#endif
+
+	syscall_event = nodrop_bpf_syscall_event_table[sid];
 	if(!(syscall_event.flags & UF_USED)) {
 		return false;
 	}
 
 	out->event_type = syscall_event.event_type;
-	if(!nod_bpf_lookup_event_dispatch(syscall_event.event_type, &event_dispatch)) {
+	out->filler = nod_bpf_event_filler_id(syscall_event.event_type);
+	if(out->filler >= NOD_BPF_FILLER_MAX) {
 		return false;
 	}
-	out->filler = event_dispatch.filler;
 	return true;
 }
 

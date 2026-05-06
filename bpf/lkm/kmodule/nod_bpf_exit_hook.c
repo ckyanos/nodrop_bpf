@@ -48,11 +48,6 @@ static struct kprobe g_kp_lookup = {
 	.symbol_name = "kallsyms_lookup_name",
 };
 
-static bool unsafe_exit_hooks = false;
-module_param_named(unsafe_exit_hooks, unsafe_exit_hooks, bool, 0644);
-MODULE_PARM_DESC(unsafe_exit_hooks,
-		 "Enable experimental exit/exit_group monitor flush hook");
-
 static unsigned long nod_exit_lookup_name(const char *name)
 {
 	typedef unsigned long (*kallsyms_lookup_name_t)(const char *name);
@@ -136,9 +131,6 @@ int nod_bpf_exit_hook_start(void)
 {
 	int rc;
 
-	if(!unsafe_exit_hooks) {
-		return 0;
-	}
 	if(g_exit_ftrace_hooked) {
 		return 0;
 	}

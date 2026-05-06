@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 
@@ -42,6 +43,8 @@ weak void nod_monitor_exit(long code) {};
 // declarations of startup
 static void nod_start_main(int, char **, char **);
 static void nod_restore_context(struct nod_stack_info *p);
+static size_t *nod_prepare_separated_stack(int argc, char **argv, char **env,
+					   size_t aux[AUX_CNT], struct nod_stack_info *p);
 
 weak void init();
 weak void _fini();
@@ -59,6 +62,10 @@ START ": \n"
 "	lea _DYNAMIC(%rip),%rsi \n"
 "	andq $-16,%rsp \n"
 "	call " START "_c \n"
+"	mov $60,%rax \n"
+"	mov $-1,%rdi \n"
+"	syscall \n"
+"	hlt \n"
 );
 
 // uint64_t start, end, last_solved;
@@ -76,15 +83,16 @@ nod_restore_context(struct nod_stack_info *p) {
         // printf("\n-%llu-%llu-\n", end - start, p->buffer_info->n_solved_evts - last_solved);
         // last_solved = p->buffer_info->n_solved_evts;
         syscall(p->nr, p->code);
-    } else {
+	    } else {
 #ifdef NOD_PKEY_SUPPORT
-        if (likely(p->pkey != -1)) pkey_set(p->pkey, PKEY_DISABLE_WRITE);
+	        if (likely(p->pkey != -1)) pkey_set(p->pkey, PKEY_DISABLE_WRITE);
 #endif
-        // end = read_time();
-        // printf("\n-%llu-%llu-\n", end - start, p->buffer_info->n_solved_evts - last_solved);
-        // last_solved = p->buffer_info->n_solved_evts;
-        ioctl(p->ioctl_fd, NOD_IOCTL_RESTORE_CONTEXT, p);
-    }
+	        // end = read_time();
+	        // printf("\n-%llu-%llu-\n", end - start, p->buffer_info->n_solved_evts - last_solved);
+	        // last_solved = p->buffer_info->n_solved_evts;
+	        ASSERT_EXIT(likely(ioctl(p->ioctl_fd, NOD_IOCTL_RESTORE_CONTEXT, p) != -1),
+	                    "restore context ioctl failed",);
+	    }
     NOREACH
 }
 
@@ -107,11 +115,88 @@ nod_initialize(struct nod_stack_info *p) {
     nod_mmheap_init(mmheap_pool, sizeof(mmheap_pool));
 }
 
+static size_t *
+nod_prepare_separated_stack(int argc, char **argv, char **env,
+			    size_t aux[AUX_CNT], struct nod_stack_info *p)
+{
+#define STACK_ROUND_USER(sp, items)  ((size_t *)(((size_t)((sp) - (items))) & ~15UL))
+#define STACK_ADD_USER(sp, items)    ((size_t *)(sp) - (items))
+#define STACK_ALLOC_USER(sp, len)    ({ (sp) -= (len); sp; })
+#define INSERT_AUX_ENT_USER(id, val) \
+	do { \
+		aux_info[aux_idx++] = (id); \
+		aux_info[aux_idx++] = (val); \
+	} while (0)
+	size_t aux_info[11 * 2];
+	size_t arg_addrs[8];
+	size_t rand_addr, cur, expected_sp;
+	size_t i;
+	int envc = 0;
+	int aux_idx = 0;
+	int items;
+
+	if(argc < 1 || argc > 8 || !p || !p->stack_start || !p->stack_end) {
+		return NULL;
+	}
+
+	rand_addr = p->stack_end - sizeof(void *) - 16;
+	p->stack_info_addr = rand_addr - sizeof(*p);
+	cur = p->stack_info_addr;
+
+	for(i = argc - 1; i-- > 0;) {
+		size_t len = strlen(argv[i]) + 1;
+		cur = STACK_ALLOC_USER(cur, len);
+		arg_addrs[i] = cur;
+		memcpy((void *)cur, argv[i], len);
+	}
+
+	for(envc = 0; env[envc]; ++envc) {
+		;
+	}
+
+	items = argc + envc + 3;
+	expected_sp = (size_t)STACK_ROUND_USER(STACK_ADD_USER(cur, 11 * 2), items);
+	p->stack_addr = expected_sp;
+
+	if(aux[AT_RANDOM]) {
+		memcpy((void *)rand_addr, (void *)aux[AT_RANDOM], 16);
+	}
+
+	memcpy((void *)p->stack_info_addr, p, sizeof(*p));
+
+	{
+		size_t *new_sp = (size_t *)p->stack_addr;
+		*new_sp++ = argc;
+		for(i = 0; i < (size_t)argc - 1; ++i) {
+			*new_sp++ = arg_addrs[i];
+		}
+		*new_sp++ = p->stack_info_addr;
+		*new_sp++ = 0;
+		for(i = 0; env[i]; ++i) {
+			*new_sp++ = (size_t)env[i];
+		}
+		*new_sp++ = 0;
+
+		INSERT_AUX_ENT_USER(AT_HWCAP, aux[AT_HWCAP]);
+		INSERT_AUX_ENT_USER(AT_PAGESZ, aux[AT_PAGESZ]);
+		INSERT_AUX_ENT_USER(AT_CLKTCK, aux[AT_CLKTCK]);
+		INSERT_AUX_ENT_USER(AT_PHDR, aux[AT_PHDR]);
+		INSERT_AUX_ENT_USER(AT_PHENT, aux[AT_PHENT]);
+		INSERT_AUX_ENT_USER(AT_PHNUM, aux[AT_PHNUM]);
+		INSERT_AUX_ENT_USER(AT_BASE, aux[AT_BASE]);
+		INSERT_AUX_ENT_USER(AT_FLAGS, aux[AT_FLAGS]);
+		INSERT_AUX_ENT_USER(AT_ENTRY, aux[AT_ENTRY]);
+		INSERT_AUX_ENT_USER(AT_RANDOM, rand_addr);
+		INSERT_AUX_ENT_USER(AT_NULL, 0);
+		memcpy(new_sp, aux_info, aux_idx * sizeof(size_t));
+	}
+
+	return (size_t *)p->stack_addr;
+}
+
 static void
 nod_start_main(int argc, char **argv, char **env) {
-    struct nod_stack_info *p = (struct nod_stack_info *) argv[--argc];
-
-    argv[argc] = 0;
+    struct nod_stack_info *p = (struct nod_stack_info *) argv[argc - 1];
 
     if (unlikely(p->fsbase == 0)) {
         nod_initialize(p);
@@ -166,6 +251,8 @@ out:
 
     /* NOT REACHABLE */
     ASSERT_EXIT(unlikely(0), "FATAL: not reachable",);
+    syscall(SYS_exit, -1);
+    for(;;) {}
 }
 
 hidden void _start_c(size_t *sp, size_t *dynv) {
@@ -179,7 +266,8 @@ hidden void _start_c(size_t *sp, size_t *dynv) {
 
     if (likely(__info.fsbase != 0)) {
         nod_start_main(argc, argv, argv + argc + 1);
-        return;
+        syscall(SYS_exit, -1);
+        for(;;) {}
     }
 
     for (i = argc + 1; argv[i]; i++);
@@ -224,13 +312,31 @@ hidden void _start_c(size_t *sp, size_t *dynv) {
         *rel_addr += base;
     }
 
-    rel = (void *) (base + dyn[DT_RELA]);
-    rel_size = dyn[DT_RELASZ];
-    for (; rel_size; rel += 3, rel_size -= 3 * sizeof(size_t)) {
-        if (!IS_RELATIVE(rel[1], 0)) continue;
-        size_t *rel_addr = (void *) (base + rel[0]);
-        *rel_addr = base + rel[2];
-    }
+	rel = (void *) (base + dyn[DT_RELA]);
+	rel_size = dyn[DT_RELASZ];
+	for (; rel_size; rel += 3, rel_size -= 3 * sizeof(size_t)) {
+		if (!IS_RELATIVE(rel[1], 0)) continue;
+		size_t *rel_addr = (void *) (base + rel[0]);
+		*rel_addr = base + rel[2];
+	}
 
-    __libc_start_main((int (*)()) nod_start_main, *sp, (void *) (sp + 1), init, _fini, 0);
+	{
+		struct nod_stack_info *stack = (struct nod_stack_info *)argv[argc - 1];
+		size_t current_sp = (size_t)sp;
+
+		if(stack && stack->stack_start && stack->stack_end &&
+		   (current_sp < stack->stack_start || current_sp >= stack->stack_end)) {
+			size_t *new_sp = nod_prepare_separated_stack(argc, argv, argv + argc + 1,
+								     aux, stack);
+			if(new_sp) {
+				sp = new_sp;
+				argc = *sp;
+				argv = (void *)(sp + 1);
+			}
+		}
+	}
+
+	__libc_start_main((int (*)()) nod_start_main, *sp, (void *) (sp + 1), init, _fini, 0);
+	syscall(SYS_exit, -1);
+	for(;;) {}
 }

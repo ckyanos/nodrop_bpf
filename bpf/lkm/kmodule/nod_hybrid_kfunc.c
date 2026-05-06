@@ -12,7 +12,11 @@
 #include "threadlet_relay_abi.h"
 
 BTF_SET8_START(nod_hybrid_kfunc_ids)
-BTF_ID_FLAGS(func, nod_hybrid_bpf_submit)
+BTF_ID_FLAGS(func, nod_bpf_event_begin)
+BTF_ID_FLAGS(func, nod_bpf_event_append_param)
+BTF_ID_FLAGS(func, nod_bpf_event_append_scalar)
+BTF_ID_FLAGS(func, nod_bpf_event_commit)
+BTF_ID_FLAGS(func, nod_bpf_event_abort)
 BTF_SET8_END(nod_hybrid_kfunc_ids)
 
 static const struct btf_kfunc_id_set nod_hybrid_kfunc_set = {
@@ -30,14 +34,33 @@ void nod_hybrid_kfunc_unregister(void)
 {
 }
 
-__bpf_kfunc int nod_hybrid_bpf_submit(const void *data, u32 data__sz, u64 flags)
+__bpf_kfunc int nod_bpf_event_begin(u16 type, u64 flags)
 {
-	struct nod_bpf_raw_submit submit = {
-		.data = data,
-		.len = data__sz,
-		.flags = flags,
-	};
-
-	return nod_bpf_dataplane_submit_raw(&submit);
+	return nod_bpf_dataplane_event_begin(type, flags);
 }
-EXPORT_SYMBOL_GPL(nod_hybrid_bpf_submit);
+EXPORT_SYMBOL_GPL(nod_bpf_event_begin);
+
+__bpf_kfunc int nod_bpf_event_append_param(u16 idx, u16 param_type,
+					   const void *data, u32 data__sz)
+{
+	return nod_bpf_dataplane_event_append_param(idx, param_type, data, data__sz);
+}
+EXPORT_SYMBOL_GPL(nod_bpf_event_append_param);
+
+__bpf_kfunc int nod_bpf_event_append_scalar(u16 idx, s64 value)
+{
+	return nod_bpf_dataplane_event_append_scalar(idx, value);
+}
+EXPORT_SYMBOL_GPL(nod_bpf_event_append_scalar);
+
+__bpf_kfunc int nod_bpf_event_commit(void)
+{
+	return nod_bpf_dataplane_event_commit();
+}
+EXPORT_SYMBOL_GPL(nod_bpf_event_commit);
+
+__bpf_kfunc int nod_bpf_event_abort(u32 reason)
+{
+	return nod_bpf_dataplane_event_abort(reason);
+}
+EXPORT_SYMBOL_GPL(nod_bpf_event_abort);

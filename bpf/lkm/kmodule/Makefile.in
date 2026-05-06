@@ -9,11 +9,16 @@ nodrop_hybrid-y := \
 	nod_hybrid_trace.o \
 	nod_bpf_exit_hook.o \
 	nod_hybrid_kfunc.o \
+	dynamic_params_table.o \
+	events_table.o \
+	flags_table.o \
 
 obj-m += nodrop_hybrid.o
 ccflags-y += @KBUID_FLAGS@ -g
 
 KDIR ?= /lib/modules/@KERNEL_RELEASE@/build
+LLVM_OBJCOPY ?= $(or $(shell command -v llvm-objcopy 2>/dev/null),$(shell command -v llvm-objcopy-18 2>/dev/null),$(shell command -v objcopy 2>/dev/null))
+export LLVM_OBJCOPY
 
 TOP := $(shell pwd)
 all:

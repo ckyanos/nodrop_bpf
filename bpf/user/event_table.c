@@ -2,79 +2,98 @@
 
 #include <stddef.h>
 
-#include "../common/event_param_defs.h"
-#include "../common/event_table_defs.h"
-#include "../common/nodrop_event_info_table.h"
-#include "../common/shared_defs.h"
+#include "../../include/events.h"
 
-static const struct nod_user_event_param_desc g_default_params[NOD_BPF_MAX_EVENT_PARAMS] = {
-	{"p0", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p1", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p2", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p3", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p4", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p5", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p6", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p7", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p8", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p9", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p10", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p11", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p12", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p13", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p14", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p15", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p16", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p17", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p18", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p19", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p20", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p21", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p22", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p23", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p24", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p25", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p26", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p27", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p28", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p29", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p30", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-	{"p31", 0, 0, -1, "PT_UNKNOWN", "PF_UNKNOWN", "NONE"},
-};
+static const char *nod_param_type_token(enum nod_param_type type)
+{
+	switch(type) {
+	case PT_NONE: return "PT_NONE";
+	case PT_INT8: return "PT_INT8";
+	case PT_INT16: return "PT_INT16";
+	case PT_INT32: return "PT_INT32";
+	case PT_INT64: return "PT_INT64";
+	case PT_UINT8: return "PT_UINT8";
+	case PT_UINT16: return "PT_UINT16";
+	case PT_UINT32: return "PT_UINT32";
+	case PT_UINT64: return "PT_UINT64";
+	case PT_CHARBUF: return "PT_CHARBUF";
+	case PT_BYTEBUF: return "PT_BYTEBUF";
+	case PT_ERRNO: return "PT_ERRNO";
+	case PT_FD: return "PT_FD";
+	case PT_PID: return "PT_PID";
+	case PT_FSPATH: return "PT_FSPATH";
+	case PT_SYSCALLID: return "PT_SYSCALLID";
+	case PT_SOCKADDR: return "PT_SOCKADDR";
+	case PT_SOCKTUPLE: return "PT_SOCKTUPLE";
+	case PT_FLAGS8: return "PT_FLAGS8";
+	case PT_FLAGS16: return "PT_FLAGS16";
+	case PT_FLAGS32: return "PT_FLAGS32";
+	case PT_SIGTYPE: return "PT_SIGTYPE";
+	case PT_RELTIME: return "PT_RELTIME";
+	case PT_ABSTIME: return "PT_ABSTIME";
+	case PT_DYN: return "PT_DYN";
+	case PT_FDLIST: return "PT_FDLIST";
+	case PT_MODE: return "PT_MODE";
+	case PT_FSRELPATH: return "PT_FSRELPATH";
+	default: return "PT_UNKNOWN";
+	}
+}
 
-struct nod_user_param_override {
-	uint16_t event_type;
-	uint16_t index;
-	struct nod_user_event_param_desc desc;
-};
+static const char *nod_print_format_token(enum nod_print_format fmt)
+{
+	switch(fmt) {
+	case PF_NA: return "PF_NA";
+	case PF_DEC: return "PF_DEC";
+	case PF_HEX: return "PF_HEX";
+	case PF_OCT: return "PF_OCT";
+	default: return "PF_UNKNOWN";
+	}
+}
 
-#define NOD_USER_PARAM_OVERRIDE(evt, idx, pname, ptype, pflag, pdyn_idx, pdyn_tok) \
-	{                                                                        \
-		.event_type = (uint16_t)(evt),                                   \
-		.index = (uint16_t)(idx),                                        \
-		.desc = {                                                        \
-			.name = (pname),                                         \
-			.type = 0,                                               \
-			.print_flag = 0,                                         \
-			.dynamic_idx = (int16_t)(pdyn_idx),                      \
-			.type_token = (ptype),                                   \
-			.print_token = (pflag),                                  \
-			.dynamic_token = (pdyn_tok),                             \
-		},                                                               \
-	},
+static const char *nod_dynamic_token(const struct nod_param_info *param)
+{
+	if(!param || param->type != PT_DYN) {
+		return NULL;
+	}
+	if(param->info == sockopt_dynamic_param) {
+		return "NOD_SOCKOPT_IDX_MAX";
+	}
+	if(param->info == ptrace_dynamic_param) {
+		return "NOD_PTRACE_IDX_MAX";
+	}
+	if(param->info == bpf_dynamic_param) {
+		return "NOD_BPF_IDX_MAX";
+	}
+	return NULL;
+}
 
-static const struct nod_user_param_override g_user_param_overrides[] = {
-	NOD_EVENT_PARAM_META_TABLE(NOD_USER_PARAM_OVERRIDE)
-};
+static int16_t nod_dynamic_dirfd_idx(const struct nod_param_info *param)
+{
+	unsigned long raw;
 
-#undef NOD_USER_PARAM_OVERRIDE
+	if(!param || !param->info || param->type == PT_DYN) {
+		return -1;
+	}
+
+	raw = (unsigned long)param->info;
+	if(raw < NOD_MAX_EVENT_PARAMS) {
+		return (int16_t)raw;
+	}
+
+	return -1;
+}
 
 static const struct nod_user_event_info *nod_find_event_info(uint16_t event_type)
 {
-	const struct nod_bpf_event_info *info = nod_bpf_event_info_get(event_type);
+	const struct nod_event_info *info;
 	static __thread struct nod_user_event_info user_info;
 
-	if(!info) {
+	if(event_type >= NODE_EVENT_MAX) {
+		return NULL;
+	}
+
+	info = &g_event_info[event_type];
+	if(info->name[0] == '\0') {
 		return NULL;
 	}
 
@@ -84,7 +103,7 @@ static const struct nod_user_event_info *nod_find_event_info(uint16_t event_type
 	user_info.nparams = info->nparams;
 	user_info.category = info->category;
 	user_info.flags = info->flags;
-	user_info.params = g_default_params;
+	user_info.params = NULL;
 	return &user_info;
 }
 
@@ -117,20 +136,23 @@ const struct nod_user_event_param_desc *nod_user_event_param_desc(uint16_t event
 								   unsigned int index)
 {
 	const struct nod_user_event_info *info = nod_find_event_info(event_type);
-	size_t i;
+	const struct nod_param_info *param;
+	static __thread struct nod_user_event_param_desc desc;
 
-	if(!info || index >= info->nparams || index >= NOD_BPF_MAX_EVENT_PARAMS) {
+	if(!info || index >= info->nparams || index >= NOD_MAX_EVENT_PARAMS) {
 		return NULL;
 	}
 
-	for(i = 0; i < sizeof(g_user_param_overrides) / sizeof(g_user_param_overrides[0]); ++i) {
-		if(g_user_param_overrides[i].event_type == event_type &&
-		   g_user_param_overrides[i].index == index) {
-			return &g_user_param_overrides[i].desc;
-		}
-	}
+	param = &g_event_info[event_type].params[index];
+	desc.name = param->name;
+	desc.type = (uint16_t)param->type;
+	desc.print_flag = (uint16_t)param->fmt;
+	desc.dynamic_idx = nod_dynamic_dirfd_idx(param);
+	desc.type_token = nod_param_type_token(param->type);
+	desc.print_token = nod_print_format_token(param->fmt);
+	desc.dynamic_token = nod_dynamic_token(param);
 
-	return &g_default_params[index];
+	return &desc;
 }
 
 const char *nod_user_event_param_name(uint16_t event_type, unsigned int index)

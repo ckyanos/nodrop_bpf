@@ -286,9 +286,7 @@ TRACEPOINT_PROBE(hybrid_sys_exit_probe, struct pt_regs *regs, long ret)
 		return;
 	}
 	nod_bpf_dataplane_prepare_current(regs);
-	if(nod_hybrid_runtime_is_recording()) {
-		nod_bpf_dataplane_flush_current(regs);
-	}
+	nod_bpf_dataplane_flush_current(regs);
 	if(!nod_hybrid_runtime_tracepoint_debug_enabled()) {
 		return;
 	}

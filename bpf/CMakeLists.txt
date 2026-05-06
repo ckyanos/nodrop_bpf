@@ -83,10 +83,44 @@ find_package(BpfObject REQUIRED)
 set(BPF_KERNEL_DIR ${CMAKE_CURRENT_SOURCE_DIR}/kernel)
 set(BPF_USER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/user)
 set(BPF_COMMON_DIR ${CMAKE_CURRENT_SOURCE_DIR}/common)
+find_program(NOD_BPF_PYTHON3 NAMES python3 REQUIRED)
 set(NOD_BPF_EXTRA_CFLAGS)
 if(NOD_BPF_ENABLE_HYBRID_KFUNC)
   list(APPEND NOD_BPF_EXTRA_CFLAGS -DNOD_BPF_ENABLE_HYBRID_KFUNC)
 endif()
+
+add_custom_target(nodrop_bpf_table_check
+  COMMAND ${NOD_BPF_PYTHON3}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/nodrop_bpf_table_check.py
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..
+  DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/nodrop_bpf_table_check.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/nodrop_bpf_table_sync.py
+    ${CMAKE_CURRENT_SOURCE_DIR}/../kmodule/tables/events_table.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../kmodule/fillers_table.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../kmodule/syscall_table.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../kmodule/tables/flags_table.c
+  COMMENT "Validate generated NoDrop BPF event/syscall tables"
+  VERBATIM
+)
+
+add_custom_target(nodrop_bpf_active_check
+  COMMAND ${NOD_BPF_PYTHON3}
+    ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/nodrop_bpf_active_check.py
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/..
+  DEPENDS
+    ${CMAKE_CURRENT_SOURCE_DIR}/../scripts/nodrop_bpf_active_check.py
+    ${BPF_KERNEL_DIR}/nodrop_bpf_active_fillers.h
+    ${BPF_KERNEL_DIR}/nodrop_bpf_tail_called/programs.h
+    ${BPF_KERNEL_DIR}/syscall_table.h
+    ${BPF_USER_DIR}/nodrop.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/../kmodule/fillers_table.c
+    /root/test/NoDrop/kmodule/fillers.h
+    /root/test/NoDrop/kmodule/fillers.c
+    /root/test/NoDrop/kmodule/fillers_table.c
+  COMMENT "Validate active NoDrop BPF filler manifest"
+  VERBATIM
+)
 
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/lkm/kmodule
                  ${CMAKE_CURRENT_BINARY_DIR}/lkm_kmodule)
@@ -95,8 +129,11 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/lkm/kmodule
 file(GLOB apps RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} kernel/*.bpf.c)
 file(GLOB_RECURSE bpf_dep_headers RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
   kernel/*.h
+  kernel/nodrop_bpf_tail_called/*.bpf.c
   common/*.h
 )
+list(FILTER bpf_dep_headers EXCLUDE REGEX "^kernel/quarantine/")
+list(FILTER bpf_dep_headers EXCLUDE REGEX "^kernel/reference/")
 if(NOT CARGO_EXISTS)
   list(REMOVE_ITEM apps kernel/profile.bpf.c)
 endif()
@@ -105,15 +142,16 @@ foreach(app ${apps})
 
   # Build object skeleton and depend skeleton on libbpf build
   bpf_object(${app_stem} ${app} ${bpf_dep_headers})
-  add_dependencies(${app_stem}_skel libbpf-build bpftool-build)
+  add_dependencies(${app_stem}_skel
+    libbpf-build
+    bpftool-build
+    nodrop_bpf_table_check
+    nodrop_bpf_active_check)
 
-  add_executable(${app_stem} ${BPF_USER_DIR}/${app_stem}.c)
-  if(${app_stem} STREQUAL nodrop)
-    target_sources(${app_stem} PRIVATE
-      ${BPF_USER_DIR}/monitor_compat.c
-      ${BPF_USER_DIR}/event_table.c
-    )
-    target_link_libraries(${app_stem} pthread)
+  if(${app_stem} STREQUAL test)
+    add_executable(${app_stem} EXCLUDE_FROM_ALL ${BPF_USER_DIR}/${app_stem}.c)
+  else()
+    add_executable(${app_stem} ${BPF_USER_DIR}/${app_stem}.c)
   endif()
   target_include_directories(${app_stem} PRIVATE
     ${BPF_USER_DIR}
@@ -133,10 +171,14 @@ add_executable(monitor_compat_selftest
   ${BPF_USER_DIR}/monitor_compat.c
   ${BPF_USER_DIR}/event_table.c
   ${BPF_USER_DIR}/monitor_compat_selftest.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../kmodule/tables/dynamic_params_table.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../kmodule/tables/events_table.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/../kmodule/tables/flags_table.c
 )
 target_include_directories(monitor_compat_selftest PRIVATE
   ${BPF_USER_DIR}
   ${BPF_COMMON_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/../include
 )
 
 add_executable(nodrop_hybrid_ctl

@@ -45,6 +45,9 @@ set(HYBRID_KMODULE_SOURCES
 	../threadlet_relay_abi.h
 	../../../kmodule/fillers.h
 	../../../kmodule/flags.h
+	../../../kmodule/tables/dynamic_params_table.c
+	../../../kmodule/tables/events_table.c
+	../../../kmodule/tables/flags_table.c
 	../../../include/common.h
 	../../../include/events.h
 	../../../include/ioctl.h

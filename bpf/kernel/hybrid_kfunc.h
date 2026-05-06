@@ -10,8 +10,16 @@
 #define NOD_BPF_THREADLET_SUBMIT_F_FROM_EXIT (1ULL << 1)
 
 #ifdef NOD_BPF_ENABLE_HYBRID_KFUNC
-extern int nod_hybrid_bpf_submit(const void *data, unsigned int data__sz,
-				 unsigned long long flags) __ksym __weak;
+extern int nod_bpf_event_begin(unsigned short type,
+			       unsigned long long flags) __ksym __weak;
+extern int nod_bpf_event_append_param(unsigned short idx,
+				      unsigned short param_type,
+				      const void *data,
+				      unsigned int data__sz) __ksym __weak;
+extern int nod_bpf_event_append_scalar(unsigned short idx,
+				       long long value) __ksym __weak;
+extern int nod_bpf_event_commit(void) __ksym __weak;
+extern int nod_bpf_event_abort(unsigned int reason) __ksym __weak;
 #define NOD_BPF_HAVE_HYBRID_KFUNC 1
 #endif
 

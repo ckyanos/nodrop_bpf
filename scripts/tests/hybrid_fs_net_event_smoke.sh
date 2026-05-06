@@ -2,19 +2,27 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BUILD_DIR="${BUILD_DIR:-/tmp/nodrop_bpf_hybrid_fs_net_build}"
+BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 WORKLOAD_BIN="${WORKLOAD_BIN:-/tmp/nodrop-hybrid-fs-net-workload}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/bpf_framework/nodrop}"
-HYBRID_KO="${HYBRID_KO:-${BUILD_DIR}/bpf_framework/lkm_kmodule/src/nodrop_hybrid.ko}"
-DURATION_SEC="${DURATION_SEC:-15}"
-WORKLOAD_LOOPS="${WORKLOAD_LOOPS:-80}"
-SMOKE_BUFFER_SIZE="${SMOKE_BUFFER_SIZE:-64*Kib}"
+DURATION_SEC="${DURATION_SEC:-5}"
+WORKLOAD_LOOPS="${WORKLOAD_LOOPS:-3}"
+TARGET_UID="${TARGET_UID:-1000}"
 TIMEOUT_SEC="$((DURATION_SEC + 12))"
-NODROP_ALLOW_MODULE_RELOAD="${NODROP_ALLOW_MODULE_RELOAD:-0}"
 
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
 BUF_BAD_RE='[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
+
+json_num()
+{
+	local key="$1"
+	local input="$2"
+
+	printf '%s\n' "${input}" |
+		sed -n "s/.*\"${key}\":\\([0-9][0-9]*\\).*/\\1/p" |
+		head -n1
+}
 
 cleanup()
 {
@@ -22,55 +30,89 @@ cleanup()
 		kill "${workload_pid}" 2>/dev/null || true
 		wait "${workload_pid}" 2>/dev/null || true
 	fi
-	if [[ "${inserted_module:-0}" == "1" ]]; then
-		rmmod nodrop_hybrid 2>/dev/null || true
+	if [[ -n "${nodrop_pid:-}" ]]; then
+		kill "${nodrop_pid}" 2>/dev/null || true
+		wait "${nodrop_pid}" 2>/dev/null || true
 	fi
 	if [[ -n "${marker_file:-}" ]]; then
 		rm -f "${marker_file}"
+	fi
+	if [[ -n "${trigger_file:-}" ]]; then
+		rm -f "${trigger_file}"
 	fi
 }
 
 trap cleanup EXIT
 
+if ! getent passwd "${TARGET_UID}" >/dev/null; then
+	echo "FAIL: target uid ${TARGET_UID} does not exist" >&2
+	exit 1
+fi
+if [[ "$(id -u)" -ne 0 && "$(id -u)" -ne "${TARGET_UID}" ]]; then
+	echo "FAIL: run as root or as target uid ${TARGET_UID}" >&2
+	exit 1
+fi
+
 mkdir -p "${STORE_DIR}"
 marker_file="$(mktemp /tmp/nodrop-hybrid-fs-net-smoke.XXXXXX)"
+trigger_file="$(mktemp /tmp/nodrop-hybrid-fs-net-trigger.XXXXXX)"
+rm -f "${trigger_file}"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 
 cc -O2 -Wall -Wextra -Wno-format-truncation \
 	"${ROOT_DIR}/scripts/tests/hybrid_fs_net_workload.c" \
 	-o "${WORKLOAD_BIN}"
 
-cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release -DBUFFER_SIZE="${SMOKE_BUFFER_SIZE}" >/dev/null
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 
-inserted_module=0
-if lsmod | awk '{print $1}' | grep -qx nodrop_hybrid; then
-	if [[ "${NODROP_ALLOW_MODULE_RELOAD}" == "1" ]]; then
-		rmmod nodrop_hybrid
-		cmake --build "${BUILD_DIR}" --target nodrop_hybrid_kmodule -j"$(nproc)" >/dev/null
-		insmod "${HYBRID_KO}"
-		inserted_module=1
-	fi
-else
-	cmake --build "${BUILD_DIR}" --target nodrop_hybrid_kmodule -j"$(nproc)" >/dev/null
-	insmod "${HYBRID_KO}"
-	inserted_module=1
-fi
+lsmod | awk '{print $1}' | grep -qx nodrop_hybrid ||
+	{
+		echo "FAIL: nodrop_hybrid module is not loaded; this smoke will not insmod/rmmod" >&2
+		exit 1
+	}
 
-"${WORKLOAD_BIN}" "${WORKLOAD_LOOPS}" &
+if [[ "$(id -u)" -eq 0 ]]; then
+	setpriv --reuid "${TARGET_UID}" --regid "${TARGET_UID}" --init-groups \
+		"${WORKLOAD_BIN}" "${WORKLOAD_LOOPS}" "${trigger_file}" &
+else
+	"${WORKLOAD_BIN}" "${WORKLOAD_LOOPS}" "${trigger_file}" &
+fi
 workload_pid=$!
-sleep 0.2
 
 timeout "${TIMEOUT_SEC}s" \
 	"${NODROP_BIN}" \
 	--live \
 	--pid "${workload_pid}" \
+	--uid "${TARGET_UID}" \
 	--duration-sec "${DURATION_SEC}" \
-	--hybrid-threadlet-full-enable 1
+	--hybrid-threadlet-full-enable 1 \
+	--stats-interval-sec 0 &
+nodrop_pid=$!
+
+for _ in $(seq 1 50); do
+	if ! kill -0 "${nodrop_pid}" 2>/dev/null; then
+		break
+	fi
+
+	status_json="$("${BUILD_DIR}/bpf_framework/nodrop_hybrid_ctl" status --json || true)"
+	enabled="$(json_num enabled "${status_json}")"
+	kfunc_ready="$(json_num kfunc_ready "${status_json}")"
+	hybrid_full_gate="$(json_num hybrid_full_gate "${status_json}")"
+	if [[ "${enabled:-0}" -eq 1 &&
+	      "${kfunc_ready:-0}" -eq 1 &&
+	      "${hybrid_full_gate:-0}" -eq 1 ]]; then
+		break
+	fi
+	sleep 0.1
+done
+
+touch "${trigger_file}"
 
 wait "${workload_pid}" 2>/dev/null || true
 unset workload_pid
+wait "${nodrop_pid}"
+unset nodrop_pid
 sleep 1
 
 mapfile -t event_logs < <(

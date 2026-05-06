@@ -30,6 +30,17 @@ static void ignore_ssize(ssize_t ret)
 	(void)ret;
 }
 
+static void wait_for_trigger(const char *trigger)
+{
+	if(!trigger)
+		return;
+	for(;;) {
+		if(access(trigger, F_OK) == 0)
+			return;
+		usleep(20000);
+	}
+}
+
 static void run_fs_once(const char *root)
 {
 	char dir[512];
@@ -140,13 +151,17 @@ out_srv:
 int main(int argc, char **argv)
 {
 	int loops = 8;
+	const char *trigger = NULL;
 	char root[256];
 
 	if(argc > 1)
 		loops = atoi(argv[1]);
 	if(loops <= 0)
 		loops = 1;
+	if(argc > 2)
+		trigger = argv[2];
 
+	wait_for_trigger(trigger);
 	snprintf(root, sizeof(root), "/tmp/nodrop-fs-net-%ld", (long)getpid());
 	for(int i = 0; i < loops; ++i) {
 		run_fs_once(root);

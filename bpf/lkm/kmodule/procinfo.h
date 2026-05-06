@@ -47,7 +47,11 @@ struct nod_proc_info {
 	struct mm_struct *mm;
 	struct nod_buffer buffer;
 	int ioctl_fd;
-	unsigned long load_addr;
+	uint64_t load_addr;
+	uint64_t interp_load_addr;
+	uint64_t entry_addr;
+	uint64_t stack_addr;
+	uint64_t stack_info_addr;
 	unsigned long monitor_stack_addr;
 	unsigned long monitor_stack_len;
 	struct callback_head monitor_work;

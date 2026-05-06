@@ -1543,7 +1543,22 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 	} else if((hdr->type == NODE_SYSCALL_READV || hdr->type == 215) && hdr->nargs == 4) {
 		long long fd, res;
 		__builtin_memcpy(&fd, payload, sizeof(fd));
-		if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(long long)) {
+		if(lengths[1] == sizeof(long long) && lengths[2] == sizeof(unsigned int)) {
+			unsigned int size;
+			const unsigned char *data_ptr;
+			unsigned int data_len;
+
+			__builtin_memcpy(&res, payload + lengths[0], sizeof(res));
+			__builtin_memcpy(&size, payload + lengths[0] + lengths[1], sizeof(size));
+			data_ptr = payload + lengths[0] + lengths[1] + lengths[2];
+			data_len = lengths[3];
+			fprintf(out, ",\"name\":\"readv\",\"fd\":%lld,\"size\":%u,\"res\":%lld", fd, size, res);
+			if(nod_data_enabled()) {
+				fputs(",\"data\":\"", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 1);
+				fputs("\"", out);
+			}
+		} else if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(long long)) {
 			unsigned int size;
 			const unsigned char *data_ptr;
 			unsigned int data_len;
@@ -1596,7 +1611,24 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 		long long fd, res;
 		unsigned long long pos;
 		__builtin_memcpy(&fd, payload, sizeof(fd));
-		if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(unsigned long long) &&
+		if(lengths[1] == sizeof(unsigned long long) && lengths[2] == sizeof(long long) &&
+		   lengths[3] == sizeof(unsigned int)) {
+			unsigned int size;
+			const unsigned char *data_ptr;
+			unsigned int data_len;
+
+			__builtin_memcpy(&pos, payload + lengths[0], sizeof(pos));
+			__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+			__builtin_memcpy(&size, payload + lengths[0] + lengths[1] + lengths[2], sizeof(size));
+			data_ptr = payload + lengths[0] + lengths[1] + lengths[2] + lengths[3];
+			data_len = lengths[4];
+			fprintf(out, ",\"name\":\"preadv\",\"fd\":%lld,\"size\":%u,\"pos\":%llu,\"res\":%lld", fd, size, pos, res);
+			if(nod_data_enabled()) {
+				fputs(",\"data\":\"", out);
+				nod_write_data_encoded(out, data_ptr, data_len, 1);
+				fputs("\"", out);
+			}
+		} else if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(unsigned long long) &&
 		   lengths[3] == sizeof(long long)) {
 			unsigned int size;
 			const unsigned char *data_ptr;
@@ -1677,14 +1709,14 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 		  (hdr->nargs == 4 || hdr->nargs == 5)) {
 		if(hdr->nargs == 5) {
 			long long fd;
-			unsigned long long path;
 			unsigned int flags, mode, dev;
 			__builtin_memcpy(&fd, payload, sizeof(fd));
-			__builtin_memcpy(&path, payload + lengths[0], sizeof(path));
 			__builtin_memcpy(&flags, payload + lengths[0] + lengths[1], sizeof(flags));
 			__builtin_memcpy(&mode, payload + lengths[0] + lengths[1] + lengths[2], sizeof(mode));
 			__builtin_memcpy(&dev, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(dev));
-			fprintf(out, ",\"name\":\"open\",\"fd\":%lld,\"path\":%llu,\"flags\":%u,\"mode\":%u,\"dev\":%u", fd, path, flags, mode, dev);
+			fprintf(out, ",\"name\":\"open\",\"fd\":%lld,\"path\":\"", fd);
+			nod_json_escape_write_n(out, payload + lengths[0], lengths[1]);
+			fprintf(out, "\",\"flags\":%u,\"mode\":%u,\"dev\":%u", flags, mode, dev);
 		} else {
 			unsigned long long path;
 			unsigned int flags, mode;
@@ -1700,13 +1732,13 @@ static int nod_emit_event_jsonl(FILE *out, const void *data, size_t data_sz)
 		  (hdr->nargs == 3 || hdr->nargs == 4)) {
 		if(hdr->nargs == 4) {
 			long long fd;
-			unsigned long long path;
 			unsigned int mode, dev;
 			__builtin_memcpy(&fd, payload, sizeof(fd));
-			__builtin_memcpy(&path, payload + lengths[0], sizeof(path));
 			__builtin_memcpy(&mode, payload + lengths[0] + lengths[1], sizeof(mode));
 			__builtin_memcpy(&dev, payload + lengths[0] + lengths[1] + lengths[2], sizeof(dev));
-			fprintf(out, ",\"name\":\"creat\",\"fd\":%lld,\"path\":%llu,\"mode\":%u,\"dev\":%u", fd, path, mode, dev);
+			fprintf(out, ",\"name\":\"creat\",\"fd\":%lld,\"path\":\"", fd);
+			nod_json_escape_write_n(out, payload + lengths[0], lengths[1]);
+			fprintf(out, "\",\"mode\":%u,\"dev\":%u", mode, dev);
 		} else {
 			unsigned long long path;
 			unsigned int mode;
@@ -3718,7 +3750,22 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 		} else if(hdr->type == NODE_SYSCALL_READV && hdr->nargs == 4) {
 			long long fd, res;
 			__builtin_memcpy(&fd, payload, sizeof(fd));
-			if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(long long)) {
+			if(lengths[1] == sizeof(long long) && lengths[2] == sizeof(unsigned int)) {
+				unsigned int size;
+				const unsigned char *data_ptr;
+				unsigned int data_len;
+
+				__builtin_memcpy(&res, payload + lengths[0], sizeof(res));
+				__builtin_memcpy(&size, payload + lengths[0] + lengths[1], sizeof(size));
+				data_ptr = payload + lengths[0] + lengths[1] + lengths[2];
+				data_len = lengths[3];
+				fprintf(out, "readv(fd=%lld, size=%u, res=%lld", fd, size, res);
+				if(nod_data_enabled()) {
+					fputs(", data=", out);
+					nod_write_data_encoded(out, data_ptr, data_len, 0);
+				}
+				fputc(')', out);
+			} else if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(long long)) {
 				unsigned int size;
 				const unsigned char *data_ptr;
 				unsigned int data_len;
@@ -3769,7 +3816,24 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 			long long fd, res;
 			unsigned long long pos;
 			__builtin_memcpy(&fd, payload, sizeof(fd));
-			if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(unsigned long long) &&
+			if(lengths[1] == sizeof(unsigned long long) && lengths[2] == sizeof(long long) &&
+			   lengths[3] == sizeof(unsigned int)) {
+				unsigned int size;
+				const unsigned char *data_ptr;
+				unsigned int data_len;
+
+				__builtin_memcpy(&pos, payload + lengths[0], sizeof(pos));
+				__builtin_memcpy(&res, payload + lengths[0] + lengths[1], sizeof(res));
+				__builtin_memcpy(&size, payload + lengths[0] + lengths[1] + lengths[2], sizeof(size));
+				data_ptr = payload + lengths[0] + lengths[1] + lengths[2] + lengths[3];
+				data_len = lengths[4];
+				fprintf(out, "preadv(fd=%lld, size=%u, pos=%llu, res=%lld", fd, size, pos, res);
+				if(nod_data_enabled()) {
+					fputs(", data=", out);
+					nod_write_data_encoded(out, data_ptr, data_len, 0);
+				}
+				fputc(')', out);
+			} else if(lengths[1] == sizeof(unsigned int) && lengths[2] == sizeof(unsigned long long) &&
 			   lengths[3] == sizeof(long long)) {
 				unsigned int size;
 				const unsigned char *data_ptr;
@@ -3846,14 +3910,14 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 		} else if(hdr->type == NODE_SYSCALL_OPEN && (hdr->nargs == 4 || hdr->nargs == 5)) {
 			if(hdr->nargs == 5) {
 				long long fd;
-				unsigned long long path;
 				unsigned int flags, mode, dev;
 				__builtin_memcpy(&fd, payload, sizeof(fd));
-				__builtin_memcpy(&path, payload + lengths[0], sizeof(path));
 				__builtin_memcpy(&flags, payload + lengths[0] + lengths[1], sizeof(flags));
 				__builtin_memcpy(&mode, payload + lengths[0] + lengths[1] + lengths[2], sizeof(mode));
 				__builtin_memcpy(&dev, payload + lengths[0] + lengths[1] + lengths[2] + lengths[3], sizeof(dev));
-				fprintf(out, "open(fd=%lld, path=0x%llx, flags=%u, mode=%u, dev=%u)", fd, path, flags, mode, dev);
+				fprintf(out, "open(fd=%lld, path=", fd);
+				nod_write_data_encoded(out, payload + lengths[0], lengths[1], 0);
+				fprintf(out, ", flags=%u, mode=%u, dev=%u)", flags, mode, dev);
 			} else {
 				unsigned long long path;
 				unsigned int flags, mode;
@@ -3867,13 +3931,13 @@ int nod_monitor_compat_print_event(FILE *out, const void *data, size_t data_sz)
 		} else if(hdr->type == NODE_SYSCALL_CREAT && (hdr->nargs == 3 || hdr->nargs == 4)) {
 			if(hdr->nargs == 4) {
 				long long fd;
-				unsigned long long path;
 				unsigned int mode, dev;
 				__builtin_memcpy(&fd, payload, sizeof(fd));
-				__builtin_memcpy(&path, payload + lengths[0], sizeof(path));
 				__builtin_memcpy(&mode, payload + lengths[0] + lengths[1], sizeof(mode));
 				__builtin_memcpy(&dev, payload + lengths[0] + lengths[1] + lengths[2], sizeof(dev));
-				fprintf(out, "creat(fd=%lld, path=0x%llx, mode=%u, dev=%u)", fd, path, mode, dev);
+				fprintf(out, "creat(fd=%lld, path=", fd);
+				nod_write_data_encoded(out, payload + lengths[0], lengths[1], 0);
+				fprintf(out, ", mode=%u, dev=%u)", mode, dev);
 			} else {
 				unsigned long long path;
 				unsigned int mode;
