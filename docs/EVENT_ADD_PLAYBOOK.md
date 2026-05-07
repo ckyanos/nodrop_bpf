@@ -1,13 +1,14 @@
 # nodrop_bpf 事件新增交接流程（给下一个 Agent）
 
-本文档是当前项目的“可执行流程”，目标是让下一个 Agent 能稳定继续补事件，不走弯路。
+本文档已过期，不再作为当前事件新增流程使用。当前实现以 `NODROP_EBPF_STATUS.md` 中的
+NoDrop BPF active filler / kfunc builder 流程为准。
 
 ## 1. 目标与节奏
 
 - 每次补 **5 组 syscall**（可验证优先）。
 - 每次都做完整闭环：
   1. 内核映射与编码接入
-  2. 用户态解析接入
+  2. NoDrop BPF filler/kfunc builder 接入
   3. `clean + bpf` 编译
   4. 真实运行验证
   5. 更新 `NODROP_EBPF_STATUS.md`
@@ -17,8 +18,8 @@
 1. `bpf/common/shared_defs.h`
 - 新增 `NODE_SYSCALL_*` 事件 ID。
 
-2. `bpf/kernel/event_abi.h`
-- 在 `nod_bpf_event_nparams()` 补参数个数。
+2. `bpf/kernel/nodrop_bpf_tables/*`
+- 通过 NoDrop 表同步脚本生成/校验事件 schema、filler 表和 syscall 映射。
 
 3. `bpf/kernel/syscall_table.h`
 - 将 `__NR_xxx` 映射到 `event_type + enter_action + exit_action`。
@@ -31,11 +32,7 @@
 5. `bpf/kernel/nodrop.bpf.c`
 - 在 dispatch enter/exit 补分支（如果 action 复用可能无需新增枚举分支）。
 
-6. `bpf/user/monitor_compat.c`
-- text 输出分支补解析。
-- jsonl 输出分支补解析。
-
-7. `NODROP_EBPF_STATUS.md`
+6. `NODROP_EBPF_STATUS.md`
 - 写一节新进度：实现内容 + 编译验证 + 运行验证。
 
 ## 3. 编译与验证（必须）

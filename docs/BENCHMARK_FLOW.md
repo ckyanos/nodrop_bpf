@@ -31,7 +31,7 @@ eBPF 采集和事件封装
   -> /tmp/nodrop/*.buf
 ```
 
-`bpf/user/monitor_compat` 不是生产的 kmod-to-monitor consumer，只是兼容解析和自测辅助。
+旧 `bpf/user/monitor_compat` 兼容解析和自测辅助已移除；生产 consumer 只看上级 `monitor/`。
 
 ## 2. 安全约束
 

@@ -4,7 +4,7 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include "../common/shared_defs.h"
-#include "event_abi.h"
+#include "event_table.h"
 #include "types.h"
 #include "maps.h"
 #include "helpers.h"

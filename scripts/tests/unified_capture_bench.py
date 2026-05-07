@@ -1392,10 +1392,10 @@ def default_path(*candidates: str) -> str:
 
 
 def parse_args() -> argparse.Namespace:
-    repo_root = "/root/bpf2/nodrop_bpf"
-    build_dir = "/root/bpf2/nodrop_bpf/build"
+    repo_root = str(Path(__file__).resolve().parents[2])
+    build_dir = f"{repo_root}/build"
     io_default = default_path("/tmp/bpf_super_producer.sh", f"{repo_root}/scripts/tests/bpf_super_producer.sh")
-    out_dir = f"/root/bpf2/bench/unified_capture_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    out_dir = f"{repo_root}/bench/unified_capture_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}"
 
     p = argparse.ArgumentParser(description="Unified capture benchmark runner")
     p.add_argument("--repo-root", default=repo_root)

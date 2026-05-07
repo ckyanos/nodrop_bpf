@@ -77,11 +77,6 @@ static __always_inline bool nod_bpf_strict_thread_isolation_enabled(void)
 	return strict_thread_isolation_enable != 0;
 }
 
-static __always_inline bool nod_bpf_hybrid_threadlet_full_enabled(void)
-{
-	return hybrid_threadlet_full_enable != 0;
-}
-
 static __always_inline uint32_t nod_bpf_effective_isolation_channels(void)
 {
 	uint32_t channels = isolation_channels;

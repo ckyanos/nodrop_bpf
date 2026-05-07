@@ -166,20 +166,6 @@ foreach(app ${apps})
   endif()
 endforeach()
 
-add_executable(monitor_compat_selftest
-  ${BPF_USER_DIR}/monitor_compat.c
-  ${BPF_USER_DIR}/event_table.c
-  ${BPF_USER_DIR}/monitor_compat_selftest.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/../kmodule/tables/dynamic_params_table.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/../kmodule/tables/events_table.c
-  ${CMAKE_CURRENT_SOURCE_DIR}/../kmodule/tables/flags_table.c
-)
-target_include_directories(monitor_compat_selftest PRIVATE
-  ${BPF_USER_DIR}
-  ${BPF_COMMON_DIR}
-  ${CMAKE_CURRENT_SOURCE_DIR}/../include
-)
-
 add_executable(nodrop_hybrid_ctl
   ${CMAKE_CURRENT_SOURCE_DIR}/lkm/nodrop_hybrid_ctl.c
 )
