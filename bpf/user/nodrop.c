@@ -140,6 +140,7 @@ struct nod_filter_config {
 	uint32_t uid;
 	uint32_t protected_pid;
 	uint32_t protected_tid;
+	char comm[NOD_BPF_COMM_LEN];
 };
 
 struct nod_runtime_config {
@@ -148,9 +149,11 @@ struct nod_runtime_config {
 	bool pid_set;
 	bool tid_set;
 	bool uid_set;
+	bool comm_set;
 	uint32_t pid;
 	uint32_t tid;
 	uint32_t uid;
+	char comm[NOD_BPF_COMM_LEN];
 	uint32_t protected_pids[NOD_PROTECTED_SET_MAX];
 	uint32_t protected_tids[NOD_PROTECTED_SET_MAX];
 	size_t protected_pid_count;
@@ -323,6 +326,12 @@ static struct nod_filter_config resolve_filter_config(const struct nod_runtime_c
 	config.uid = parse_env_u32("NODROP_TARGET_UID", config.uid);
 	config.protected_pid = parse_env_u32("NODROP_PROTECTED_PID", config.protected_pid);
 	config.protected_tid = parse_env_u32("NODROP_PROTECTED_TID", config.protected_tid);
+	if(runtime->comm_set) {
+		snprintf(config.comm, sizeof(config.comm), "%s", runtime->comm);
+		if(!runtime->uid_set) {
+			config.uid = NOD_BPF_BOOTSTRAP_UID_UNSET;
+		}
+	}
 	if(runtime->pid_set) {
 		config.pid = runtime->pid;
 	}
@@ -450,9 +459,11 @@ static int enable_nodrop_bpf_threadlet_runtime(const struct nod_runtime_config *
 		return -errno;
 	}
 
-	req.mode = filter->pid == NOD_BPF_BOOTSTRAP_PID_UNSET ? NODROP_BPF_MODE_GLOBAL
-							       : NODROP_BPF_MODE_TARGETED;
+	req.mode = filter->comm[0] != '\0' ? NODROP_BPF_MODE_COMM :
+		   (filter->pid == NOD_BPF_BOOTSTRAP_PID_UNSET ? NODROP_BPF_MODE_GLOBAL
+							       : NODROP_BPF_MODE_TARGETED);
 	req.target_pid = filter->pid == NOD_BPF_BOOTSTRAP_PID_UNSET ? 0 : filter->pid;
+	snprintf(req.target_comm, sizeof(req.target_comm), "%s", filter->comm);
 	req.ring_size_mb = runtime->thread_ring_size_mb;
 	req.max_channels = runtime->isolation_channels ? runtime->isolation_channels : 1;
 	req.threadlet_mode = NODROP_BPF_THREADLET_MODE_FULL;
@@ -778,10 +789,11 @@ static void print_runtime_stats(FILE *out,
 static void print_usage(const char *prog)
 {
 	fprintf(stderr,
-		"Usage: %s --live [--self] [--pid N] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--nodrop-bpf-threadlet-enable 1] [--nodrop-bpf-ioctl PATH] [--thread-sync-interval-ms N] [--thread-ring-size-mb N] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH]\n"
+		"Usage: %s --live [--self] [--pid N] [--comm NAME] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--nodrop-bpf-threadlet-enable 1] [--nodrop-bpf-ioctl PATH] [--thread-sync-interval-ms N] [--thread-ring-size-mb N] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH]\n"
 		"  --live             load/attach eBPF and use kfunc -> nodrop_bpf data plane\n"
 		"  --self             trace only this nodrop process\n"
 		"  --pid N            trace only target pid\n"
+		"  --comm NAME        trace processes whose task comm matches NAME\n"
 		"  --tid N            trace only target tid\n"
 		"  --uid N            trace only target uid (default 1000, matching nodrop-kmod NOD_TEST)\n"
 		"  --protected-pid N  bypass thread budget for this pid (repeatable)\n"
@@ -865,6 +877,14 @@ int main(int argc, char **argv)
 				return 2;
 			}
 			runtime.pid_set = true;
+		} else if(strcmp(argv[i], "--comm") == 0 ||
+			  strcmp(argv[i], "--name") == 0 ||
+			  strcmp(argv[i], "--process-name") == 0) {
+			if(i + 1 >= argc || argv[i + 1][0] == '\0') {
+				return 2;
+			}
+			snprintf(runtime.comm, sizeof(runtime.comm), "%s", argv[++i]);
+			runtime.comm_set = true;
 		} else if(strcmp(argv[i], "--tid") == 0) {
 			if(i + 1 >= argc || parse_cli_u32("--tid", argv[++i], &runtime.tid) != 0) {
 				return 2;
@@ -1172,6 +1192,7 @@ int main(int argc, char **argv)
 	skel->rodata->target_pid = filter.pid;
 	skel->rodata->target_tid = filter.tid;
 	skel->rodata->target_uid = filter.uid;
+	memcpy((void *)skel->rodata->target_comm, filter.comm, sizeof(skel->rodata->target_comm));
 	skel->rodata->protected_pid = filter.protected_pid;
 	skel->rodata->protected_tid = filter.protected_tid;
 	skel->rodata->data_snaplen = runtime.data_snaplen;
@@ -1220,8 +1241,9 @@ int main(int argc, char **argv)
 
 	(void)clock_gettime(CLOCK_MONOTONIC, &started_at);
 	last_stats_at = started_at;
-	printf("nodrop eBPF framework running, pid filter=%u tid filter=%u uid filter=%u protected-pid(first)=%u protected-tid(first)=%u protected-pid-count=%zu protected-tid-count=%zu snaplen=%u drop-policy=%s thread-isolation=%u budget=%u reserved=%u buckets=%u bucket-budget=%u channels=%u strict=%u managed-thread-channels=%u window-ms=%u strict-sync-ms=%u thread-ring-mb=%u\n",
+	printf("nodrop eBPF framework running, pid filter=%u comm filter=%s tid filter=%u uid filter=%u protected-pid(first)=%u protected-tid(first)=%u protected-pid-count=%zu protected-tid-count=%zu snaplen=%u drop-policy=%s thread-isolation=%u budget=%u reserved=%u buckets=%u bucket-budget=%u channels=%u strict=%u managed-thread-channels=%u window-ms=%u strict-sync-ms=%u thread-ring-mb=%u\n",
 	       filter.pid,
+	       filter.comm[0] ? filter.comm : "<none>",
 	       filter.tid,
 	       filter.uid,
 	       filter.protected_pid,

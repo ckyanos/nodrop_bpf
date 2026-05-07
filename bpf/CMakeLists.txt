@@ -168,3 +168,14 @@ add_custom_target(install_nodrop_bpf_ctl
   COMMENT "Install nodrop_bpf_ctl to /usr/bin/nodrop_bpf_ctl"
   VERBATIM
 )
+
+add_custom_target(install_nodrop_bpf
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "/usr/lib/nodrop_bpf"
+  COMMAND install -m 0755 "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/nodrop_bpf" "/usr/bin/nodrop_bpf"
+  COMMAND install -m 0755 "$<TARGET_FILE:nodrop_bpf_ctl>" "/usr/bin/nodrop_bpf_ctl"
+  COMMAND install -m 0755 "$<TARGET_FILE:nodrop>" "/usr/bin/nodrop_bpf_collector"
+  COMMAND install -m 0644 "${CMAKE_CURRENT_BINARY_DIR}/lkm_kmodule/src/nodrop_bpf.ko" "/usr/lib/nodrop_bpf/nodrop_bpf.ko"
+  DEPENDS nodrop nodrop_bpf_ctl nodrop_bpf_kmodule
+  COMMENT "Install /usr/bin/nodrop_bpf control entry and nodrop_bpf runtime files"
+  VERBATIM
+)

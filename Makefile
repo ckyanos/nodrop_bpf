@@ -3,7 +3,7 @@ SHELL := /bin/bash
 BUILD_DIR ?= build
 CMAKE ?= cmake
 
-.PHONY: bpf bpf_load bpf_verify bpf_bench bpf_unified_bench nodrop_kmod_cli nodrop_kmod_cli_install nodrop_kmod_cli_uninstall nodrop_bpf_ctl nodrop_bpf_ctl_install nodrop_bpf_ctl_uninstall load_bpf configure clean help
+.PHONY: bpf bpf_load bpf_verify bpf_bench bpf_unified_bench nodrop_kmod_cli nodrop_kmod_cli_install nodrop_kmod_cli_uninstall nodrop_bpf_ctl nodrop_bpf_ctl_install nodrop_bpf_ctl_uninstall nodrop_bpf_install nodrop_bpf_uninstall load_bpf configure clean help
 
 help:
 	@echo "Targets:"
@@ -18,6 +18,8 @@ help:
 	@echo "  make nodrop_bpf_ctl - build nodrop_bpf ctl (nodrop_bpf_ctl)"
 	@echo "  make nodrop_bpf_ctl_install - install /usr/bin/nodrop_bpf_ctl"
 	@echo "  make nodrop_bpf_ctl_uninstall - remove /usr/bin/nodrop_bpf_ctl"
+	@echo "  make nodrop_bpf_install - install /usr/bin/nodrop_bpf control entry"
+	@echo "  make nodrop_bpf_uninstall - remove /usr/bin/nodrop_bpf runtime files"
 	@echo "  make clean     - remove build directory"
 
 configure:
@@ -55,6 +57,13 @@ nodrop_bpf_ctl_install: configure
 
 nodrop_bpf_ctl_uninstall:
 	@rm -f /usr/bin/nodrop_bpf_ctl
+
+nodrop_bpf_install: configure
+	@$(CMAKE) --build $(BUILD_DIR) --target install_nodrop_bpf -j2
+
+nodrop_bpf_uninstall:
+	@rm -f /usr/bin/nodrop_bpf /usr/bin/nodrop_bpf_ctl /usr/bin/nodrop_bpf_collector
+	@rm -rf /usr/lib/nodrop_bpf
 
 load_bpf: configure
 	@$(CMAKE) --build $(BUILD_DIR) --target load_bpf

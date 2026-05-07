@@ -9,6 +9,7 @@
 - 不绕过问题: 多线程、exit/restore、monitor/threadlet、drop/skip、ready 时序问题必须做根因修复，禁止用延长窗口、吞错误、保护性跳过代替修复。
 - 不动参考实现: 顶层 `kmodule/` 只作为 NoDrop kmod 参考源码，不参与当前 nodrop_bpf 构建和测试。
 - 不危险重载: 默认测试和 benchmark 不卸载 `nodrop_bpf`。模块卸载只在明确维护窗口执行。
+- 不自动替换旧模块: 如果 `nodrop_hybrid` 已加载，`/usr/bin/nodrop_bpf load/start` 必须拒绝继续，不能自动 `rmmod`。
 
 ## 当前架构
 
@@ -66,6 +67,7 @@ kmod 数据面:
 
 - `bpf/user/nodrop.c`: eBPF loader 和 live collector。
 - `bpf/lkm/nodrop_bpf_ctl.c`: `nodrop_bpf_ctl start|stop|status`。
+- `scripts/nodrop_bpf`: 系统级 `/usr/bin/nodrop_bpf` wrapper，统一 `load|start|stop|status|doctor` 入口。
 - `monitor/`: 生产 monitor，消费 kmod buffer 并写 `/tmp/nodrop/*.buf`。
 
 参考实现:
@@ -90,6 +92,7 @@ kmod 数据面:
 cd /root/nodrop_bpf
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target bpf -j2
+cmake --build build --target install_nodrop_bpf -j2
 ```
 
 active 检查:
@@ -105,6 +108,13 @@ cmake --build build --target help | rg '^\\.\\.\\. (kmodule|nodrop_bpf_kmodule|b
 - `nodrop_bpf_active_check.py` 通过。
 - `nodrop_bpf_table_check.py` 通过。
 - help 里有 `nodrop_bpf_kmodule`，没有顶层 `kmodule` target。
+- `/usr/bin/nodrop_bpf doctor` 可以看到 wrapper、collector、module、proc 状态。
+
+当前机器注意:
+
+- 已安装 `/usr/bin/nodrop_bpf`。
+- 当前仍加载旧 `nodrop_hybrid` 时，`nodrop_bpf load` 会拒绝自动替换。
+- 直接 `insmod nodrop_bpf.ko` 曾触发 `dmesg` 中的 `Could not allocate 4120 bytes percpu data`，因此后续切换必须在维护窗口处理旧模块和 percpu 资源问题。
 
 最小运行验证:
 

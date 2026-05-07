@@ -32,6 +32,7 @@ struct ctl_config {
 	uint32_t nodrop_bpf_threadlet_enable;
 	uint32_t flags;
 	bool status_json;
+	char target_comm[NODROP_BPF_COMM_LEN];
 	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
 	char nodrop_bin[PATH_MAX];
 	char state_file[PATH_MAX];
@@ -50,6 +51,7 @@ struct ctl_state_file {
 	uint32_t threadlet_mode;
 	uint32_t nodrop_bpf_threadlet_enable;
 	uint32_t flags;
+	char target_comm[NODROP_BPF_COMM_LEN];
 	char stats_file[PATH_MAX];
 	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
 	char nodrop_bin[PATH_MAX];
@@ -73,7 +75,7 @@ static void print_usage(const char *prog)
 {
 	fprintf(stderr,
 		"Usage:\n"
-		"  %s start [--mode targeted|global] [--pid N] [--ring-size-mb N]\n"
+		"  %s start [--mode targeted|global] [--pid N] [--name COMM] [--ring-size-mb N]\n"
 		"           [--max-channels N] [--thread-sync-interval-ms N] [--nodrop-bpf-threadlet 0|1]\n"
 		"           [--bpffs-dir PATH] [--nodrop-bin PATH]\n"
 		"           [--state-file PATH] [--stats-file PATH] [--log-file PATH] [--output-dir PATH]\n"
@@ -231,6 +233,7 @@ static int write_state_file(const char *path, const struct ctl_state_file *state
 	fprintf(fp, "threadlet_mode=%u\n", state->threadlet_mode);
 	fprintf(fp, "nodrop_bpf_threadlet_enable=%u\n", state->nodrop_bpf_threadlet_enable);
 	fprintf(fp, "flags=%u\n", state->flags);
+	fprintf(fp, "target_comm=%s\n", state->target_comm);
 	fprintf(fp, "stats_file=%s\n", state->stats_file);
 	fprintf(fp, "bpffs_dir=%s\n", state->bpffs_dir);
 	fprintf(fp, "nodrop_bin=%s\n", state->nodrop_bin);
@@ -279,6 +282,8 @@ static int read_state_file(const char *path, struct ctl_state_file *state)
 			state->nodrop_bpf_threadlet_enable = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "flags") == 0) {
 			state->flags = (uint32_t)strtoul(value, NULL, 10);
+		} else if(strcmp(key, "target_comm") == 0) {
+			snprintf(state->target_comm, sizeof(state->target_comm), "%s", value);
 		} else if(strcmp(key, "stats_file") == 0) {
 			snprintf(state->stats_file, sizeof(state->stats_file), "%s", value);
 		} else if(strcmp(key, "bpffs_dir") == 0) {
@@ -373,6 +378,13 @@ static int parse_start_args(int argc, char **argv, struct ctl_config *cfg)
 			if(i + 1 >= argc || parse_u32("--pid", argv[++i], &cfg->target_pid) != 0) {
 				return -1;
 			}
+		} else if(strcmp(argv[i], "--name") == 0 ||
+			  strcmp(argv[i], "--comm") == 0 ||
+			  strcmp(argv[i], "--process-name") == 0) {
+			if(i + 1 >= argc || argv[i + 1][0] == '\0') {
+				return -1;
+			}
+			snprintf(cfg->target_comm, sizeof(cfg->target_comm), "%s", argv[++i]);
 		} else if(strcmp(argv[i], "--ring-size-mb") == 0) {
 			if(i + 1 >= argc ||
 			   parse_u32("--ring-size-mb", argv[++i], &cfg->ring_size_mb) != 0) {
@@ -437,8 +449,11 @@ static int parse_start_args(int argc, char **argv, struct ctl_config *cfg)
 		}
 	}
 
-	if(cfg->mode == NODROP_BPF_MODE_TARGETED && cfg->target_pid == 0) {
-		fprintf(stderr, "--mode targeted requires --pid\n");
+	if(cfg->target_comm[0] != '\0') {
+		cfg->mode = NODROP_BPF_MODE_COMM;
+		cfg->target_pid = 0;
+	} else if(cfg->mode == NODROP_BPF_MODE_TARGETED && cfg->target_pid == 0) {
+		fprintf(stderr, "--mode targeted requires --pid or --name\n");
 		return -1;
 	}
 	if(cfg->ring_size_mb == 0 || cfg->max_channels == 0 || cfg->thread_sync_interval_ms == 0) {
@@ -489,6 +504,7 @@ static int daemon_spawn_collector(const struct ctl_config *cfg)
 	char channel_buf[32];
 	char ring_size_buf[32];
 	char sync_interval_buf[32];
+	char comm_buf[NODROP_BPF_COMM_LEN];
 	char *args[32];
 	size_t idx = 0;
 	pid_t child;
@@ -503,6 +519,7 @@ static int daemon_spawn_collector(const struct ctl_config *cfg)
 	snprintf(pid_buf, sizeof(pid_buf), "%u", cfg->target_pid);
 	snprintf(ring_size_buf, sizeof(ring_size_buf), "%u", cfg->ring_size_mb);
 	snprintf(sync_interval_buf, sizeof(sync_interval_buf), "%u", cfg->thread_sync_interval_ms);
+	snprintf(comm_buf, sizeof(comm_buf), "%s", cfg->target_comm);
 
 	child = fork();
 	if(child < 0) {
@@ -549,13 +566,12 @@ static int daemon_spawn_collector(const struct ctl_config *cfg)
 	args[idx++] = "1";
 	args[idx++] = "--stats-file";
 	args[idx++] = (char *)cfg->stats_file;
-	args[idx++] = "--output";
-	args[idx++] = (char *)cfg->output_dir;
-	args[idx++] = "--format";
-	args[idx++] = "text";
 	if(cfg->mode == NODROP_BPF_MODE_TARGETED) {
 		args[idx++] = "--pid";
 		args[idx++] = pid_buf;
+	} else if(cfg->mode == NODROP_BPF_MODE_COMM) {
+		args[idx++] = "--comm";
+		args[idx++] = comm_buf;
 	}
 	args[idx] = NULL;
 
@@ -601,6 +617,7 @@ static int do_start(const struct ctl_config *cfg)
 	memset(&req, 0, sizeof(req));
 	req.mode = cfg->mode;
 	req.target_pid = cfg->target_pid;
+	snprintf(req.target_comm, sizeof(req.target_comm), "%s", cfg->target_comm);
 	req.ring_size_mb = cfg->ring_size_mb;
 	req.max_channels = cfg->max_channels;
 	req.threadlet_mode = cfg->threadlet_mode;
@@ -762,6 +779,7 @@ static int do_start(const struct ctl_config *cfg)
 	state.threadlet_mode = cfg->threadlet_mode;
 	state.nodrop_bpf_threadlet_enable = cfg->nodrop_bpf_threadlet_enable;
 	state.flags = cfg->flags;
+	snprintf(state.target_comm, sizeof(state.target_comm), "%s", cfg->target_comm);
 	snprintf(state.stats_file, sizeof(state.stats_file), "%s", cfg->stats_file);
 	snprintf(state.bpffs_dir, sizeof(state.bpffs_dir), "%s", cfg->bpffs_dir);
 	snprintf(state.nodrop_bin, sizeof(state.nodrop_bin), "%s", cfg->nodrop_bin);
@@ -778,9 +796,11 @@ static int do_start(const struct ctl_config *cfg)
 		return 1;
 	}
 
-	printf("nodrop_bpf_ctl started: mode=%s target_pid=%u collector_pid=%d nodrop_bpf_threadlet=%u\n",
-	       cfg->mode == NODROP_BPF_MODE_GLOBAL ? "global" : "targeted",
+	printf("nodrop_bpf_ctl started: mode=%s target_pid=%u target_comm=%s collector_pid=%d nodrop_bpf_threadlet=%u\n",
+	       cfg->mode == NODROP_BPF_MODE_GLOBAL ? "global" :
+		       (cfg->mode == NODROP_BPF_MODE_COMM ? "comm" : "targeted"),
 	       cfg->target_pid,
+	       cfg->target_comm,
 	       (int)collector_pid,
 	       cfg->nodrop_bpf_threadlet_enable);
 	return 0;
@@ -878,7 +898,7 @@ static int do_status(const char *state_file, bool as_json)
 		}
 		note = kstatus.enabled ? "live_no_state" : "state_missing";
 		if(as_json) {
-			printf("{\"status\":\"%s\",\"enabled\":%u,\"mode\":%u,\"target_pid\":%u,"
+			printf("{\"status\":\"%s\",\"enabled\":%u,\"mode\":%u,\"target_pid\":%u,\"target_comm\":\"%s\","
 			       "\"active_threads\":%u,\"seen\":%llu,\"emitted\":%llu,\"dropped\":%llu,"
 			       "\"ebpf_seen\":%llu,\"ebpf_emitted\":%llu,\"ebpf_dropped\":%llu,"
 			       "\"threadlet_seen\":%llu,\"threadlet_emitted\":%llu,\"threadlet_dropped\":%llu,"
@@ -895,6 +915,7 @@ static int do_status(const char *state_file, bool as_json)
 			       kstatus.enabled,
 			       kstatus.mode,
 			       kstatus.target_pid,
+			       kstatus.target_comm,
 			       kstatus.active_threads,
 			       (unsigned long long)kstatus.seen,
 			       (unsigned long long)kstatus.emitted,
@@ -1014,7 +1035,7 @@ static int do_status(const char *state_file, bool as_json)
 	}
 
 	if(as_json) {
-		printf("{\"status\":\"%s\",\"enabled\":%u,\"mode\":%u,\"target_pid\":%u,\"collector_pid\":%d,"
+		printf("{\"status\":\"%s\",\"enabled\":%u,\"mode\":%u,\"target_pid\":%u,\"target_comm\":\"%s\",\"collector_pid\":%d,"
 		       "\"active_threads\":%llu,\"seen\":%llu,\"emitted\":%llu,\"dropped\":%llu,"
 		       "\"ebpf_seen\":%llu,\"ebpf_emitted\":%llu,\"ebpf_dropped\":%llu,"
 		       "\"threadlet_seen\":%llu,\"threadlet_emitted\":%llu,\"threadlet_dropped\":%llu,"
@@ -1031,6 +1052,7 @@ static int do_status(const char *state_file, bool as_json)
 		       kstatus.enabled,
 		       state.mode,
 		       state.target_pid,
+		       state.target_comm,
 		       (int)state.collector_pid,
 		       out_active_threads,
 		       out_seen,

@@ -52,11 +52,22 @@ static void __runtime_reset_counters(void)
 	g_runtime.invariant_violation = false;
 }
 
-static bool __runtime_should_trace_ids(nodrop_bpf_u32 tgid)
+static bool __runtime_comm_matches(const char *comm)
+{
+	if(!comm) {
+		return false;
+	}
+	return strncmp(comm, g_runtime.req.target_comm, NODROP_BPF_COMM_LEN) == 0;
+}
+
+static bool __runtime_should_trace_task(const struct task_struct *task)
 {
 	nodrop_bpf_u32 mode;
 	nodrop_bpf_u32 target;
 
+	if(!task) {
+		return false;
+	}
 	if(!READ_ONCE(g_runtime.enabled)) {
 		return false;
 	}
@@ -66,7 +77,10 @@ static bool __runtime_should_trace_ids(nodrop_bpf_u32 tgid)
 		return true;
 	}
 	if(mode == NODROP_BPF_MODE_TARGETED) {
-		return tgid == target;
+		return (nodrop_bpf_u32)task->tgid == target;
+	}
+	if(mode == NODROP_BPF_MODE_COMM) {
+		return __runtime_comm_matches(task->comm);
 	}
 	return false;
 }
@@ -76,10 +90,15 @@ int runtime_enable(const struct nodrop_bpf_enable_req *req)
 	if(!req) {
 		return -EINVAL;
 	}
-	if(req->mode != NODROP_BPF_MODE_TARGETED && req->mode != NODROP_BPF_MODE_GLOBAL) {
+	if(req->mode != NODROP_BPF_MODE_TARGETED &&
+	   req->mode != NODROP_BPF_MODE_GLOBAL &&
+	   req->mode != NODROP_BPF_MODE_COMM) {
 		return -EINVAL;
 	}
 	if(req->mode == NODROP_BPF_MODE_TARGETED && req->target_pid == 0) {
+		return -EINVAL;
+	}
+	if(req->mode == NODROP_BPF_MODE_COMM && req->target_comm[0] == '\0') {
 		return -EINVAL;
 	}
 
@@ -149,13 +168,22 @@ bool runtime_is_recording(void)
 
 bool runtime_should_trace_task(const struct task_struct *task)
 {
-	return task && __runtime_should_trace_ids((nodrop_bpf_u32)task->tgid);
+	return __runtime_should_trace_task(task);
 }
 
 bool runtime_should_trace_ids(nodrop_bpf_u32 tgid, nodrop_bpf_u32 tid)
 {
 	(void)tid;
-	return __runtime_should_trace_ids(tgid);
+	if(!READ_ONCE(g_runtime.enabled)) {
+		return false;
+	}
+	if(READ_ONCE(g_runtime.req.mode) == NODROP_BPF_MODE_GLOBAL) {
+		return true;
+	}
+	if(READ_ONCE(g_runtime.req.mode) == NODROP_BPF_MODE_TARGETED) {
+		return tgid == READ_ONCE(g_runtime.req.target_pid);
+	}
+	return false;
 }
 
 bool runtime_tracepoint_debug_enabled(void)
@@ -294,6 +322,7 @@ int runtime_query(struct nodrop_bpf_status *status)
 	status->enabled = enabled ? 1U : 0U;
 	status->mode = req.mode;
 	status->target_pid = req.target_pid;
+	memcpy(status->target_comm, req.target_comm, sizeof(status->target_comm));
 	status->seen = seen;
 	status->emitted = emitted;
 	status->dropped_ring_full = dropped_ring_full;

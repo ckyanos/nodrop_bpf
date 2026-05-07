@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PREFIX="${NODROP_BPF_PREFIX:-/usr}"
+CTL="${NODROP_BPF_CTL:-${PREFIX}/bin/nodrop_bpf_ctl}"
+COLLECTOR="${NODROP_BPF_COLLECTOR:-${PREFIX}/bin/nodrop_bpf_collector}"
+KO="${NODROP_BPF_KO:-${PREFIX}/lib/nodrop_bpf/nodrop_bpf.ko}"
+STATE_FILE="${NODROP_BPF_STATE_FILE:-/tmp/nodrop_bpf/nodrop_bpf_ctl.state}"
+STATS_FILE="${NODROP_BPF_STATS_FILE:-/tmp/nodrop_bpf/nodrop_bpf_stats.env}"
+LOG_FILE="${NODROP_BPF_LOG_FILE:-/tmp/nodrop_bpf/nodrop_bpf_collector.log}"
+OUTPUT_DIR="${NODROP_BPF_OUTPUT_DIR:-/tmp/nodrop}"
+
+usage()
+{
+	cat >&2 <<EOF
+Usage:
+  nodrop_bpf load
+  nodrop_bpf start [nodrop_bpf_ctl start options] [--name COMM]
+  nodrop_bpf stop [nodrop_bpf_ctl stop options]
+  nodrop_bpf status [--json] [nodrop_bpf_ctl status options]
+  nodrop_bpf doctor
+
+Defaults:
+  ctl=${CTL}
+  collector=${COLLECTOR}
+  module=${KO}
+  state=${STATE_FILE}
+  stats=${STATS_FILE}
+  log=${LOG_FILE}
+  output=${OUTPUT_DIR}
+EOF
+}
+
+need_file()
+{
+	local path="$1"
+	local desc="$2"
+	if [[ ! -e "${path}" ]]; then
+		echo "missing ${desc}: ${path}" >&2
+		exit 1
+	fi
+}
+
+need_exec()
+{
+	local path="$1"
+	local desc="$2"
+	if [[ ! -x "${path}" ]]; then
+		echo "missing executable ${desc}: ${path}" >&2
+		exit 1
+	fi
+}
+
+has_arg()
+{
+	local needle="$1"
+	shift
+	for arg in "$@"; do
+		if [[ "${arg}" == "${needle}" ]]; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+is_u32()
+{
+	[[ "${1:-}" =~ ^[0-9]+$ ]]
+}
+
+normalize_start_args()
+{
+	local in_args=("$@")
+	local out=()
+	local name=""
+	local pid_value=""
+	local i=0
+
+	while [[ "${i}" -lt "${#in_args[@]}" ]]; do
+		local arg="${in_args[$i]}"
+		i=$((i + 1))
+		case "${arg}" in
+		--name|--comm|--process-name)
+			if [[ "${i}" -ge "${#in_args[@]}" ]]; then
+				echo "${arg} requires a process name" >&2
+				exit 1
+			fi
+			name="${in_args[$i]}"
+			out+=("--comm" "${name}")
+			i=$((i + 1))
+			;;
+		--pid)
+			if [[ "${i}" -ge "${#in_args[@]}" ]]; then
+				echo "--pid requires a pid or process name" >&2
+				exit 1
+			fi
+			pid_value="${in_args[$i]}"
+			i=$((i + 1))
+			if is_u32 "${pid_value}"; then
+				out+=("--pid" "${pid_value}")
+			else
+				out+=("--comm" "${pid_value}")
+			fi
+			;;
+		*)
+			out+=("${arg}")
+			;;
+		esac
+	done
+
+	printf '%s\0' "${out[@]}"
+}
+
+load_module()
+{
+	if lsmod | awk '{print $1}' | grep -qx nodrop_bpf; then
+		check_loaded_module_matches
+		return 0
+	fi
+	if lsmod | awk '{print $1}' | grep -qx nodrop_hybrid; then
+		echo "legacy module nodrop_hybrid is loaded; not unloading it automatically" >&2
+		echo "stop current workloads and use a maintenance window before replacing it with nodrop_bpf" >&2
+		exit 1
+	fi
+	need_file "${KO}" "nodrop_bpf kernel module"
+	insmod "${KO}"
+}
+
+check_loaded_module_matches()
+{
+	local loaded=""
+	local installed=""
+
+	[[ -r /sys/module/nodrop_bpf/srcversion ]] || return 0
+	loaded="$(cat /sys/module/nodrop_bpf/srcversion 2>/dev/null || true)"
+	installed="$(modinfo -F srcversion "${KO}" 2>/dev/null || true)"
+	if [[ -n "${loaded}" && -n "${installed}" && "${loaded}" != "${installed}" ]]; then
+		echo "loaded nodrop_bpf module does not match installed ${KO}" >&2
+		echo "loaded srcversion=${loaded}" >&2
+		echo "installed srcversion=${installed}" >&2
+		echo "stop collectors and reload nodrop_bpf in a maintenance window" >&2
+		exit 1
+	fi
+}
+
+loaded_module_matches()
+{
+	local loaded=""
+	local installed=""
+
+	[[ -r /sys/module/nodrop_bpf/srcversion ]] || return 0
+	loaded="$(cat /sys/module/nodrop_bpf/srcversion 2>/dev/null || true)"
+	installed="$(modinfo -F srcversion "${KO}" 2>/dev/null || true)"
+	[[ -z "${loaded}" || -z "${installed}" || "${loaded}" == "${installed}" ]]
+}
+
+cmd="${1:-}"
+if [[ -z "${cmd}" || "${cmd}" == "-h" || "${cmd}" == "--help" ]]; then
+	usage
+	exit 0
+fi
+shift || true
+
+case "${cmd}" in
+load)
+	load_module
+	;;
+start)
+	need_exec "${CTL}" "nodrop_bpf_ctl"
+	need_exec "${COLLECTOR}" "nodrop_bpf_collector"
+	mkdir -p /tmp/nodrop_bpf "${OUTPUT_DIR}"
+	load_module
+	tmp_args="$(mktemp /tmp/nodrop-bpf-args.XXXXXX)"
+	trap 'rm -f "${tmp_args:-}"' RETURN
+	if ! normalize_start_args "$@" >"${tmp_args}"; then
+		rm -f "${tmp_args}"
+		exit 1
+	fi
+	mapfile -d '' normalized_args <"${tmp_args}"
+	rm -f "${tmp_args}"
+	extra=()
+	has_arg "--nodrop-bin" "${normalized_args[@]}" || extra+=("--nodrop-bin" "${COLLECTOR}")
+	has_arg "--state-file" "${normalized_args[@]}" || extra+=("--state-file" "${STATE_FILE}")
+	has_arg "--stats-file" "${normalized_args[@]}" || extra+=("--stats-file" "${STATS_FILE}")
+	has_arg "--log-file" "${normalized_args[@]}" || extra+=("--log-file" "${LOG_FILE}")
+	has_arg "--output-dir" "${normalized_args[@]}" || extra+=("--output-dir" "${OUTPUT_DIR}")
+	exec "${CTL}" start "${extra[@]}" "${normalized_args[@]}"
+	;;
+stop)
+	need_exec "${CTL}" "nodrop_bpf_ctl"
+	extra=()
+	has_arg "--state-file" "$@" || extra+=("--state-file" "${STATE_FILE}")
+	exec "${CTL}" stop "${extra[@]}" "$@"
+	;;
+status)
+	need_exec "${CTL}" "nodrop_bpf_ctl"
+	extra=()
+	has_arg "--state-file" "$@" || extra+=("--state-file" "${STATE_FILE}")
+	exec "${CTL}" status "${extra[@]}" "$@"
+	;;
+doctor)
+	printf 'nodrop_bpf wrapper: %s\n' "$0"
+	printf 'ctl: %s\n' "${CTL}"
+	printf 'collector: %s\n' "${COLLECTOR}"
+	printf 'module: %s\n' "${KO}"
+	printf 'proc: '
+	if [[ -e /proc/nodrop_bpf ]]; then
+		echo /proc/nodrop_bpf
+	else
+		echo missing
+	fi
+	printf 'loaded: '
+	if lsmod | awk '{print $1}' | grep -qx nodrop_bpf; then
+		echo yes
+		if [[ -r /sys/module/nodrop_bpf/srcversion ]]; then
+			printf 'loaded_srcversion: %s\n' "$(cat /sys/module/nodrop_bpf/srcversion 2>/dev/null || true)"
+		fi
+	else
+		echo no
+	fi
+	printf 'installed_srcversion: %s\n' "$(modinfo -F srcversion "${KO}" 2>/dev/null || true)"
+	printf 'legacy_loaded: '
+	if lsmod | awk '{print $1}' | grep -qx nodrop_hybrid; then
+		echo nodrop_hybrid
+	else
+		echo no
+	fi
+	if loaded_module_matches; then
+		[[ -x "${CTL}" ]] && "${CTL}" status --state-file "${STATE_FILE}" --json || true
+	else
+		echo "status: skipped because loaded module and installed control ABI differ"
+	fi
+	;;
+*)
+	echo "unknown command: ${cmd}" >&2
+	usage
+	exit 2
+	;;
+esac

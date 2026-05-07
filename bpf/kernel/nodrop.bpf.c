@@ -16,6 +16,7 @@
 const volatile uint32_t target_pid = NOD_BPF_BOOTSTRAP_PID_UNSET;
 const volatile uint32_t target_tid = NOD_BPF_BOOTSTRAP_PID_UNSET;
 const volatile uint32_t target_uid = NOD_BPF_BOOTSTRAP_UID_UNSET;
+const volatile char target_comm[NOD_BPF_COMM_LEN] = {};
 const volatile uint32_t protected_pid = NOD_BPF_BOOTSTRAP_PID_UNSET;
 const volatile uint32_t protected_tid = NOD_BPF_BOOTSTRAP_PID_UNSET;
 const volatile uint32_t data_snaplen = NOD_BPF_DEFAULT_DATA_SNAPLEN;

@@ -1,235 +1,235 @@
-# NoDrop BPF Start Guide
+# NoDrop BPF 部署与启动
 
-适用路径: `/root/nodrop_bpf`
+本文档面向只想部署和使用 NoDrop BPF 的用户。默认项目源码在 `/root/nodrop_bpf`。
 
-当前主链路:
+## 1. 架构和入口
+
+NoDrop BPF 的运行链路是:
 
 ```text
-eBPF event builder -> kfunc -> nodrop_bpf kmod/threadlet -> monitor -> /tmp/nodrop/*.buf
+eBPF 采集与事件封装 -> kfunc -> nodrop_bpf.ko 数据面 -> monitor -> /tmp/nodrop/*.buf
 ```
 
-顶层 `kmodule/` 只作为参考源码，不构建、不加载、不参与 nodrop_bpf 启动。
+部署后只需要使用一个入口:
 
-## 1. 构建
+```bash
+/usr/bin/nodrop_bpf
+```
+
+常用命令:
+
+```bash
+nodrop_bpf load
+nodrop_bpf start --mode global
+nodrop_bpf start --mode targeted --name helloworld
+nodrop_bpf status --json
+nodrop_bpf stop
+nodrop_bpf doctor
+```
+
+## 2. 构建并安装
 
 ```bash
 cd /root/nodrop_bpf
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target bpf -j"$(nproc)"
+cmake --build build --target install_nodrop_bpf -j"$(nproc)"
 ```
 
-确认 active target:
-
-```bash
-cmake --build build --target help | rg '^\\.\\.\\. (kmodule|nodrop_bpf_kmodule|bpf|nodrop_bpf_ctl)'
-```
-
-预期有:
-
-```text
-... bpf
-... nodrop_bpf_kmodule
-... nodrop_bpf_ctl
-```
-
-预期没有:
-
-```text
-... kmodule
-```
-
-确认产物:
+安装后应存在:
 
 ```bash
 ls -l \
-  build/bpf_framework/nodrop \
-  build/bpf_framework/nodrop_bpf_ctl \
-  build/bpf_framework/lkm_kmodule/src/nodrop_bpf.ko \
-  build/monitor/monitor
+  /usr/bin/nodrop_bpf \
+  /usr/bin/nodrop_bpf_ctl \
+  /usr/bin/nodrop_bpf_collector \
+  /usr/lib/nodrop_bpf/nodrop_bpf.ko
 ```
 
-## 2. 加载模块
-
-日常测试不要反复卸载模块。只在未加载时插入:
+## 3. 加载模块
 
 ```bash
-cd /root/nodrop_bpf
-
-lsmod | awk '{print $1}' | grep -qx nodrop_bpf || \
-  insmod build/bpf_framework/lkm_kmodule/src/nodrop_bpf.ko
+nodrop_bpf load
 ```
 
 检查:
 
 ```bash
-lsmod | rg '^Module|^nodrop_bpf'
-ls -l /proc/nodrop_bpf
-ls -l /sys/kernel/btf/nodrop_bpf
+nodrop_bpf doctor
+lsmod | grep '^nodrop_bpf'
+ls -l /proc/nodrop_bpf /sys/kernel/btf/nodrop_bpf
 ```
 
-停止采集优先用 userspace stop，不要先卸载模块:
+如果 `doctor` 显示 loaded/installed `srcversion` 不一致，说明内核里加载的是旧模块，需要在维护窗口重载 `nodrop_bpf.ko` 后再启动采集。
+
+## 4. 全局采集
+
+默认采集 UID 1000 下的所有进程。
+
+启动全局采集:
 
 ```bash
-build/bpf_framework/nodrop_bpf_ctl stop || true
-pkill -INT -f '/root/nodrop_bpf/build/bpf_framework/nodrop --live' || true
+nodrop_bpf start --mode global
 ```
 
-## 3. 最小 smoke
-
-严格 helloworld:
+查看状态:
 
 ```bash
-cd /root/nodrop_bpf
-
-BUILD_DIR=/root/nodrop_bpf/build \
-TARGET_UID=1000 \
-DURATION_SEC=1 \
-  scripts/tests/nodrop_bpf_strict_helloworld_buf_smoke.sh
+nodrop_bpf status --json
 ```
 
-预期:
-
-```text
-PASS: strict nodrop_bpf helloworld .buf smoke verified
-```
-
-检查 `.buf`:
+运行一个简单命令产生事件:
 
 ```bash
-find /tmp/nodrop -maxdepth 1 -type f -name '*.buf' -mmin -5 -printf '%T@ %p\n' \
+setpriv --reuid 1000 --regid 1000 --init-groups /bin/echo helloworld
+```
+
+停止采集:
+
+```bash
+nodrop_bpf stop
+```
+
+查看输出文件:
+
+```bash
+find /tmp/nodrop -maxdepth 1 -type f -name '*.buf' -mmin -5 -printf '%T@ %s %p\n' \
   | sort -n \
   | tail -5
 ```
 
-严格 helloworld 预期只有目标进程相关的最小事件，例如 `write` 和 `exit_group`。
-
-检查内核日志:
+查看最近一个输出:
 
 ```bash
-dmesg --ctime | tail -120
+latest_buf="$(find /tmp/nodrop -maxdepth 1 -type f -name '*.buf' -mmin -5 -printf '%T@ %p\n' \
+  | sort -n \
+  | tail -1 \
+  | awk '{print $2}')"
+
+[ -n "${latest_buf}" ] && tail -100 "${latest_buf}"
 ```
 
-## 4. 全局采集 UID 1000
+## 5. 按进程名采集
 
-NoDrop BPF 默认目标 UID 是 1000，和 NoDrop kmod 的默认测试约束一致。
+按进程名采集使用 `--name`。这不是把进程名解析成某一个 PID，而是按 `task->comm` 过滤；之后启动的同名进程也会被采集。
+
+启动只采集进程名为 `helloworld` 的进程:
 
 ```bash
-cd /root/nodrop_bpf
-mkdir -p /tmp/nodrop
-
-build/bpf_framework/nodrop \
-  --live \
-  --uid 1000 \
-  --nodrop-bpf-threadlet-enable 1 \
-  --thread-ring-size-mb 8 \
-  --duration-sec 0 \
-  --stats-interval-sec 1
+nodrop_bpf start --mode targeted --name helloworld
 ```
 
-另开 shell 查看状态:
+运行目标程序:
 
 ```bash
-cd /root/nodrop_bpf
-build/bpf_framework/nodrop_bpf_ctl status --json
+cat >/tmp/helloworld.c <<'EOF'
+#include <stdio.h>
+
+int main(void)
+{
+    printf("helloworld\n");
+    return 0;
+}
+EOF
+
+cc -O2 -Wall -Wextra /tmp/helloworld.c -o /tmp/helloworld
+/tmp/helloworld
 ```
 
-停止:
+停止采集:
 
 ```bash
-pkill -INT -f '/root/nodrop_bpf/build/bpf_framework/nodrop --live' || true
-build/bpf_framework/nodrop_bpf_ctl stop || true
+nodrop_bpf stop
 ```
 
-## 5. 目标 PID 采集
-
-目标进程先停在 `SIGSTOP`，等 NoDrop ready 后再放行。这个流程用于避免“目标还没进入 ready 就退出”的假通过。
+查看输出:
 
 ```bash
-cd /root/nodrop_bpf
-
-cc -O2 -Wall -Wextra \
-  scripts/tests/nodrop_bpf_strict_helloworld_target.c \
-  -o /tmp/nodrop-bpf-helloworld-target
-
-setpriv --reuid 1000 --regid 1000 --init-groups \
-  /tmp/nodrop-bpf-helloworld-target >/tmp/nodrop-bpf-helloworld.out 2>&1 &
-TARGET_PID=$!
-
-for i in $(seq 1 100); do
-  state="$(awk '/^State:/ {print $2}' "/proc/${TARGET_PID}/status" 2>/dev/null || true)"
-  [ "${state}" = "T" ] && break
-  sleep 0.02
-done
-
-build/bpf_framework/nodrop \
-  --live \
-  --pid "${TARGET_PID}" \
-  --uid 1000 \
-  --duration-sec 0 \
-  --nodrop-bpf-threadlet-enable 1 \
-  --stats-interval-sec 0 \
-  >/tmp/nodrop-bpf-target.log 2>&1 &
-NODROP_PID=$!
-
-for i in $(seq 1 100); do
-  status="$(build/bpf_framework/nodrop_bpf_ctl status --json || true)"
-  printf '%s\n' "${status}"
-  printf '%s\n' "${status}" | grep -q '"enabled":1.*"kfunc_ready":1.*"nodrop_bpf_gate":1' && break
-  sleep 0.1
-done
-
-kill -CONT "${TARGET_PID}"
-wait "${TARGET_PID}" || true
-pkill -INT -P "${NODROP_PID}" 2>/dev/null || true
-wait "${NODROP_PID}" || true
-
-cat /tmp/nodrop-bpf-helloworld.out
-cat /tmp/nodrop-bpf-target.log
+find /tmp/nodrop -maxdepth 1 -type f -name '*.buf' -mmin -5 -printf '%T@ %s %p\n' \
+  | sort -n \
+  | tail -5
 ```
 
-## 6. 后台控制工具
-
-启动后台 collector:
+也兼容这种写法，但推荐使用 `--name`:
 
 ```bash
-cd /root/nodrop_bpf
-mkdir -p /tmp/nodrop /tmp/nodrop_bpf
+nodrop_bpf start --mode targeted --pid helloworld
+```
 
-build/bpf_framework/nodrop_bpf_ctl start \
-  --mode global \
-  --nodrop-bpf-threadlet 1 \
-  --nodrop-bin /root/nodrop_bpf/build/bpf_framework/nodrop \
-  --stats-file /tmp/nodrop_bpf/nodrop_bpf_stats.env \
-  --log-file /tmp/nodrop_bpf/nodrop_bpf_collector.log \
-  --output-dir /tmp/nodrop
+## 6. 日志和状态文件
+
+默认路径:
+
+```text
+/tmp/nodrop/*.buf
+/tmp/nodrop_bpf/nodrop_bpf_ctl.state
+/tmp/nodrop_bpf/nodrop_bpf_stats.env
+/tmp/nodrop_bpf/nodrop_bpf_collector.log
 ```
 
 查看:
 
 ```bash
-build/bpf_framework/nodrop_bpf_ctl status --json
+nodrop_bpf status --json
 cat /tmp/nodrop_bpf/nodrop_bpf_stats.env 2>/dev/null || true
 tail -100 /tmp/nodrop_bpf/nodrop_bpf_collector.log 2>/dev/null || true
+dmesg --ctime | tail -120
 ```
 
-停止:
+## 7. 停止
+
+正常停止:
 
 ```bash
-build/bpf_framework/nodrop_bpf_ctl stop
+nodrop_bpf stop
 ```
 
-## 7. 故障检查
+如果 collector 进程异常残留:
 
 ```bash
-lsmod | rg 'nodrop|scap|sysdig' || true
-build/bpf_framework/nodrop_bpf_ctl status --json || true
+pkill -INT -f '/usr/bin/nodrop_bpf_collector --live' || true
+nodrop_bpf stop || true
+```
+
+默认不要卸载模块。模块卸载只在维护窗口执行。
+
+## 8. 常见问题
+
+### `legacy module nodrop_hybrid is loaded`
+
+说明旧模块还在内核里。`nodrop_bpf` 不会自动卸载它。先停止 workload 和 collector，再在维护窗口切换模块。
+
+### `loaded nodrop_bpf module does not match installed`
+
+说明 `/usr/bin/nodrop_bpf_ctl` 和当前已加载的 `nodrop_bpf.ko` ABI 不一致。执行:
+
+```bash
+nodrop_bpf doctor
+```
+
+确认 loaded/installed `srcversion`。需要在维护窗口重载模块。
+
+### `collector exited too early`
+
+查看 collector 日志:
+
+```bash
+tail -200 /tmp/nodrop_bpf/nodrop_bpf_collector.log
+dmesg --ctime | tail -120
+```
+
+### 没有 `.buf`
+
+检查:
+
+```bash
+nodrop_bpf status --json
 find /tmp/nodrop -maxdepth 1 -type f -name '*.buf' -mmin -10 -ls
-dmesg --ctime | tail -200
+dmesg --ctime | tail -120
 ```
 
-常见判断:
+重点看 `collector_alive`、`kfunc_ready`、`nodrop_bpf_gate`、`seen`、`emitted`。
 
-- 没有 `.buf`: 先看 `nodrop_bpf_gate`、`kfunc_ready`、目标 UID/PID 是否匹配。
-- `.buf` 有不可读字符: 先确认 monitor 是否按 NoDrop 原始格式解析，不能在 BPF 侧裁剪乱码冒充修复。
-- `dmesg` 有 oops/warn/verifier: 停止继续压力测试，先做根因分析。
+### `insmod` 报 `Cannot allocate memory`
+
+如果 `dmesg` 里有 `Could not allocate ... percpu data`，通常是模块切换或 percpu 资源问题。不要反复重试加载；先检查是否仍有旧模块或 ABI 不一致。

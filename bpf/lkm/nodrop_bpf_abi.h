@@ -20,6 +20,7 @@ typedef uint64_t nodrop_bpf_u64;
 #endif
 
 #define NODROP_BPF_BPFFS_DIR_MAX 256
+#define NODROP_BPF_COMM_LEN 16
 #define NODROP_BPF_IOCTL_NAME "nodrop_bpf"
 #define NODROP_BPF_IOCTL_PATH "/proc/" NODROP_BPF_IOCTL_NAME
 
@@ -27,6 +28,7 @@ enum nodrop_bpf_mode {
 	NODROP_BPF_MODE_DISABLED = 0,
 	NODROP_BPF_MODE_TARGETED = 1,
 	NODROP_BPF_MODE_GLOBAL = 2,
+	NODROP_BPF_MODE_COMM = 3,
 };
 
 enum nodrop_bpf_threadlet_mode {
@@ -53,6 +55,7 @@ struct nodrop_bpf_enable_req {
 	nodrop_bpf_u32 threadlet_mode;
 	nodrop_bpf_u32 nodrop_bpf_threadlet_enable;
 	nodrop_bpf_u32 flags;
+	char target_comm[NODROP_BPF_COMM_LEN];
 	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
 };
 
@@ -60,6 +63,7 @@ struct nodrop_bpf_status {
 	nodrop_bpf_u32 enabled;
 	nodrop_bpf_u32 mode;
 	nodrop_bpf_u32 target_pid;
+	char target_comm[NODROP_BPF_COMM_LEN];
 	nodrop_bpf_u32 active_threads;
 	nodrop_bpf_u64 seen;
 	nodrop_bpf_u64 emitted;

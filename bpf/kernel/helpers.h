@@ -8,6 +8,7 @@
 extern const volatile unsigned int target_pid;
 extern const volatile unsigned int target_tid;
 extern const volatile unsigned int target_uid;
+extern const volatile char target_comm[NOD_BPF_COMM_LEN];
 extern const volatile unsigned int protected_pid;
 extern const volatile unsigned int protected_tid;
 extern const volatile unsigned int data_snaplen;
@@ -45,6 +46,30 @@ static __always_inline bool nod_bpf_target_pid_enabled(void)
 static __always_inline bool nod_bpf_target_uid_enabled(void)
 {
 	return target_uid != NOD_BPF_BOOTSTRAP_UID_UNSET;
+}
+
+static __always_inline bool nod_bpf_target_comm_enabled(void)
+{
+	return target_comm[0] != '\0';
+}
+
+static __always_inline bool nod_bpf_current_comm_matches_target(void)
+{
+	char comm[NOD_BPF_COMM_LEN] = {};
+
+	if(bpf_get_current_comm(comm, sizeof(comm)) < 0) {
+		return false;
+	}
+#pragma unroll
+	for(int i = 0; i < NOD_BPF_COMM_LEN; i++) {
+		if(comm[i] != target_comm[i]) {
+			return false;
+		}
+		if(target_comm[i] == '\0') {
+			return true;
+		}
+	}
+	return true;
 }
 
 static __always_inline unsigned int nod_bpf_data_slot_len(void)
@@ -287,6 +312,10 @@ static __always_inline bool nod_bpf_should_trace_current(void)
 	}
 
 	if(nod_bpf_target_uid_enabled() && nod_bpf_uid() != target_uid) {
+		return false;
+	}
+
+	if(nod_bpf_target_comm_enabled() && !nod_bpf_current_comm_matches_target()) {
 		return false;
 	}
 
