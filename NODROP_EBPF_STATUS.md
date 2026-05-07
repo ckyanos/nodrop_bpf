@@ -7,6 +7,13 @@
 
 不允许再糊弄。
 
+多线程、exit/restore、monitor/threadlet 这类问题必须做根因级修复，禁止用保护性绕过冒充修复。尤其禁止:
+
+- 因为 worker thread exit 触发 pthread join/futex 问题，就跳过非 thread-group leader 的 `exit` flush。
+- 因为某类事件会破坏 monitor restore，就把该事件从 active 路径临时移除后宣称问题解决。
+- 因为测试能通过，就降低 NoDrop 论文语义要求；worker thread exit 后必须恢复到正常 `do_exit()` 路径，并保留 `clear_child_tid` futex wake 语义。
+- 用“只监控主线程”“只跑单线程 workload”“延长 timeout”作为修复结论；这些只能作为定位手段，不能作为修复。
+
 每做完一个设计、结构调整、事件适配或大审查，必须先回答并记录:
 
 - NoDrop kmod 是怎么做的，参考文件和函数是什么。

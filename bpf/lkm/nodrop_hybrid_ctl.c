@@ -867,6 +867,7 @@ static int do_status(const char *state_file, bool as_json)
 	}
 
 	if(!has_state) {
+		status_label = kstatus.enabled ? "running" : "stopped";
 		out_relay_seen = (unsigned long long)kstatus.seen;
 		out_relay_emitted = (unsigned long long)kstatus.emitted;
 		out_relay_dropped = (unsigned long long)kstatus.dropped_total;
@@ -875,9 +876,9 @@ static int do_status(const char *state_file, bool as_json)
 			out_ebpf_emitted = out_relay_emitted;
 			out_ebpf_dropped = out_relay_dropped;
 		}
-		note = "state_missing";
+		note = kstatus.enabled ? "live_no_state" : "state_missing";
 		if(as_json) {
-			printf("{\"status\":\"stopped\",\"enabled\":%u,\"mode\":%u,\"target_pid\":%u,"
+			printf("{\"status\":\"%s\",\"enabled\":%u,\"mode\":%u,\"target_pid\":%u,"
 			       "\"active_threads\":%u,\"seen\":%llu,\"emitted\":%llu,\"dropped\":%llu,"
 			       "\"ebpf_seen\":%llu,\"ebpf_emitted\":%llu,\"ebpf_dropped\":%llu,"
 			       "\"relay_seen\":%llu,\"relay_emitted\":%llu,\"relay_dropped\":%llu,"
@@ -890,6 +891,7 @@ static int do_status(const char *state_file, bool as_json)
 			       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
 			       "\"last_error_code\":%d,\"invariant_violation\":%u,"
 			       "\"notes\":\"%s\"}\n",
+			       status_label,
 			       kstatus.enabled,
 			       kstatus.mode,
 			       kstatus.target_pid,
@@ -925,7 +927,8 @@ static int do_status(const char *state_file, bool as_json)
 			       kstatus.invariant_violation,
 			       note);
 		} else {
-			printf("status=stopped enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu relay_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u relay_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu relay_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u relay_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+			       status_label,
 			       kstatus.enabled,
 			       kstatus.mode,
 			       kstatus.target_pid,

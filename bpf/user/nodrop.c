@@ -654,6 +654,7 @@ static int stats_interval_reached(uint32_t interval_sec,
 }
 
 static int write_runtime_stats_file(const char *path,
+				    struct nodrop_bpf *skel,
 				    const char *tag,
 				    const struct nod_runtime_stats *stats,
 				    uint64_t attach_ok,
@@ -708,6 +709,34 @@ static int write_runtime_stats_file(const char *path,
 	fprintf(fp, "attach_ok=%llu\n", (unsigned long long)attach_ok);
 	fprintf(fp, "attach_fail=%llu\n", (unsigned long long)attach_fail);
 	fprintf(fp, "active_threads=%llu\n", (unsigned long long)active_threads);
+	if(skel) {
+		int map_fd = bpf_map__fd(skel->maps.drop_build_fail_by_event);
+		int ncpus = libbpf_num_possible_cpus();
+		uint64_t *values = NULL;
+
+		if(map_fd >= 0 && ncpus > 0) {
+			values = calloc((size_t)ncpus, sizeof(*values));
+		}
+		if(values) {
+			for(uint32_t event_type = 0; event_type < NODE_EVENT_MAX; ++event_type) {
+				uint64_t total = 0;
+
+				if(bpf_map_lookup_elem(map_fd, &event_type, values) != 0) {
+					continue;
+				}
+				for(int cpu = 0; cpu < ncpus; ++cpu) {
+					total += values[cpu];
+				}
+				if(total) {
+					fprintf(fp,
+						"drop_build_fail_event_%u=%llu\n",
+						event_type,
+						(unsigned long long)total);
+				}
+			}
+			free(values);
+		}
+	}
 	fclose(fp);
 
 	if(rename(tmp_path, path) != 0) {
@@ -1229,6 +1258,7 @@ int main(int argc, char **argv)
 			if(read_runtime_stats(skel, &stats) == 0) {
 				print_runtime_stats(stderr, "nodrop", &stats, 0, 0, 0);
 				(void)write_runtime_stats_file(runtime.stats_file_path,
+							      skel,
 							      "nodrop",
 							      &stats,
 							      0,
@@ -1248,6 +1278,7 @@ int main(int argc, char **argv)
 		if(read_runtime_stats(skel, &stats) == 0) {
 			print_runtime_stats(stderr, "nodrop-final", &stats, 0, 0, 0);
 			(void)write_runtime_stats_file(runtime.stats_file_path,
+						      skel,
 						      "nodrop-final",
 						      &stats,
 						      0,

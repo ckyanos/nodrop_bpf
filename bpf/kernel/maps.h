@@ -117,6 +117,13 @@ struct {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, NODE_EVENT_MAX);
+	__type(key, uint32_t);
+	__type(value, uint64_t);
+} drop_build_fail_by_event SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
 	__uint(max_entries, 1);
 	__type(key, uint32_t);
 	__type(value, struct nod_bpf_scratch);

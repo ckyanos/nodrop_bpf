@@ -712,7 +712,17 @@ int nod_bpf_dataplane_force_exit_flush_current(struct pt_regs *regs)
 		return 0;
 	}
 	p = nod_bpf_find_proc_info(current->pid);
-	if(!p || p->status == NOD_IN) {
+	if(!p) {
+		return 0;
+	}
+	if(p->status == NOD_IN) {
+		/*
+		 * Match nodrop-kmod exit_filter(): when the monitor re-enters
+		 * exit/exit_group, restore security before allowing the real
+		 * exit syscall to continue. This preserves clear_child_tid so
+		 * pthread_join receives the kernel futex wake from do_exit().
+		 */
+		nod_restore_security(p);
 		return 0;
 	}
 	if(!nod_bpf_task_can_run_monitor(current, p)) {

@@ -41,13 +41,28 @@ static __always_inline void nod_bpf_fill_header(struct nod_event_hdr *hdr, unsig
 	hdr->magic = NOD_EVENT_HDR_MAGIC;
 }
 
+static __always_inline void nod_bpf_count_drop_build_fail_event(unsigned short event_type)
+{
+	uint32_t key = event_type;
+	uint64_t *value;
+
+	if(key >= NODE_EVENT_MAX) {
+		return;
+	}
+	value = bpf_map_lookup_elem(&drop_build_fail_by_event, &key);
+	if(value) {
+		__sync_fetch_and_add(value, 1);
+	}
+}
+
 static __always_inline int nod_bpf_builder_init(struct nod_bpf_event_builder *builder,
 						struct nod_bpf_scratch *scratch,
 						unsigned short event_type)
 {
 	unsigned int nargs = nod_bpf_event_nparams(event_type);
 
-	if(!scratch || !nargs || nargs > NOD_BPF_MAX_EVENT_PARAMS) {
+	if(!scratch || nargs > NOD_BPF_MAX_EVENT_PARAMS) {
+		nod_bpf_count_drop_build_fail_event(event_type);
 		return -1;
 	}
 
@@ -67,9 +82,11 @@ static __always_inline int nod_bpf_builder_init(struct nod_bpf_event_builder *bu
 		if(!nod_bpf_event_begin || !nod_bpf_event_append_param ||
 		   !nod_bpf_event_append_scalar ||
 		   !nod_bpf_event_commit || !nod_bpf_event_abort) {
+			nod_bpf_count_drop_build_fail_event(event_type);
 			return -1;
 		}
 	if(nod_bpf_event_begin(event_type, builder->flags) != 0) {
+		nod_bpf_count_drop_build_fail_event(event_type);
 		return -1;
 	}
 	return 0;
@@ -108,16 +125,21 @@ static __always_inline int nod_bpf_builder_append(struct nod_bpf_event_builder *
 		int rc;
 
 		if(!builder || !nod_bpf_event_append_param) {
+			if(builder) {
+				nod_bpf_count_drop_build_fail_event(builder->event_type);
+			}
 			return -1;
 	}
 	idx = builder->curarg;
 	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		nod_bpf_count_drop_build_fail_event(builder->event_type);
 		nod_bpf_builder_abort(builder);
 		return -1;
 	}
 		idx &= (NOD_BPF_MAX_EVENT_PARAMS - 1);
 		rc = nod_bpf_event_append_param((unsigned short)idx, PT_NONE, data, len);
 	if(rc != 0) {
+		nod_bpf_count_drop_build_fail_event(builder->event_type);
 		nod_bpf_builder_abort(builder);
 		return -1;
 	}
@@ -138,16 +160,21 @@ static __noinline int nod_bpf_builder_push_scalar(struct nod_bpf_event_builder *
 	int rc;
 
 	if(!builder || !nod_bpf_event_append_scalar) {
+		if(builder) {
+			nod_bpf_count_drop_build_fail_event(builder->event_type);
+		}
 		return -1;
 	}
 	idx = builder->curarg;
 	if(idx >= builder->nargs || idx >= NOD_BPF_MAX_EVENT_PARAMS) {
+		nod_bpf_count_drop_build_fail_event(builder->event_type);
 		nod_bpf_builder_abort(builder);
 		return -1;
 	}
 	idx &= (NOD_BPF_MAX_EVENT_PARAMS - 1);
 	rc = nod_bpf_event_append_scalar((unsigned short)idx, value);
 	if(rc != 0) {
+		nod_bpf_count_drop_build_fail_event(builder->event_type);
 		nod_bpf_builder_abort(builder);
 		return -1;
 	}
@@ -421,6 +448,9 @@ nod_bpf_emit_hybrid_kfunc(void *data, unsigned int event_size)
 	   hdr->type >= NODE_EVENT_MAX ||
 	   hdr->len != event_size ||
 	   nargs > NOD_BPF_MAX_EVENT_PARAMS) {
+		if(hdr->type < NODE_EVENT_MAX) {
+			nod_bpf_count_drop_build_fail_event(hdr->type);
+		}
 		nod_bpf_count_dropped();
 		return NOD_BPF_EMIT_DROPPED;
 	}
@@ -445,6 +475,7 @@ nod_bpf_emit_hybrid_kfunc(void *data, unsigned int event_size)
 		len = lengths[i];
 		if(payload_off > event_size || event_size - payload_off < len) {
 			nod_bpf_event_abort(hdr->type);
+			nod_bpf_count_drop_build_fail_event(hdr->type);
 			nod_bpf_count_dropped();
 			return NOD_BPF_EMIT_DROPPED;
 		}
@@ -515,11 +546,15 @@ static __always_inline int nod_bpf_builder_emit(struct nod_bpf_event_builder *bu
 
 	if(!builder || !nod_bpf_event_commit ||
 	   !nod_bpf_builder_finalize(builder)) {
+		if(builder) {
+			nod_bpf_count_drop_build_fail_event(builder->event_type);
+		}
 		nod_bpf_builder_abort(builder);
 		return -1;
 	}
 	rc = nod_bpf_event_commit();
 	if(rc != 0) {
+		nod_bpf_count_drop_build_fail_event(builder->event_type);
 		nod_bpf_builder_abort(builder);
 		if(rc == -NOD_BPF_KFUNC_ENOSPC) {
 			nod_bpf_count_dropped_submit_enospc();

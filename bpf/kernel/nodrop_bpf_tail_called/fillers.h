@@ -77,8 +77,9 @@ nod_bpf_emit_autofill_event(unsigned short event_type,
 		nod_bpf_count_isolated();
 		return -1;
 	}
-	if(!nparams || nparams > NOD_BPF_MAX_EVENT_PARAMS ||
+	if(nparams > NOD_BPF_MAX_EVENT_PARAMS ||
 	   nauto < nparams || nauto > NOD_BPF_MAX_AUTOFILL_ARGS) {
+		nod_bpf_count_drop_build_fail_event(event_type);
 		nod_bpf_count_dropped();
 		return -1;
 	}
@@ -115,6 +116,7 @@ nod_bpf_emit_autofill_event(unsigned short event_type,
 
 drop:
 	nod_bpf_builder_abort(&builder);
+	nod_bpf_count_drop_build_fail_event(event_type);
 	nod_bpf_count_dropped();
 	return -1;
 }
