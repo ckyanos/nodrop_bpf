@@ -14,6 +14,7 @@ nginx-*/
 wrk_/
 redis_/
 memtier_/
+docs/archive/
 redis-*/
 httpd_/
 httpd-*/

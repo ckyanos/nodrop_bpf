@@ -5,7 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/bpf_framework/nodrop}"
-CTL_BIN="${CTL_BIN:-${BUILD_DIR}/bpf_framework/nodrop_hybrid_ctl}"
+CTL_BIN="${CTL_BIN:-${BUILD_DIR}/bpf_framework/nodrop_bpf_ctl}"
 TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-hybrid-renameat2-openat2-mprotect-copy-target}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-10}"
 TARGET_UID="${TARGET_UID:-1000}"
@@ -75,13 +75,13 @@ cc -O2 -Wall -Wextra -static \
 		-o "${TARGET_BIN}"
 target_bin_built=1
 
-lsmod | awk '{print $1}' | grep -qx nodrop_hybrid ||
-	fail "nodrop_hybrid module is not loaded; this smoke will not insmod/rmmod"
+lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
+	fail "nodrop_bpf module is not loaded; this smoke will not insmod/rmmod"
 
 [[ -x "${NODROP_BIN}" ]] || fail "missing nodrop binary: ${NODROP_BIN}"
-[[ -x "${CTL_BIN}" ]] || fail "missing nodrop_hybrid_ctl binary: ${CTL_BIN}"
+[[ -x "${CTL_BIN}" ]] || fail "missing nodrop_bpf_ctl binary: ${CTL_BIN}"
 [[ -x "${TARGET_BIN}" ]] || fail "missing target binary: ${TARGET_BIN}"
-[[ -e /proc/nodrop_hybrid ]] || fail "/proc/nodrop_hybrid is missing"
+[[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
 marker_file="$(mktemp /tmp/nodrop-hybrid-renameat2-openat2-mprotect-copy.XXXXXX)"

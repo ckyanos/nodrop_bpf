@@ -5,10 +5,10 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/bpf_framework/nodrop}"
-HYBRID_KO="${HYBRID_KO:-${BUILD_DIR}/bpf_framework/lkm_kmodule/src/nodrop_hybrid.ko}"
+NODROP_BPF_KO="${NODROP_BPF_KO:-${BUILD_DIR}/bpf_framework/lkm_kmodule/src/nodrop_bpf.ko}"
 DURATION_SEC="${DURATION_SEC:-1}"
 TIMEOUT_SEC="$((DURATION_SEC + 8))"
-NODROP_ALLOW_MODULE_RELOAD="${NODROP_ALLOW_MODULE_RELOAD:-0}"
+NODROP_BPF_ALLOW_MODULE_RELOAD="${NODROP_BPF_ALLOW_MODULE_RELOAD:-0}"
 
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
 BUF_BAD_RE='[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
@@ -16,7 +16,7 @@ BUF_BAD_RE='[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
 cleanup()
 {
 	if [[ "${inserted_module:-0}" == "1" ]]; then
-		rmmod nodrop_hybrid 2>/dev/null || true
+		rmmod nodrop_bpf 2>/dev/null || true
 	fi
 	if [[ -n "${marker_file:-}" ]]; then
 		rm -f "${marker_file}"
@@ -26,23 +26,23 @@ cleanup()
 trap cleanup EXIT
 
 mkdir -p "${STORE_DIR}"
-marker_file="$(mktemp /tmp/nodrop-hybrid-buf-smoke.XXXXXX)"
+marker_file="$(mktemp /tmp/nodrop-bpf-buf-smoke.XXXXXX)"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 
 inserted_module=0
-if lsmod | awk '{print $1}' | grep -qx nodrop_hybrid; then
-	if [[ "${NODROP_ALLOW_MODULE_RELOAD}" == "1" ]]; then
-		rmmod nodrop_hybrid
-		cmake --build "${BUILD_DIR}" --target nodrop_hybrid_kmodule -j"$(nproc)" >/dev/null
-		insmod "${HYBRID_KO}"
+if lsmod | awk '{print $1}' | grep -qx nodrop_bpf; then
+	if [[ "${NODROP_BPF_ALLOW_MODULE_RELOAD}" == "1" ]]; then
+		rmmod nodrop_bpf
+		cmake --build "${BUILD_DIR}" --target nodrop_bpf_kmodule -j"$(nproc)" >/dev/null
+		insmod "${NODROP_BPF_KO}"
 		inserted_module=1
 	fi
 else
-	cmake --build "${BUILD_DIR}" --target nodrop_hybrid_kmodule -j"$(nproc)" >/dev/null
-	insmod "${HYBRID_KO}"
+	cmake --build "${BUILD_DIR}" --target nodrop_bpf_kmodule -j"$(nproc)" >/dev/null
+	insmod "${NODROP_BPF_KO}"
 	inserted_module=1
 fi
 

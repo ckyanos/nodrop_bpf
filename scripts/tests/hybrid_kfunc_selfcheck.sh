@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/bpf_framework/nodrop}"
-HYBRID_CTL="${HYBRID_CTL:-${BUILD_DIR}/bpf_framework/nodrop_hybrid_ctl}"
+HYBRID_CTL="${HYBRID_CTL:-${BUILD_DIR}/bpf_framework/nodrop_bpf_ctl}"
 DURATION_SEC="${DURATION_SEC:-4}"
 TIMEOUT_SEC="$((DURATION_SEC + 8))"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
@@ -39,15 +39,15 @@ cd "${ROOT_DIR}"
 
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 
-lsmod | awk '{print $1}' | grep -qx nodrop_hybrid ||
-	fail "nodrop_hybrid module is not loaded; this selfcheck will not insmod/rmmod"
+lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
+	fail "nodrop_bpf module is not loaded; this selfcheck will not insmod/rmmod"
 
-[[ -e /proc/nodrop_hybrid ]] || fail "/proc/nodrop_hybrid is missing"
-[[ -s /sys/kernel/btf/nodrop_hybrid ]] || fail "/sys/kernel/btf/nodrop_hybrid is missing or empty"
+[[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
+[[ -s /sys/kernel/btf/nodrop_bpf ]] || fail "/sys/kernel/btf/nodrop_bpf is missing or empty"
 
 if command -v bpftool >/dev/null 2>&1; then
 	for fn in nod_bpf_event_begin nod_bpf_event_append_param nod_bpf_event_commit nod_bpf_event_abort; do
-		bpftool btf dump file /sys/kernel/btf/nodrop_hybrid format raw |
+		bpftool btf dump file /sys/kernel/btf/nodrop_bpf format raw |
 			awk -v fn="${fn}" "$0 ~ \"FUNC '\\''\" fn \"'\\''\" { found = 1 } END { exit found ? 0 : 1 }" ||
 			fail "module BTF does not expose ${fn}"
 	done

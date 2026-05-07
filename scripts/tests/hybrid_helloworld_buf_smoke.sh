@@ -74,12 +74,12 @@ cc -O2 -Wall -Wextra -static \
 		-o "${TARGET_BIN}"
 target_bin_built=1
 
-lsmod | awk '{print $1}' | grep -qx nodrop_hybrid ||
-	fail "nodrop_hybrid module is not loaded; this smoke will not insmod/rmmod"
+lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
+	fail "nodrop_bpf module is not loaded; this smoke will not insmod/rmmod"
 
 [[ -x "${NODROP_BIN}" ]] || fail "missing nodrop binary: ${NODROP_BIN}"
 [[ -x "${TARGET_BIN}" ]] || fail "missing target binary: ${TARGET_BIN}"
-[[ -e /proc/nodrop_hybrid ]] || fail "/proc/nodrop_hybrid is missing"
+[[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
 marker_file="$(mktemp /tmp/nodrop-hybrid-helloworld.XXXXXX)"
@@ -113,7 +113,7 @@ for _ in $(seq 1 50); do
 		break
 	fi
 
-	status_json="$("${BUILD_DIR}/bpf_framework/nodrop_hybrid_ctl" status --json || true)"
+	status_json="$("${BUILD_DIR}/bpf_framework/nodrop_bpf_ctl" status --json || true)"
 	enabled="$(json_num enabled "${status_json}")"
 	kfunc_ready="$(json_num kfunc_ready "${status_json}")"
 	hybrid_full_gate="$(json_num hybrid_full_gate "${status_json}")"

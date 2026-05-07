@@ -365,7 +365,7 @@ def parse_nodrop_final(text):
 
 
 def query_hybrid_status(args):
-    proc = run([str(args.nodrop_hybrid_ctl), "status", "--json"], timeout=5)
+    proc = run([str(args.nodrop_bpf_ctl), "status", "--json"], timeout=5)
     text = proc.stdout.strip()
     if proc.returncode != 0 or not text:
         raise RuntimeError(f"hybrid status failed:\n{proc.stdout}\n{proc.stderr}")
@@ -380,10 +380,10 @@ def run_hybrid(args, run_idx, workload):
     cleanup_large_event_logs(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     cleanup_global_runtime_logs()
-    run(["rmmod", "nodrop_hybrid"])
-    run(["insmod", str(args.nodrop_hybrid_ko)], check=True)
+    run(["rmmod", "nodrop_bpf"])
+    run(["insmod", str(args.nodrop_bpf_ko)], check=True)
     start_cmd = [
-        str(args.nodrop_hybrid_ctl),
+        str(args.nodrop_bpf_ctl),
         "start",
         "--mode",
         "global",
@@ -403,9 +403,9 @@ def run_hybrid(args, run_idx, workload):
     units, throughput, throughput_metric = run_workload(args, workload)
     time.sleep(args.hybrid_status_settle_sec)
     pre_stop_status = query_hybrid_status(args)
-    run([str(args.nodrop_hybrid_ctl), "stop"], timeout=10, check=True)
+    run([str(args.nodrop_bpf_ctl), "stop"], timeout=10, check=True)
     final_stats = read_env_stats(stats_file)
-    run(["rmmod", "nodrop_hybrid"])
+    run(["rmmod", "nodrop_bpf"])
     if not args.keep_event_logs:
         cleanup_large_event_logs(output_dir)
         cleanup_global_runtime_logs()
@@ -453,8 +453,8 @@ def run_hybrid(args, run_idx, workload):
 
 
 def run_hybrid_direct(args, run_idx, workload):
-    run(["rmmod", "nodrop_hybrid"])
-    run(["insmod", str(args.nodrop_hybrid_ko)], check=True)
+    run(["rmmod", "nodrop_bpf"])
+    run(["insmod", str(args.nodrop_bpf_ko)], check=True)
     cmd = [
         str(args.nodrop_bin),
         "--live",
@@ -470,7 +470,7 @@ def run_hybrid_direct(args, run_idx, workload):
     units, throughput, throughput_metric = run_workload(args, workload)
     out, err = proc.communicate(timeout=args.capture_sec + 20)
     text = out + "\n" + err
-    run(["rmmod", "nodrop_hybrid"])
+    run(["rmmod", "nodrop_bpf"])
     if proc.returncode != 0:
         raise RuntimeError(text.strip() or f"nodrop exited with rc={proc.returncode}")
     seen, emitted, dropped, ring_full, not_ready, ratio = parse_nodrop_final(text)
@@ -953,11 +953,11 @@ def main():
         default=Path("/root/sysdig/build-nodrop-bench/driver/bpf/probe.o"),
     )
     parser.add_argument("--nodrop-bin", type=Path, default=repo / "build/bpf_framework/nodrop")
-    parser.add_argument("--nodrop-hybrid-ctl", type=Path, default=repo / "build/bpf_framework/nodrop_hybrid_ctl")
+    parser.add_argument("--nodrop-hybrid-ctl", type=Path, default=repo / "build/bpf_framework/nodrop_bpf_ctl")
     parser.add_argument(
         "--nodrop-hybrid-ko",
         type=Path,
-        default=repo / "build/bpf_framework/lkm_kmodule/src/nodrop_hybrid.ko",
+        default=repo / "build/bpf_framework/lkm_kmodule/src/nodrop_bpf.ko",
     )
     parser.add_argument("--hybrid-status-settle-sec", type=float, default=2.0)
     parser.add_argument(
@@ -971,7 +971,7 @@ def main():
         args.scap_open = None
     args.out_dir.mkdir(parents=True, exist_ok=True)
 
-    run(["rmmod", "nodrop_hybrid"])
+    run(["rmmod", "nodrop_bpf"])
     run(["rmmod", "scap"])
     run(["rmmod", "sysdig_probe"])
     stop_nginx(args.nginx_bin)
@@ -1089,7 +1089,7 @@ def main():
     comparable_rows = comparable_metric_rows(raw_rows)
     write_csv(args.out_dir / "comparable_metrics.csv", comparable_rows, comparable_metric_fields())
     write_comparable_markdown(args.out_dir / "comparable_metrics.md", comparable_rows)
-    run(["rmmod", "nodrop_hybrid"])
+    run(["rmmod", "nodrop_bpf"])
     run(["rmmod", "scap"])
     run(["rmmod", "sysdig_probe"])
     stop_nginx(args.nginx_bin)

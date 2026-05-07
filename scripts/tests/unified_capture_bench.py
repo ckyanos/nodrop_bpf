@@ -173,10 +173,8 @@ class UnifiedBench:
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self.build_dir = Path(args.build_dir).resolve()
         self.nodrop_ebpf_bin = Path(args.nodrop_ebpf_bin).resolve()
-        self.nodrop_hybrid_ctl = Path(args.nodrop_hybrid_ctl).resolve()
-        self.nodrop_hybrid_ko = Path(args.nodrop_hybrid_ko).resolve()
-        self.nodrop_ko = Path(args.nodrop_ko).resolve()
-        self.nodrop_ctrl = Path(args.nodrop_ctrl).resolve()
+        self.nodrop_bpf_ctl = Path(args.nodrop_bpf_ctl).resolve()
+        self.nodrop_bpf_ko = Path(args.nodrop_bpf_ko).resolve()
         self.sysdig_bin = Path(args.sysdig_bin).resolve()
         self.io_producer = Path(args.io_producer).resolve()
         self.nginx_bin = Path(args.nginx_bin).resolve()
@@ -188,7 +186,6 @@ class UnifiedBench:
         self.modes = [
             Mode("sysdig", "kmod", "global"),
             Mode("sysdig", "bpf", "global"),
-            Mode("nodrop_kmodule", "kmod", "global"),
             Mode("nodrop_ebpf", "noiso", "global"),
             Mode("nodrop_ebpf", "iso", "global"),
             Mode("nodrop_ebpf", "hybrid_global", "global"),
@@ -222,10 +219,8 @@ class UnifiedBench:
     def preflight(self) -> None:
         required = [
             self.nodrop_ebpf_bin,
-            self.nodrop_hybrid_ctl,
-            self.nodrop_hybrid_ko,
-            self.nodrop_ko,
-            self.nodrop_ctrl,
+            self.nodrop_bpf_ctl,
+            self.nodrop_bpf_ko,
             self.sysdig_bin,
             self.io_producer,
             self.nginx_bin,
@@ -239,9 +234,8 @@ class UnifiedBench:
 
         run_cmd(["cmake", "-S", str(self.repo), "-B", str(self.build_dir), "-DCMAKE_BUILD_TYPE=Release"])
         run_cmd(["cmake", "--build", str(self.build_dir), "--target", "bpf", "-j2"])
-        run_cmd(["cmake", "--build", str(self.build_dir), "--target", "nodrop_hybrid_kmodule", "-j2"])
-        run_cmd(["cmake", "--build", str(self.build_dir), "--target", "nodrop_hybrid_ctl", "-j2"])
-        run_cmd(["cmake", "--build", str(self.build_dir), "--target", "kmodule", "-j2"])
+        run_cmd(["cmake", "--build", str(self.build_dir), "--target", "nodrop_bpf_kmodule", "-j2"])
+        run_cmd(["cmake", "--build", str(self.build_dir), "--target", "nodrop_bpf_ctl", "-j2"])
         self.ensure_disk_guard("preflight")
 
     def cleanup(self) -> None:
@@ -249,11 +243,11 @@ class UnifiedBench:
             run_cmd([str(self.nginx_bin), "-s", "quit"], check=False)
         except Exception:
             pass
-        run_cmd([str(self.nodrop_hybrid_ctl), "stop"], check=False)
+        run_cmd([str(self.nodrop_bpf_ctl), "stop"], check=False)
         run_cmd(["pkill", "-x", "redis-server"], check=False)
         run_cmd(["pkill", "-x", "nodrop"], check=False)
         run_cmd(["pkill", "-f", "scap-open"], check=False)
-        run_cmd(["rmmod", "nodrop_hybrid"], check=False)
+        run_cmd(["rmmod", "nodrop_bpf"], check=False)
         run_cmd(["rmmod", "nodrop"], check=False)
         run_cmd(["rmmod", "scap"], check=False)
         self.cleanup_capture_artifacts()
@@ -791,7 +785,7 @@ class UnifiedBench:
         output_dir: Path,
     ) -> None:
         cmd = [
-            str(self.nodrop_hybrid_ctl),
+            str(self.nodrop_bpf_ctl),
             "start",
             "--mode",
             "global" if mode == "hybrid_global" else "targeted",
@@ -824,7 +818,7 @@ class UnifiedBench:
         for _ in range(6):
             time.sleep(1.0)
             status_proc = run_cmd(
-                [str(self.nodrop_hybrid_ctl), "status", "--state-file", str(state_path), "--json"],
+                [str(self.nodrop_bpf_ctl), "status", "--state-file", str(state_path), "--json"],
                 check=False,
             )
             gate = self._parse_hybrid_status_json(status_proc.stdout or "")
@@ -848,25 +842,25 @@ class UnifiedBench:
 
     def _hybrid_stop_and_status(self, state_path: Path) -> str:
         status_proc = run_cmd(
-            [str(self.nodrop_hybrid_ctl), "status", "--state-file", str(state_path), "--json"],
+            [str(self.nodrop_bpf_ctl), "status", "--state-file", str(state_path), "--json"],
             check=False,
         )
-        run_cmd([str(self.nodrop_hybrid_ctl), "stop", "--state-file", str(state_path)], check=False)
+        run_cmd([str(self.nodrop_bpf_ctl), "stop", "--state-file", str(state_path)], check=False)
         return (status_proc.stdout or "") + "\n" + (status_proc.stderr or "")
 
-    def run_nodrop_hybrid(self, mode: str, workload: Workload) -> Dict[str, Optional[float]]:
+    def run_nodrop_bpf(self, mode: str, workload: Workload) -> Dict[str, Optional[float]]:
         tag = f"{mode}_{workload.name}_{int(time.time() * 1000000)}"
         state_path = self.out_dir / f"hybrid_{tag}.state"
         stats_path = self.out_dir / f"hybrid_{tag}.env"
         log_path = self.out_dir / f"hybrid_{tag}.log"
 
-        run_cmd(["insmod", str(self.nodrop_hybrid_ko)], check=False)
+        run_cmd(["insmod", str(self.nodrop_bpf_ko)], check=False)
 
         if mode == "hybrid_global":
             self._hybrid_start(mode, None, state_path, stats_path, log_path, self.out_dir)
             throughput = self.run_workload_sync(workload)
             status_text = self._hybrid_stop_and_status(state_path)
-            run_cmd(["rmmod", "nodrop_hybrid"], check=False)
+            run_cmd(["rmmod", "nodrop_bpf"], check=False)
             return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
 
         if mode != "hybrid_targeted":
@@ -884,7 +878,7 @@ class UnifiedBench:
             wout, _ = wp.communicate(timeout=25)
             status_text = self._hybrid_stop_and_status(state_path)
             throughput = self._parse_io_loops(wout)
-            run_cmd(["rmmod", "nodrop_hybrid"], check=False)
+            run_cmd(["rmmod", "nodrop_bpf"], check=False)
             return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
 
         if workload.name == "nginx_wrk_6s":
@@ -904,7 +898,7 @@ class UnifiedBench:
             finally:
                 run_cmd([str(self.nginx_bin), "-s", "quit"], check=False)
             throughput = self._parse_wrk_rps(wout)
-            run_cmd(["rmmod", "nodrop_hybrid"], check=False)
+            run_cmd(["rmmod", "nodrop_bpf"], check=False)
             return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
 
         if workload.name == "redis_benchmark_300k":
@@ -950,45 +944,10 @@ class UnifiedBench:
             finally:
                 run_cmd(["pkill", "-x", "redis-server"], check=False)
             throughput = self._parse_redis_avg_rps(wout)
-            run_cmd(["rmmod", "nodrop_hybrid"], check=False)
+            run_cmd(["rmmod", "nodrop_bpf"], check=False)
             return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
 
         raise RuntimeError(f"unsupported hybrid workload: {workload.name}")
-
-    def run_nodrop_kmodule(self, workload: Workload) -> Dict[str, Optional[float]]:
-        run_cmd(["insmod", str(self.nodrop_ko)], check=False)
-        run_cmd([str(self.nodrop_ctrl), "clear-stat"], check=False)
-        run_cmd([str(self.nodrop_ctrl), "start"], check=True)
-        throughput = self.run_workload_sync(workload)
-        run_cmd([str(self.nodrop_ctrl), "stop"], check=False)
-        stat = run_cmd([str(self.nodrop_ctrl), "stat"], check=True)
-        run_cmd(["rmmod", "nodrop"], check=False)
-
-        m = re.search(r"(\d+)\s+(\d+)\s+(\d+)\s*$", stat.stdout, flags=re.MULTILINE)
-        if not m:
-            raise RuntimeError(f"failed to parse nodrop ctrl stat:\n{stat.stdout}\n{stat.stderr}")
-        n_evts = int(m.group(1))
-        drop_evts = int(m.group(2))
-        drop_unsolved = int(m.group(3))
-        solved = max(0, n_evts - drop_unsolved)
-        ratio = (float(solved) / float(n_evts)) if n_evts > 0 else 0.0
-        return {
-            "driver_seen": float(n_evts),
-            "userspace_success": float(solved),
-            "dropped_total": float(drop_evts),
-            "dropped_ring_full": float(drop_evts),
-            "dropped_not_ready": 0.0,
-            "capture_success_ratio": ratio,
-            "skipped": float(drop_unsolved),
-            "isolated": None,
-            "attach_ok": None,
-            "attach_fail": None,
-            "active_threads": None,
-            "timeouts": None,
-            "next_calls": None,
-            "bytes": None,
-            "throughput_value": throughput,
-        }
 
     def run_sysdig(self, mode: str, workload: Workload) -> Dict[str, Optional[float]]:
         scap_path = self.out_dir / f"sysdig_{mode}_{workload.name}_{int(time.time() * 1000000)}.scap"
@@ -1070,11 +1029,9 @@ class UnifiedBench:
             try:
                 if mode.tool == "nodrop_ebpf":
                     if mode.mode in ("hybrid_global", "hybrid_targeted"):
-                        metrics = self.run_nodrop_hybrid(mode.mode, workload)
+                        metrics = self.run_nodrop_bpf(mode.mode, workload)
                     else:
                         metrics = self.run_nodrop_ebpf(mode.mode, workload)
-                elif mode.tool == "nodrop_kmodule":
-                    metrics = self.run_nodrop_kmodule(workload)
                 elif mode.tool == "sysdig":
                     metrics = self.run_sysdig(mode.mode, workload)
                 else:
@@ -1424,11 +1381,8 @@ def parse_args() -> argparse.Namespace:
     )
 
     p.add_argument("--nodrop-ebpf-bin", default=f"{build_dir}/bpf_framework/nodrop")
-    p.add_argument("--nodrop-hybrid-ctl", default=f"{build_dir}/bpf_framework/nodrop_hybrid_ctl")
-    p.add_argument("--nodrop-hybrid-ko", default=f"{build_dir}/nodrop_hybrid.ko")
-    p.add_argument("--nodrop-ko", default=f"{build_dir}/nodrop.ko")
-    p.add_argument("--nodrop-ctrl", default=f"{build_dir}/scripts/ctrl/ctrl")
-
+    p.add_argument("--nodrop-hybrid-ctl", default=f"{build_dir}/bpf_framework/nodrop_bpf_ctl")
+    p.add_argument("--nodrop-hybrid-ko", default=f"{build_dir}/nodrop_bpf.ko")
     p.add_argument("--sysdig-bin", default="/usr/bin/sysdig")
 
     p.add_argument("--io-producer", default=io_default)

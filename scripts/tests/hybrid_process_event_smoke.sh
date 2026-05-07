@@ -65,10 +65,10 @@ cc -O2 -Wall -Wextra "${ROOT_DIR}/scripts/tests/hybrid_process_workload.c" -o "$
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 
-lsmod | awk '{print $1}' | grep -qx nodrop_hybrid ||
-	fail "nodrop_hybrid module is not loaded; this smoke will not insmod/rmmod"
+lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
+	fail "nodrop_bpf module is not loaded; this smoke will not insmod/rmmod"
 [[ -x "${NODROP_BIN}" ]] || fail "missing nodrop binary: ${NODROP_BIN}"
-[[ -e /proc/nodrop_hybrid ]] || fail "/proc/nodrop_hybrid is missing"
+[[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
 marker_file="$(mktemp /tmp/nodrop-hybrid-process-smoke.XXXXXX)"
@@ -98,7 +98,7 @@ for _ in $(seq 1 50); do
 	if ! kill -0 "${nodrop_pid}" 2>/dev/null; then
 		break
 	fi
-	status_json="$("${BUILD_DIR}/bpf_framework/nodrop_hybrid_ctl" status --json || true)"
+	status_json="$("${BUILD_DIR}/bpf_framework/nodrop_bpf_ctl" status --json || true)"
 	enabled="$(json_num enabled "${status_json}")"
 	kfunc_ready="$(json_num kfunc_ready "${status_json}")"
 	hybrid_full_gate="$(json_num hybrid_full_gate "${status_json}")"

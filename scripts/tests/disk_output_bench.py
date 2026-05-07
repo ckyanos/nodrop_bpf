@@ -285,7 +285,7 @@ def parse_nodrop_stats(text):
     return seen, emitted, dropped, ring_full, not_ready, skipped, isolated, output_full
 
 
-def parse_nodrop_hybrid_status(text):
+def parse_nodrop_bpf_status(text):
     match = re.search(
         r"nodrop-hybrid-status-final seen=([0-9]+) emitted=([0-9]+) dropped=([0-9]+) "
         r"dropped_ring_full=([0-9]+) dropped_not_ready=([0-9]+)",
@@ -403,8 +403,8 @@ def run_nodrop(args, workload, run_idx, mode_label="nodrop-hybrid-full-buf"):
     cleanup_path(monitor_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
     monitor_dir.mkdir(parents=True, exist_ok=True)
-    run(["rmmod", "nodrop_hybrid"])
-    run(["insmod", args.nodrop_hybrid_ko], check=True)
+    run(["rmmod", "nodrop_bpf"])
+    run(["insmod", args.nodrop_bpf_ko], check=True)
 
     cmd = [
         args.nodrop_bin,
@@ -436,7 +436,7 @@ def run_nodrop(args, workload, run_idx, mode_label="nodrop-hybrid-full-buf"):
         if rc not in (0, -signal.SIGINT):
             raise RuntimeError(text.strip() or f"nodrop exited with rc={rc}")
         seen, emitted, dropped, ring_full, not_ready, skipped, isolated, output_full = parse_nodrop_stats(text)
-        hybrid_status = parse_nodrop_hybrid_status(text)
+        hybrid_status = parse_nodrop_bpf_status(text)
         drain_match = re.search(r"nodrop-hybrid-drain-final events=([0-9]+)(?: lost=([0-9]+))?", text)
         success = int(drain_match.group(1)) if drain_match else emitted
         drain_lost = int(drain_match.group(2) or 0) if drain_match else 0
@@ -468,7 +468,7 @@ def run_nodrop(args, workload, run_idx, mode_label="nodrop-hybrid-full-buf"):
     finally:
         cleanup_path(output_dir)
         cleanup_path(monitor_dir)
-        run(["rmmod", "nodrop_hybrid"])
+        run(["rmmod", "nodrop_bpf"])
         for path in Path("/tmp/nodrop_bpf").glob("*.buf"):
             cleanup_path(path)
 
@@ -568,7 +568,7 @@ def main():
     parser.add_argument(
         "--nodrop-hybrid-ko",
         type=Path,
-        default=repo / "build/bpf_framework/lkm_kmodule/src/nodrop_hybrid.ko",
+        default=repo / "build/bpf_framework/lkm_kmodule/src/nodrop_bpf.ko",
     )
     parser.add_argument("--nodrop-thread-ring-size-mb", default="8")
     parser.add_argument("--nodrop-stop-timeout-sec", type=int, default=180)
@@ -588,7 +588,7 @@ def main():
     }
     modes = [mode_aliases.get(m.strip(), m.strip()) for m in args.modes.split(",") if m.strip()]
 
-    run(["rmmod", "nodrop_hybrid"])
+    run(["rmmod", "nodrop_bpf"])
     run(["rmmod", "scap"])
     run(["rmmod", "sysdig_probe"])
     stop_nginx(args)
@@ -651,7 +651,7 @@ def main():
     write_markdown(args.out_dir / "raw_results.md", rows, fields)
     print(f"[done] {args.out_dir}")
 
-    run(["rmmod", "nodrop_hybrid"])
+    run(["rmmod", "nodrop_bpf"])
     run(["rmmod", "scap"])
     run(["rmmod", "sysdig_probe"])
     stop_nginx(args)

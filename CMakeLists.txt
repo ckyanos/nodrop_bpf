@@ -77,7 +77,6 @@ message(STATUS "Monitor path: ${MONITOR_PATH}")
 message(STATUS "Store path: ${STORE_PATH}")
 message(STATUS "Build type: ${CMAKE_BUILD_TYPE}")
 
-add_subdirectory(kmodule ${PROJECT_BINARY_DIR}/kmodule)
 add_subdirectory(monitor ${PROJECT_BINARY_DIR}/monitor)
 add_subdirectory(scripts ${PROJECT_BINARY_DIR}/scripts)
 add_subdirectory(bpf ${PROJECT_BINARY_DIR}/bpf_framework)

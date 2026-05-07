@@ -66,9 +66,9 @@ cc -O2 -Wall -Wextra -Wno-format-truncation \
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 
-lsmod | awk '{print $1}' | grep -qx nodrop_hybrid ||
+lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
 	{
-		echo "FAIL: nodrop_hybrid module is not loaded; this smoke will not insmod/rmmod" >&2
+		echo "FAIL: nodrop_bpf module is not loaded; this smoke will not insmod/rmmod" >&2
 		exit 1
 	}
 
@@ -95,7 +95,7 @@ for _ in $(seq 1 50); do
 		break
 	fi
 
-	status_json="$("${BUILD_DIR}/bpf_framework/nodrop_hybrid_ctl" status --json || true)"
+	status_json="$("${BUILD_DIR}/bpf_framework/nodrop_bpf_ctl" status --json || true)"
 	enabled="$(json_num enabled "${status_json}")"
 	kfunc_ready="$(json_num kfunc_ready "${status_json}")"
 	hybrid_full_gate="$(json_num hybrid_full_gate "${status_json}")"
