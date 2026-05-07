@@ -13,7 +13,7 @@ ACTIVE = REPO / "bpf/kernel/nodrop_bpf_active_fillers.h"
 FILLER_IDS = REPO / "bpf/kernel/nodrop_bpf_tables/filler_ids.h"
 USER = REPO / "bpf/user/nodrop.c"
 SYSCALL_TABLE = REPO / "bpf/kernel/syscall_table.h"
-DATAPLANE = REPO / "bpf/lkm/kmodule/nod_bpf_dataplane.c"
+THREADLET = REPO / "bpf/lkm/kmodule/nod_bpf_threadlet.c"
 NODROP_FILLERS_H = NODROP_ROOT / "kmodule/fillers.h"
 NODROP_FILLERS_C = NODROP_ROOT / "kmodule/fillers.c"
 NODROP_FILLERS_TABLE = NODROP_ROOT / "kmodule/fillers_table.c"
@@ -223,16 +223,16 @@ def main() -> int:
     if "event_dispatch_table.h" in syscall_text or "syscall_table_entries.h" in syscall_text:
         fail("syscall_table.h still includes old hand-written dispatch/syscall table")
 
-    dataplane_text = DATAPLANE.read_text()
+    threadlet_text = THREADLET.read_text()
     submit_raw = re.search(
-        r"int\s+nod_bpf_dataplane_submit_raw\s*\([^)]*\)\s*\{(?P<body>.*?)\n\}",
-        dataplane_text,
+        r"int\s+nod_bpf_threadlet_submit_raw\s*\([^)]*\)\s*\{(?P<body>.*?)\n\}",
+        threadlet_text,
         re.S,
     )
     if not submit_raw:
-        fail("BPF kfunc dataplane submit function is missing")
+        fail("BPF kfunc threadlet submit function is missing")
     if "nod_bpf_get_or_create_current()" not in submit_raw.group("body"):
-        fail("BPF kfunc dataplane submit must lazily create proc_info for direct kfunc events")
+        fail("BPF kfunc threadlet submit must lazily create proc_info for direct kfunc events")
 
     print(
         f"NoDrop BPF active check passed: "

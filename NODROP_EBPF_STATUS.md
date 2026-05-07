@@ -91,7 +91,7 @@
 | `docs/archive/NODROP_EBPF_STATUS_2026-05-05_pre_replan.md` | 旧 status 原样归档 | 旧 status | 历史记录 | 不能作为当前事实依据 |
 | `Makefile` | 顶层构建入口 | bpf/kmod/user/scripts 子构建 | 一键构建/测试目标 | 不能绕过表校验直接构建 active BPF |
 | `bpf/CMakeLists.txt` | BPF 和用户态构建入口 | `bpf/kernel`、`bpf/user`、生成的 NoDrop BPF 真表 | BPF object、loader、测试工具 | 不能把 reference 文件编进 active，不能依赖已删除的旧错误构件 |
-| `bpf/lkm/kmodule/CMakeLists.txt` | kfunc 数据面 kmod 构建入口 | `bpf/lkm/kmodule/*.c` | kmod object | 不能把旧 relay 当新数据面 |
+| `bpf/lkm/kmodule/CMakeLists.txt` | kfunc threadlet kmod 构建入口 | `bpf/lkm/kmodule/*.c` | kmod object | 不能把旧用户态中转路径当 active 路径 |
 | `bpf/lkm/kmodule/Makefile.in` | kmod Makefile 模板 | CMake 配置 | kernel module build | 不能改变 NoDrop kmod 外部 ABI 而不记录 |
 | `scripts/CMakeLists.txt` | 脚本/测试构建入口 | `scripts/tests`、`scripts/ctrl` | 测试和控制工具 | 不能让压力测试成为事件正确性的替代 |
 
@@ -176,8 +176,8 @@
 | `bpf/lkm/kmodule/nod_hybrid_main.c` | NoDrop BPF kmod 入口 | kernel module init/exit | 注册 kfunc/proc/runtime | 不能卸载路径破坏现有 NoDrop 数据面 |
 | `bpf/lkm/kmodule/nod_hybrid_kfunc.c` | kfunc builder 实现 | BPF begin/append/commit/abort 指令 | kmod 侧 NoDrop event builder 操作 | 不能解析 syscall 或补 filler |
 | `bpf/lkm/kmodule/nod_hybrid_kfunc.h` | kfunc 声明 | kfunc C 实现/BPF ABI | kmod 内部接口 | 不能和 BPF `hybrid_kfunc.h` 漂移 |
-| `bpf/lkm/kmodule/nod_bpf_dataplane.c` | kmod 数据面 append/flush | kfunc builder 状态、procinfo/buffer | NoDrop buffer 事件 | 不能决定事件语义，不能改参数顺序 |
-| `bpf/lkm/kmodule/nod_bpf_dataplane.h` | 数据面接口 | dataplane C | append/flush API | 不能暴露 filler 语义 |
+| `bpf/lkm/kmodule/nod_bpf_threadlet.c` | kmod threadlet append/flush | kfunc builder 状态、procinfo/buffer | NoDrop buffer 事件 | 不能决定事件语义，不能改参数顺序 |
+| `bpf/lkm/kmodule/nod_bpf_threadlet.h` | threadlet 接口 | threadlet C | append/flush API | 不能暴露 filler 语义 |
 | `bpf/lkm/kmodule/nod_hybrid_runtime.c` | 运行配置和统计 | ioctl/proc/BPF submit | runtime config/stats/drop reason | 不能只靠 dmesg |
 | `bpf/lkm/kmodule/nod_hybrid_runtime.h` | runtime 接口 | runtime C | config/stats API | 不能和用户态配置不一致 |
 | `bpf/lkm/kmodule/nod_hybrid_proc.c` | proc/ioctl/mmap 入口 | monitor/user ctl | NoDrop monitor 兼容接口 | 不能切到 Lua 新路径 |
@@ -201,9 +201,9 @@
 | `bpf/lkm/hybrid_kmod.c` | 删除候选或 legacy-only | 新数据面在 `kmodule/nod_hybrid_*` |
 | `bpf/lkm/hybrid_kmod.h` | 删除候选或 legacy-only | 同上 |
 | `bpf/lkm/nodrop_hybrid_ctl.c` | 控制工具保留/改名到 NoDrop BPF 控制路径 | 需要配置 UID/PID/TID/stats | 不能替代 monitor |
-| `bpf/lkm/threadlet_relay_abi.h` | 撤出 active | 当前架构是 kfunc 直传，不是 relay |
-| `bpf/lkm/threadlet_relay_kmod.c` | 撤出 active | 同上 |
-| `bpf/lkm/threadlet_relay_kmod.h` | 撤出 active | 同上 |
+| `bpf/lkm/threadlet_abi.h` | 保留 active | kfunc/threadlet 共享事件结果码和 flush reason |
+| `bpf/lkm/threadlet_kmod.c` | legacy kmodule 复用的 threadlet submit shim | 对齐 NoDrop kmod record path，不作为 BPF 事件采集面 |
+| `bpf/lkm/threadlet_kmod.h` | threadlet submit shim 声明 | 同上 |
 
 ### 用户态和 monitor 兼容文件
 
@@ -365,7 +365,7 @@ monitor 不负责:
   - `nod_bpf_event_append_param(idx, param_type, data, len)`
   - `nod_bpf_event_commit()`
   - `nod_bpf_event_abort(reason)`
-- raw BPF kfunc `nod_hybrid_bpf_submit(data, size, flags)` 已从 BPF ksym 声明和 kfunc BTF set 撤出；`nod_bpf_dataplane_submit_raw()` 只作为 kmod 内部 commit 落 buffer 函数保留。
+- raw BPF kfunc `nod_hybrid_bpf_submit(data, size, flags)` 已从 BPF ksym 声明和 kfunc BTF set 撤出；`nod_bpf_threadlet_submit_raw()` 只作为 kmod 内部 commit 落 buffer 函数保留。
 - `bpf/kernel/filler_helpers.h` 的 builder path 已改成 typed append: active eBPF filler 不再提交完整 raw event；历史 raw 兼容函数只留在非 active helper 层，不允许 active tail-called 路径调用。
 - BPF scalar append helper 已按 NoDrop schema 类型选择写入宽度，并用 `__noinline` 避免把宽度 switch 内联进所有 filler 导致 clang BPF 后端跳转超距。
 - kmod builder 增加 param index/type/length 边界校验，固定宽度类型必须匹配 NoDrop 类型宽度。
@@ -971,8 +971,8 @@ monitor 不负责:
 - `helloworld` 目标程序已改为写出 `helloworld` 后短暂保活，避免 pid 退出过快导致用户态 loop 提前停止。
 - 在旧模块下先启动 nodrop 再运行 uid 1000 helloworld，BPF 入口能命中事件: `seen=197`。
 - BPF 统计下溢已修正: 失败不再把 `seen` 减成 `2^64-N`；当前旧模块验证结果为 `seen=197 emitted=0 dropped=185 skipped=12`。
-- `.buf` 仍未生成，根因不是目标程序，而是旧 kfunc 数据面提交依赖已有 `proc_info`: `nod_bpf_dataplane_submit_raw()` 原来只 `find_proc_info(current->pid)`，kfunc 直传路径不保证旧 ftrace prepare 已建上下文。
-- 已在 BPF 版数据面修正: `bpf/lkm/kmodule/nod_bpf_dataplane.c` 的 kfunc submit 路径找不到 `proc_info` 时调用 `nod_bpf_get_or_create_current()` 懒创建上下文。这个补丁已通过 `nodrop_hybrid_kmodule` 编译，但需要安全窗口重载 `nodrop_hybrid` 后才能 live 验证 `.buf`。
+- `.buf` 仍未生成，根因不是目标程序，而是旧 kfunc threadlet 提交依赖已有 `proc_info`: `nod_bpf_threadlet_submit_raw()` 原来只 `find_proc_info(current->pid)`，kfunc 直传路径不保证旧 ftrace prepare 已建上下文。
+- 已在 BPF 版 threadlet 修正: `bpf/lkm/kmodule/nod_bpf_threadlet.c` 的 kfunc submit 路径找不到 `proc_info` 时调用 `nod_bpf_get_or_create_current()` 懒创建上下文。这个补丁已通过 `nodrop_hybrid_kmodule` 编译，但需要安全窗口重载 `nodrop_hybrid` 后才能 live 验证 `.buf`。
 - `scripts/nodrop_bpf_active_check.py` 已增加防回退检查: kfunc 数据面 submit 函数必须包含懒创建 `proc_info`，否则 active check 失败。
 - `dmesg --since '5 minutes ago' | tail -80`: 无新增输出。
 

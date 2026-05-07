@@ -8,7 +8,7 @@
 	fillers.o \
 	events.o \
 	hybrid_kmod.o \
-	threadlet_relay_kmod.o \
+	threadlet_kmod.o \
 	privil.o \
 	elf.o \
 	syscall_table.o \

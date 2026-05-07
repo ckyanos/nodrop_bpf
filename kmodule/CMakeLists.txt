@@ -48,9 +48,9 @@ set(KMODULE_SOURCES
         ../bpf/lkm/hybrid_kmod.c
         ../bpf/lkm/hybrid_kmod.h
         ../bpf/lkm/hybrid_abi.h
-        ../bpf/lkm/threadlet_relay_kmod.c
-        ../bpf/lkm/threadlet_relay_kmod.h
-        ../bpf/lkm/threadlet_relay_abi.h
+        ../bpf/lkm/threadlet_kmod.c
+        ../bpf/lkm/threadlet_kmod.h
+        ../bpf/lkm/threadlet_abi.h
         flags.h
         syscall.h
         config.h

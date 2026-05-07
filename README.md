@@ -38,7 +38,7 @@ Then the kernel module is loaded. You can find the kernel module file called `no
 For eBPF startup and shutdown commands, see:
 
 ```text
-docs/STARTUP.md
+docs/start.md
 ```
 
 ### Configuration

@@ -80,16 +80,16 @@ for _ in $(seq 1 50); do
 	sample_json="$("${HYBRID_CTL}" status --json || true)"
 	enabled="$(json_num enabled "${sample_json}")"
 	kfunc_ready="$(json_num kfunc_ready "${sample_json}")"
-	relay_ready="$(json_num relay_ready "${sample_json}")"
+	threadlet_ready="$(json_num threadlet_ready "${sample_json}")"
 	hybrid_full_gate="$(json_num hybrid_full_gate "${sample_json}")"
-	relay_seen="$(json_num relay_seen "${sample_json}")"
-	relay_emitted="$(json_num relay_emitted "${sample_json}")"
+	threadlet_seen="$(json_num threadlet_seen "${sample_json}")"
+	threadlet_emitted="$(json_num threadlet_emitted "${sample_json}")"
 	if [[ "${enabled:-0}" -eq 1 &&
 	      "${kfunc_ready:-0}" -eq 1 &&
-	      "${relay_ready:-0}" -eq 1 &&
+	      "${threadlet_ready:-0}" -eq 1 &&
 	      "${hybrid_full_gate:-0}" -eq 1 &&
-	      "${relay_seen:-0}" -gt 0 &&
-	      "${relay_emitted:-0}" -gt 0 ]]; then
+	      "${threadlet_seen:-0}" -gt 0 &&
+	      "${threadlet_emitted:-0}" -gt 0 ]]; then
 		during_json="${sample_json}"
 		break
 	fi
@@ -107,17 +107,17 @@ nodrop_pid=""
 
 enabled="$(json_num enabled "${during_json}")"
 kfunc_ready="$(json_num kfunc_ready "${during_json}")"
-relay_ready="$(json_num relay_ready "${during_json}")"
+threadlet_ready="$(json_num threadlet_ready "${during_json}")"
 hybrid_full_gate="$(json_num hybrid_full_gate "${during_json}")"
-relay_seen="$(json_num relay_seen "${during_json}")"
-relay_emitted="$(json_num relay_emitted "${during_json}")"
+threadlet_seen="$(json_num threadlet_seen "${during_json}")"
+threadlet_emitted="$(json_num threadlet_emitted "${during_json}")"
 
 [[ "${enabled:-0}" -eq 1 ]] || fail "hybrid status was not enabled during nodrop run: ${during_json}"
 [[ "${kfunc_ready:-0}" -eq 1 ]] || fail "kfunc_ready was not 1 during nodrop run: ${during_json}"
-[[ "${relay_ready:-0}" -eq 1 ]] || fail "relay_ready was not 1 during nodrop run: ${during_json}"
+[[ "${threadlet_ready:-0}" -eq 1 ]] || fail "threadlet_ready was not 1 during nodrop run: ${during_json}"
 [[ "${hybrid_full_gate:-0}" -eq 1 ]] || fail "hybrid_full_gate was not 1 during nodrop run: ${during_json}"
-[[ "${relay_seen:-0}" -gt 0 ]] || fail "relay_seen did not grow during nodrop run: ${during_json}"
-[[ "${relay_emitted:-0}" -gt 0 ]] || fail "relay_emitted did not grow during nodrop run: ${during_json}"
+[[ "${threadlet_seen:-0}" -gt 0 ]] || fail "threadlet_seen did not grow during nodrop run: ${during_json}"
+[[ "${threadlet_emitted:-0}" -gt 0 ]] || fail "threadlet_emitted did not grow during nodrop run: ${during_json}"
 
 grep -q "nodrop-final stats seen=" "${nodrop_log}" ||
 	fail "nodrop final stats missing from ${nodrop_log}"
@@ -131,7 +131,7 @@ fi
 
 echo "PASS: hybrid kfunc selfcheck verified"
 echo "before_status=${before_status}"
-echo "during_relay_seen=${relay_seen}"
-echo "during_relay_emitted=${relay_emitted}"
+echo "during_threadlet_seen=${threadlet_seen}"
+echo "during_threadlet_emitted=${threadlet_emitted}"
 echo "nodrop_log=${nodrop_log}"
 echo "dmesg_since=${dmesg_since}"

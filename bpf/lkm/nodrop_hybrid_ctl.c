@@ -28,7 +28,7 @@ struct hybrid_cli_config {
 	uint32_t ring_size_mb;
 	uint32_t max_channels;
 	uint32_t thread_sync_interval_ms;
-	uint32_t relay_mode;
+	uint32_t threadlet_mode;
 	uint32_t hybrid_threadlet_full_enable;
 	uint32_t flags;
 	bool status_json;
@@ -47,7 +47,7 @@ struct hybrid_state_file {
 	uint32_t ring_size_mb;
 	uint32_t max_channels;
 	uint32_t thread_sync_interval_ms;
-	uint32_t relay_mode;
+	uint32_t threadlet_mode;
 	uint32_t hybrid_threadlet_full_enable;
 	uint32_t flags;
 	char stats_file[PATH_MAX];
@@ -172,7 +172,7 @@ static void init_default_config(struct hybrid_cli_config *cfg)
 	cfg->ring_size_mb = 1;
 	cfg->max_channels = 1;
 	cfg->thread_sync_interval_ms = 100;
-	cfg->relay_mode = NOD_HYBRID_RELAY_MODE_THREADLET_FULL;
+	cfg->threadlet_mode = NOD_HYBRID_THREADLET_MODE_FULL;
 	cfg->hybrid_threadlet_full_enable = 1;
 	cfg->flags = NOD_HYBRID_FLAG_THREADLET_FULL | NOD_HYBRID_FLAG_NO_FALLBACK |
 		     NOD_HYBRID_FLAG_NO_DUAL_WRITE;
@@ -228,7 +228,7 @@ static int write_state_file(const char *path, const struct hybrid_state_file *st
 	fprintf(fp, "ring_size_mb=%u\n", state->ring_size_mb);
 	fprintf(fp, "max_channels=%u\n", state->max_channels);
 	fprintf(fp, "thread_sync_interval_ms=%u\n", state->thread_sync_interval_ms);
-	fprintf(fp, "relay_mode=%u\n", state->relay_mode);
+	fprintf(fp, "threadlet_mode=%u\n", state->threadlet_mode);
 	fprintf(fp, "hybrid_threadlet_full_enable=%u\n", state->hybrid_threadlet_full_enable);
 	fprintf(fp, "flags=%u\n", state->flags);
 	fprintf(fp, "stats_file=%s\n", state->stats_file);
@@ -273,8 +273,8 @@ static int read_state_file(const char *path, struct hybrid_state_file *state)
 			state->max_channels = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "thread_sync_interval_ms") == 0) {
 			state->thread_sync_interval_ms = (uint32_t)strtoul(value, NULL, 10);
-		} else if(strcmp(key, "relay_mode") == 0) {
-			state->relay_mode = (uint32_t)strtoul(value, NULL, 10);
+		} else if(strcmp(key, "threadlet_mode") == 0) {
+			state->threadlet_mode = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "hybrid_threadlet_full_enable") == 0) {
 			state->hybrid_threadlet_full_enable = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "flags") == 0) {
@@ -448,11 +448,11 @@ static int parse_start_args(int argc, char **argv, struct hybrid_cli_config *cfg
 		return -1;
 	}
 	if(cfg->hybrid_threadlet_full_enable) {
-		cfg->relay_mode = NOD_HYBRID_RELAY_MODE_THREADLET_FULL;
+		cfg->threadlet_mode = NOD_HYBRID_THREADLET_MODE_FULL;
 		cfg->flags |= NOD_HYBRID_FLAG_THREADLET_FULL | NOD_HYBRID_FLAG_NO_FALLBACK |
 			      NOD_HYBRID_FLAG_NO_DUAL_WRITE;
 	} else {
-		cfg->relay_mode = NOD_HYBRID_RELAY_MODE_NONE;
+		cfg->threadlet_mode = NOD_HYBRID_THREADLET_MODE_NONE;
 		cfg->flags = 0;
 	}
 	return 0;
@@ -539,7 +539,7 @@ static int daemon_spawn_collector(const struct hybrid_cli_config *cfg)
 		args[idx++] = "--isolation-channels";
 		args[idx++] = channel_buf;
 	}
-	args[idx++] = "--hybrid-relay-ioctl";
+	args[idx++] = "--hybrid-threadlet-ioctl";
 	args[idx++] = NOD_HYBRID_IOCTL_PATH;
 	args[idx++] = "--thread-ring-size-mb";
 	args[idx++] = ring_size_buf;
@@ -603,7 +603,7 @@ static int do_start(const struct hybrid_cli_config *cfg)
 	req.target_pid = cfg->target_pid;
 	req.ring_size_mb = cfg->ring_size_mb;
 	req.max_channels = cfg->max_channels;
-	req.relay_mode = cfg->relay_mode;
+	req.threadlet_mode = cfg->threadlet_mode;
 	req.hybrid_threadlet_full_enable = cfg->hybrid_threadlet_full_enable;
 	req.flags = cfg->flags;
 	snprintf(req.bpffs_dir, sizeof(req.bpffs_dir), "%s", cfg->bpffs_dir);
@@ -759,7 +759,7 @@ static int do_start(const struct hybrid_cli_config *cfg)
 	state.ring_size_mb = cfg->ring_size_mb;
 	state.max_channels = cfg->max_channels;
 	state.thread_sync_interval_ms = cfg->thread_sync_interval_ms;
-	state.relay_mode = cfg->relay_mode;
+	state.threadlet_mode = cfg->threadlet_mode;
 	state.hybrid_threadlet_full_enable = cfg->hybrid_threadlet_full_enable;
 	state.flags = cfg->flags;
 	snprintf(state.stats_file, sizeof(state.stats_file), "%s", cfg->stats_file);
@@ -838,9 +838,9 @@ static int do_status(const char *state_file, bool as_json)
 	unsigned long long out_ebpf_seen = 0;
 	unsigned long long out_ebpf_emitted = 0;
 	unsigned long long out_ebpf_dropped = 0;
-	unsigned long long out_relay_seen = 0;
-	unsigned long long out_relay_emitted = 0;
-	unsigned long long out_relay_dropped = 0;
+	unsigned long long out_threadlet_seen = 0;
+	unsigned long long out_threadlet_emitted = 0;
+	unsigned long long out_threadlet_dropped = 0;
 	int fd;
 	bool has_state = false;
 	bool has_stats = false;
@@ -868,24 +868,24 @@ static int do_status(const char *state_file, bool as_json)
 
 	if(!has_state) {
 		status_label = kstatus.enabled ? "running" : "stopped";
-		out_relay_seen = (unsigned long long)kstatus.seen;
-		out_relay_emitted = (unsigned long long)kstatus.emitted;
-		out_relay_dropped = (unsigned long long)kstatus.dropped_total;
-		if(kstatus.hybrid_threadlet_full_enable && out_relay_seen > 0) {
-			out_ebpf_seen = out_relay_seen;
-			out_ebpf_emitted = out_relay_emitted;
-			out_ebpf_dropped = out_relay_dropped;
+		out_threadlet_seen = (unsigned long long)kstatus.seen;
+		out_threadlet_emitted = (unsigned long long)kstatus.emitted;
+		out_threadlet_dropped = (unsigned long long)kstatus.dropped_total;
+		if(kstatus.hybrid_threadlet_full_enable && out_threadlet_seen > 0) {
+			out_ebpf_seen = out_threadlet_seen;
+			out_ebpf_emitted = out_threadlet_emitted;
+			out_ebpf_dropped = out_threadlet_dropped;
 		}
 		note = kstatus.enabled ? "live_no_state" : "state_missing";
 		if(as_json) {
 			printf("{\"status\":\"%s\",\"enabled\":%u,\"mode\":%u,\"target_pid\":%u,"
 			       "\"active_threads\":%u,\"seen\":%llu,\"emitted\":%llu,\"dropped\":%llu,"
 			       "\"ebpf_seen\":%llu,\"ebpf_emitted\":%llu,\"ebpf_dropped\":%llu,"
-			       "\"relay_seen\":%llu,\"relay_emitted\":%llu,\"relay_dropped\":%llu,"
+			       "\"threadlet_seen\":%llu,\"threadlet_emitted\":%llu,\"threadlet_dropped\":%llu,"
 			       "\"dropped_ring_full\":%llu,\"dropped_not_ready\":%llu,"
 			       "\"skipped\":%llu,\"isolated\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
-			       "\"relay_mode\":%u,\"hybrid_threadlet_full_enable\":%u,\"kfunc_ready\":%u,"
-			       "\"relay_ready\":%u,\"collector_alive\":%u,\"threadlet_active_threads\":%u,"
+			       "\"threadlet_mode\":%u,\"hybrid_threadlet_full_enable\":%u,\"kfunc_ready\":%u,"
+			       "\"threadlet_ready\":%u,\"collector_alive\":%u,\"threadlet_active_threads\":%u,"
 			       "\"dual_write_detected\":%u,\"hybrid_full_gate\":%u,"
 			       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
 			       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
@@ -902,19 +902,19 @@ static int do_status(const char *state_file, bool as_json)
 			       out_ebpf_seen,
 			       out_ebpf_emitted,
 			       out_ebpf_dropped,
-			       out_relay_seen,
-			       out_relay_emitted,
-			       out_relay_dropped,
+			       out_threadlet_seen,
+			       out_threadlet_emitted,
+			       out_threadlet_dropped,
 			       (unsigned long long)kstatus.dropped_ring_full,
 			       (unsigned long long)kstatus.dropped_not_ready,
 			       (unsigned long long)kstatus.skipped,
 			       (unsigned long long)kstatus.isolated,
 			       (unsigned long long)kstatus.attach_ok,
 			       (unsigned long long)kstatus.attach_fail,
-			       kstatus.relay_mode,
+			       kstatus.threadlet_mode,
 			       kstatus.hybrid_threadlet_full_enable,
 			       kstatus.kfunc_ready,
-			       kstatus.relay_ready,
+			       kstatus.threadlet_ready,
 			       collector_alive,
 			       kstatus.threadlet_active_threads,
 			       kstatus.dual_write_detected,
@@ -927,7 +927,7 @@ static int do_status(const char *state_file, bool as_json)
 			       kstatus.invariant_violation,
 			       note);
 		} else {
-			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu relay_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u relay_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu threadlet_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
 			       status_label,
 			       kstatus.enabled,
 			       kstatus.mode,
@@ -942,10 +942,10 @@ static int do_status(const char *state_file, bool as_json)
 			       (unsigned long long)kstatus.isolated,
 			       (unsigned long long)kstatus.attach_ok,
 			       (unsigned long long)kstatus.attach_fail,
-			       kstatus.relay_mode,
+			       kstatus.threadlet_mode,
 			       kstatus.hybrid_threadlet_full_enable,
 			       kstatus.kfunc_ready,
-			       kstatus.relay_ready,
+			       kstatus.threadlet_ready,
 			       collector_alive,
 			       kstatus.threadlet_active_threads,
 			       kstatus.dual_write_detected,
@@ -985,19 +985,19 @@ static int do_status(const char *state_file, bool as_json)
 	out_isolated = (unsigned long long)kstatus.isolated;
 	out_attach_ok = (unsigned long long)kstatus.attach_ok;
 	out_attach_fail = (unsigned long long)kstatus.attach_fail;
-	out_relay_seen = (unsigned long long)kstatus.seen;
-	out_relay_emitted = (unsigned long long)kstatus.emitted;
-	out_relay_dropped = (unsigned long long)kstatus.dropped_total;
+	out_threadlet_seen = (unsigned long long)kstatus.seen;
+	out_threadlet_emitted = (unsigned long long)kstatus.emitted;
+	out_threadlet_dropped = (unsigned long long)kstatus.dropped_total;
 	if(has_stats) {
 		out_ebpf_seen = (unsigned long long)stats.seen;
 		out_ebpf_emitted = (unsigned long long)stats.emitted;
 		out_ebpf_dropped = (unsigned long long)stats.dropped;
 	}
-	if(out_ebpf_seen == 0 && kstatus.hybrid_threadlet_full_enable && out_relay_seen > 0) {
-		/* In full threadlet mode, use relay counters as eBPF source-seen proxy. */
-		out_ebpf_seen = out_relay_seen;
-		out_ebpf_emitted = out_relay_emitted;
-		out_ebpf_dropped = out_relay_dropped;
+	if(out_ebpf_seen == 0 && kstatus.hybrid_threadlet_full_enable && out_threadlet_seen > 0) {
+		/* In full threadlet mode, use threadlet counters as eBPF source-seen proxy. */
+		out_ebpf_seen = out_threadlet_seen;
+		out_ebpf_emitted = out_threadlet_emitted;
+		out_ebpf_dropped = out_threadlet_dropped;
 	}
 
 	if(out_seen == 0 && has_stats && !kstatus.hybrid_threadlet_full_enable) {
@@ -1017,11 +1017,11 @@ static int do_status(const char *state_file, bool as_json)
 		printf("{\"status\":\"%s\",\"enabled\":%u,\"mode\":%u,\"target_pid\":%u,\"collector_pid\":%d,"
 		       "\"active_threads\":%llu,\"seen\":%llu,\"emitted\":%llu,\"dropped\":%llu,"
 		       "\"ebpf_seen\":%llu,\"ebpf_emitted\":%llu,\"ebpf_dropped\":%llu,"
-		       "\"relay_seen\":%llu,\"relay_emitted\":%llu,\"relay_dropped\":%llu,"
+		       "\"threadlet_seen\":%llu,\"threadlet_emitted\":%llu,\"threadlet_dropped\":%llu,"
 		       "\"dropped_ring_full\":%llu,\"dropped_not_ready\":%llu,"
 		       "\"skipped\":%llu,\"isolated\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
-		       "\"relay_mode\":%u,\"hybrid_threadlet_full_enable\":%u,\"kfunc_ready\":%u,"
-		       "\"relay_ready\":%u,\"collector_alive\":%u,\"threadlet_active_threads\":%u,"
+		       "\"threadlet_mode\":%u,\"hybrid_threadlet_full_enable\":%u,\"kfunc_ready\":%u,"
+		       "\"threadlet_ready\":%u,\"collector_alive\":%u,\"threadlet_active_threads\":%u,"
 		       "\"dual_write_detected\":%u,\"hybrid_full_gate\":%u,"
 		       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
 		       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
@@ -1039,19 +1039,19 @@ static int do_status(const char *state_file, bool as_json)
 		       out_ebpf_seen,
 		       out_ebpf_emitted,
 		       out_ebpf_dropped,
-		       out_relay_seen,
-		       out_relay_emitted,
-		       out_relay_dropped,
+		       out_threadlet_seen,
+		       out_threadlet_emitted,
+		       out_threadlet_dropped,
 		       out_dropped_ring_full,
 		       out_dropped_not_ready,
 		       out_skipped,
 		       out_isolated,
 		       out_attach_ok,
 		       out_attach_fail,
-		       kstatus.relay_mode,
+		       kstatus.threadlet_mode,
 		       kstatus.hybrid_threadlet_full_enable,
 		       kstatus.kfunc_ready,
-		       kstatus.relay_ready,
+		       kstatus.threadlet_ready,
 		       collector_alive,
 		       kstatus.threadlet_active_threads,
 		       kstatus.dual_write_detected,
@@ -1064,7 +1064,7 @@ static int do_status(const char *state_file, bool as_json)
 		       kstatus.invariant_violation,
 		       note);
 	} else {
-		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu relay_seen=%llu relay_emitted=%llu relay_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu relay_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u relay_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu threadlet_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
 		       status_label,
 		       kstatus.enabled,
 		       state.mode,
@@ -1077,19 +1077,19 @@ static int do_status(const char *state_file, bool as_json)
 		       out_ebpf_seen,
 		       out_ebpf_emitted,
 		       out_ebpf_dropped,
-		       out_relay_seen,
-		       out_relay_emitted,
-		       out_relay_dropped,
+		       out_threadlet_seen,
+		       out_threadlet_emitted,
+		       out_threadlet_dropped,
 		       out_dropped_ring_full,
 		       out_dropped_not_ready,
 		       out_skipped,
 		       out_isolated,
 		       out_attach_ok,
 		       out_attach_fail,
-		       kstatus.relay_mode,
+		       kstatus.threadlet_mode,
 		       kstatus.hybrid_threadlet_full_enable,
 		       kstatus.kfunc_ready,
-		       kstatus.relay_ready,
+		       kstatus.threadlet_ready,
 		       collector_alive,
 		       kstatus.threadlet_active_threads,
 		       kstatus.dual_write_detected,

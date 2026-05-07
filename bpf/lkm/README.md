@@ -15,6 +15,6 @@ Goal:
 
 Current files:
 - `hybrid_abi.h`: shared ioctl ABI for Hybrid control plane.
-- `threadlet_relay_abi.h`: shared relay event ABI for Hybrid threadlet-full path.
+- `threadlet_abi.h`: shared threadlet event ABI for Hybrid threadlet-full path.
 - `hybrid_kmod.c/.h`: kmodule-side Hybrid runtime bridge (enable/disable/query + attach counters).
 - `nodrop_hybrid_ctl.c`: userspace Hybrid control CLI (`start|stop|status`).

@@ -8,7 +8,7 @@
 #include "events.h"
 #include "procinfo.h"
 #include "hybrid_kmod.h"
-#include "threadlet_relay_kmod.h"
+#include "threadlet_kmod.h"
 
 #ifndef CONFIG_HAVE_SYSCALL_TRACEPOINTS
  #error The kernel must have HAVE_SYSCALL_TRACEPOINTS in order to be useful
@@ -79,8 +79,8 @@ syscall_probe(struct nod_proc_info *p, struct pt_regs *regs, long id, int force)
     // pr_info("syscall_probe called\n");
     table_index = id - SYSCALL_TABLE_ID0;
     if (likely(table_index >= 0 && table_index < SYSCALL_TABLE_SIZE)) {
-		nod_threadlet_u64 relay_flags = 0;
-		enum nod_threadlet_relay_result relay_result;
+		nod_threadlet_u64 threadlet_flags = 0;
+		enum nod_threadlet_result threadlet_result;
         type = g_syscall_event_table[table_index].event_type;
 
         event_data.category = NODC_SYSCALL;
@@ -90,27 +90,27 @@ syscall_probe(struct nod_proc_info *p, struct pt_regs *regs, long id, int force)
         event_data.force = force;
 
 		if(force) {
-			relay_flags |= NOD_THREADLET_SUBMIT_F_FORCE_FLUSH;
+			threadlet_flags |= NOD_THREADLET_SUBMIT_F_FORCE_FLUSH;
 		}
 		if(SYSCALL_EXIT_FAMILY(id)) {
-			relay_flags |= NOD_THREADLET_SUBMIT_F_FROM_EXIT;
+			threadlet_flags |= NOD_THREADLET_SUBMIT_F_FROM_EXIT;
 		}
 
 		if(nod_hybrid_threadlet_full_enabled()) {
-			relay_result = nod_threadlet_submit_syscall(p, type, &event_data, relay_flags);
-			switch(relay_result) {
-			case NOD_THREADLET_RELAY_OK:
+			threadlet_result = nod_threadlet_submit_syscall(p, type, &event_data, threadlet_flags);
+			switch(threadlet_result) {
+			case NOD_THREADLET_OK:
 				retval = NOD_SUCCESS;
 				break;
-			case NOD_THREADLET_RELAY_DROP_RING_FULL:
+			case NOD_THREADLET_DROP_RING_FULL:
 				retval = NOD_FAILURE_BUFFER_FULL;
 				break;
-			case NOD_THREADLET_RELAY_SKIPPED:
-			case NOD_THREADLET_RELAY_ISOLATED:
+			case NOD_THREADLET_SKIPPED:
+			case NOD_THREADLET_ISOLATED:
 				retval = NOD_SUCCESS;
 				break;
-			case NOD_THREADLET_RELAY_DROP_NOT_READY:
-			case NOD_THREADLET_RELAY_EINVAL:
+			case NOD_THREADLET_DROP_NOT_READY:
+			case NOD_THREADLET_EINVAL:
 			default:
 				retval = NOD_FAILURE_BUG;
 				break;

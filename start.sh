@@ -60,7 +60,7 @@ if [[ "${MODE}" == "classic" ]]; then
     EXTRA_ARGS+=(--hybrid-threadlet-full-enable 0)
     echo "[INFO] starting nodrop eBPF (--live, classic userspace output mode)"
 else
-    echo "[INFO] starting nodrop eBPF (--live, default hybrid_global relay mode)"
+    echo "[INFO] starting nodrop eBPF (--live, default hybrid_global threadlet mode)"
     echo "[INFO] hybrid mode默认不走用户态日志落盘；若要直接看到 .buf 日志，请用: sudo ./start.sh --classic"
 fi
 

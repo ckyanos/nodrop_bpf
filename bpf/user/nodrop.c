@@ -24,7 +24,7 @@
 #include "../kernel/nodrop_bpf_active_fillers.h"
 #include "../../include/ioctl.h"
 #include "../common/shared_defs.h"
-#include "../lkm/threadlet_relay_abi.h"
+#include "../lkm/threadlet_abi.h"
 #include "../lkm/hybrid_abi.h"
 
 #define NOD_PROTECTED_SET_MAX NOD_BPF_PROTECTED_SET_MAX
@@ -171,7 +171,7 @@ struct nod_runtime_config {
 	uint32_t duration_sec;
 	uint32_t stats_interval_sec;
 	const char *stats_file_path;
-	const char *hybrid_relay_ioctl_path;
+	const char *hybrid_threadlet_ioctl_path;
 };
 
 struct nod_runtime_stats {
@@ -441,11 +441,11 @@ static int enable_hybrid_threadlet_full_runtime(const struct nod_runtime_config 
 		return -EINVAL;
 	}
 
-	fd = open(runtime->hybrid_relay_ioctl_path, O_RDWR);
+	fd = open(runtime->hybrid_threadlet_ioctl_path, O_RDWR);
 	if(fd < 0) {
 		fprintf(stderr,
 			"failed to open hybrid control path %s: %s\n",
-			runtime->hybrid_relay_ioctl_path,
+			runtime->hybrid_threadlet_ioctl_path,
 			strerror(errno));
 		return -errno;
 	}
@@ -455,7 +455,7 @@ static int enable_hybrid_threadlet_full_runtime(const struct nod_runtime_config 
 	req.target_pid = filter->pid == NOD_BPF_BOOTSTRAP_PID_UNSET ? 0 : filter->pid;
 	req.ring_size_mb = runtime->thread_ring_size_mb;
 	req.max_channels = runtime->isolation_channels ? runtime->isolation_channels : 1;
-	req.relay_mode = NOD_HYBRID_RELAY_MODE_THREADLET_FULL;
+	req.threadlet_mode = NOD_HYBRID_THREADLET_MODE_FULL;
 	req.hybrid_threadlet_full_enable = 1;
 	req.flags = NOD_HYBRID_FLAG_THREADLET_FULL | NOD_HYBRID_FLAG_NO_FALLBACK |
 		    NOD_HYBRID_FLAG_NO_DUAL_WRITE;
@@ -778,7 +778,7 @@ static void print_runtime_stats(FILE *out,
 static void print_usage(const char *prog)
 {
 	fprintf(stderr,
-		"Usage: %s --live [--self] [--pid N] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--hybrid-threadlet-full-enable 1] [--hybrid-relay-ioctl PATH] [--thread-sync-interval-ms N] [--thread-ring-size-mb N] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH]\n"
+		"Usage: %s --live [--self] [--pid N] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--hybrid-threadlet-full-enable 1] [--hybrid-threadlet-ioctl PATH] [--thread-sync-interval-ms N] [--thread-ring-size-mb N] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH]\n"
 		"  --live             load/attach eBPF and use kfunc -> nodrop_hybrid data plane\n"
 		"  --self             trace only this nodrop process\n"
 		"  --pid N            trace only target pid\n"
@@ -796,7 +796,7 @@ static void print_usage(const char *prog)
 		"  --isolation-channels N  accepted for config compatibility; forced to 1 in hybrid kfunc mode\n"
 		"  --strict-thread-isolation-enable 0|1  accepted for config compatibility; forced off in hybrid kfunc mode\n"
 		"  --hybrid-threadlet-full-enable 1     eBPF->kmodule kfunc path is required (default 1)\n"
-		"  --hybrid-relay-ioctl PATH            hybrid control/status ioctl path (default /proc/nodrop_hybrid)\n"
+		"  --hybrid-threadlet-ioctl PATH        hybrid control/status ioctl path (default /proc/nodrop_hybrid)\n"
 		"  --thread-sync-interval-ms N  accepted for config compatibility (default 100)\n"
 		"  --thread-ring-size-mb N   accepted for config compatibility (power-of-two, default 8)\n"
 		"  --thread-window-ms N      per-thread budget window in ms (default 1000)\n"
@@ -849,9 +849,9 @@ int main(int argc, char **argv)
 	if(runtime.stats_file_path && runtime.stats_file_path[0] == '\0') {
 		runtime.stats_file_path = NULL;
 	}
-	runtime.hybrid_relay_ioctl_path = getenv("NODROP_HYBRID_RELAY_IOCTL");
-	if(!runtime.hybrid_relay_ioctl_path || runtime.hybrid_relay_ioctl_path[0] == '\0') {
-		runtime.hybrid_relay_ioctl_path = NOD_HYBRID_IOCTL_PATH;
+	runtime.hybrid_threadlet_ioctl_path = getenv("NODROP_HYBRID_THREADLET_IOCTL");
+	if(!runtime.hybrid_threadlet_ioctl_path || runtime.hybrid_threadlet_ioctl_path[0] == '\0') {
+		runtime.hybrid_threadlet_ioctl_path = NOD_HYBRID_IOCTL_PATH;
 	}
 	runtime.thread_window_ms = parse_env_u32("NODROP_THREAD_WINDOW_MS", 1000);
 
@@ -986,12 +986,12 @@ int main(int argc, char **argv)
 					 &runtime.hybrid_threadlet_full_enable) != 0) {
 				return 2;
 			}
-		} else if(strcmp(argv[i], "--hybrid-relay-ioctl") == 0) {
+		} else if(strcmp(argv[i], "--hybrid-threadlet-ioctl") == 0) {
 			if(i + 1 >= argc) {
-				fprintf(stderr, "missing value for --hybrid-relay-ioctl\n");
+				fprintf(stderr, "missing value for --hybrid-threadlet-ioctl\n");
 				return 2;
 			}
-			runtime.hybrid_relay_ioctl_path = argv[++i];
+			runtime.hybrid_threadlet_ioctl_path = argv[++i];
 		} else if(strcmp(argv[i], "--thread-sync-interval-ms") == 0) {
 			if(i + 1 >= argc ||
 			   parse_cli_u32("--thread-sync-interval-ms",

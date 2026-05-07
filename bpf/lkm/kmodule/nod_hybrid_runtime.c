@@ -307,15 +307,15 @@ int nod_hybrid_runtime_query(struct nod_hybrid_status *status)
 		atomic64_read(&g_hybrid_runtime.dual_write_detected) ? 1U : 0U;
 	status->active_threads = (nod_hybrid_u32)atomic_read(&g_hybrid_runtime.active_threads);
 	status->threadlet_active_threads = status->active_threads;
-	status->relay_mode = req.relay_mode;
+	status->threadlet_mode = req.threadlet_mode;
 	status->hybrid_threadlet_full_enable = req.hybrid_threadlet_full_enable;
 	status->runtime_state = runtime_state;
 	status->kfunc_ready = trace_ready ? 1U : 0U;
-	status->relay_ready = (enabled &&
-			       req.relay_mode == NOD_HYBRID_RELAY_MODE_THREADLET_FULL &&
+	status->threadlet_ready = (enabled &&
+			       req.threadlet_mode == NOD_HYBRID_THREADLET_MODE_FULL &&
 			       req.hybrid_threadlet_full_enable != 0 &&
 			       trace_ready) ? 1U : 0U;
-	status->hybrid_full_gate = (status->kfunc_ready && status->relay_ready &&
+	status->hybrid_full_gate = (status->kfunc_ready && status->threadlet_ready &&
 				    status->dual_write_detected == 0U) ? 1U : 0U;
 	status->flush_event_exit =
 		(nod_hybrid_u64)atomic64_read(&g_hybrid_runtime.flush_event_exit);

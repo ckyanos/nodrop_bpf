@@ -238,7 +238,7 @@ NoDrop 行:
 
 `fallback_exit_regs` 是历史兼容统计字段，不是当前 NoDrop BPF 路径里的有效补救机制，当前预期为 `0`。
 
-任何名为 `relay_seen` 的字段都只是历史列名，不代表当前架构存在 relay。
+`threadlet_seen` 表示 kmod threadlet 路径收到的事件数。
 
 ## 7. 四路落盘 benchmark 顺序
 
@@ -347,7 +347,7 @@ Redis 阶段验收重点:
 - 预期 monitor 消费事件时，`/tmp/nodrop/*.buf` 能生成。
 - 本轮新生成的 `.buf` 非空，且包含目标 workload 事件。
 - 事件序列化不引入 unknown-symbol corruption。
-- `dmesg` 没有新增 oops、kfunc error、monitor loader error 或 NoDrop dataplane error。
+- `dmesg` 没有新增 oops、kfunc error、monitor loader error 或 NoDrop threadlet error。
 
 清理验收:
 

@@ -5,7 +5,7 @@
 #include "nod_hybrid_trace.h"
 #include "nod_hybrid_runtime.h"
 #include "nod_hybrid_kfunc.h"
-#include "nod_bpf_dataplane.h"
+#include "nod_bpf_threadlet.h"
 #include "nodrop.h"
 
 MODULE_LICENSE("GPL");
@@ -14,22 +14,22 @@ MODULE_DESCRIPTION("Independent Hybrid kmodule for nodrop_hybrid_ctl");
 
 static int nod_hybrid_init(void)
 {
-	int rc = nod_bpf_dataplane_init();
+	int rc = nod_bpf_threadlet_init();
 
 	if(rc != 0) {
-		pr_err("nodrop_hybrid: nodrop dataplane init failed (%d)\n", rc);
+		pr_err("nodrop_hybrid: nodrop threadlet init failed (%d)\n", rc);
 		return rc;
 	}
 	rc = loader_init();
 	if(rc != 0) {
-		nod_bpf_dataplane_destroy();
+		nod_bpf_threadlet_destroy();
 		pr_err("nodrop_hybrid: loader init failed (%d)\n", rc);
 		return rc;
 	}
 	rc = nod_hybrid_proc_init();
 	if(rc != 0) {
 		loader_destory();
-		nod_bpf_dataplane_destroy();
+		nod_bpf_threadlet_destroy();
 		pr_err("nodrop_hybrid: hybrid proc init failed (%d)\n", rc);
 		return rc;
 	}
@@ -37,7 +37,7 @@ static int nod_hybrid_init(void)
 	if(rc != 0) {
 		nod_hybrid_proc_destroy();
 		loader_destory();
-		nod_bpf_dataplane_destroy();
+		nod_bpf_threadlet_destroy();
 		pr_err("nodrop_hybrid: kfunc init failed (%d)\n", rc);
 		return rc;
 	}
@@ -54,7 +54,7 @@ static void nod_hybrid_exit(void)
 	nod_hybrid_runtime_disable();
 	nod_hybrid_proc_destroy();
 	loader_destory();
-	nod_bpf_dataplane_destroy();
+	nod_bpf_threadlet_destroy();
 	pr_info("nodrop_hybrid: uninstalled\n");
 }
 

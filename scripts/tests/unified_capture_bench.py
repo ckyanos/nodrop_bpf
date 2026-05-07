@@ -47,7 +47,7 @@ RAW_COLUMNS = [
     "throughput_metric",
     "throughput_value",
     "ebpf_seen",
-    "relay_seen",
+    "threadlet_seen",
     "skipped",
     "isolated",
     "attach_ok",
@@ -686,8 +686,8 @@ class UnifiedBench:
             return {}
         if "ebpf_seen" not in out:
             out["ebpf_seen"] = out["seen"]
-        if "relay_seen" not in out:
-            out["relay_seen"] = out["seen"]
+        if "threadlet_seen" not in out:
+            out["threadlet_seen"] = out["seen"]
         return out
 
     def _parse_hybrid_status_json(self, text: str) -> Dict[str, float]:
@@ -717,9 +717,9 @@ class UnifiedBench:
             "ebpf_seen",
             "ebpf_emitted",
             "ebpf_dropped",
-            "relay_seen",
-            "relay_emitted",
-            "relay_dropped",
+            "threadlet_seen",
+            "threadlet_emitted",
+            "threadlet_dropped",
             "dropped_ring_full",
             "dropped_not_ready",
             "skipped",
@@ -731,7 +731,7 @@ class UnifiedBench:
             "threadlet_active_threads",
             "hybrid_full_gate",
             "kfunc_ready",
-            "relay_ready",
+            "threadlet_ready",
             "dual_write_detected",
         ):
             if key in obj:
@@ -759,7 +759,7 @@ class UnifiedBench:
         emitted = stats.get("emitted", 0.0)
         dropped = stats.get("dropped", 0.0)
         ebpf_seen = stats.get("ebpf_seen", seen)
-        relay_seen = stats.get("relay_seen", seen)
+        threadlet_seen = stats.get("threadlet_seen", seen)
         ratio = (emitted / seen) if seen > 0 else 0.0
         return {
             "driver_seen": seen,
@@ -769,7 +769,7 @@ class UnifiedBench:
             "dropped_not_ready": stats.get("dropped_not_ready"),
             "capture_success_ratio": ratio,
             "ebpf_seen": ebpf_seen,
-            "relay_seen": relay_seen,
+            "threadlet_seen": threadlet_seen,
             "skipped": stats.get("skipped"),
             "isolated": stats.get("isolated"),
             "attach_ok": stats.get("attach_ok"),
@@ -838,7 +838,7 @@ class UnifiedBench:
                 raise RuntimeError(
                     f"hybrid_full_gate check failed: "
                     f"kfunc_ready={int(gate.get('kfunc_ready', 0.0))} "
-                    f"relay_ready={int(gate.get('relay_ready', 0.0))} "
+                    f"threadlet_ready={int(gate.get('threadlet_ready', 0.0))} "
                     f"dual_write_detected={int(gate.get('dual_write_detected', 0.0))} "
                     f"hybrid_full_gate={int(gate.get('hybrid_full_gate', 0.0))}"
                 )
@@ -1122,7 +1122,7 @@ class UnifiedBench:
             "capture_success_ratio",
             "throughput_value",
             "ebpf_seen",
-            "relay_seen",
+            "threadlet_seen",
             "skipped",
             "isolated",
             "attach_ok",

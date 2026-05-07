@@ -4,7 +4,7 @@
 
 #include "nodrop.h"
 #include "procinfo.h"
-#include "threadlet_relay_kmod.h"
+#include "threadlet_kmod.h"
 #include "hybrid_kmod.h"
 #include "config.h"
 
@@ -14,26 +14,26 @@ static __always_inline bool nod_threadlet_force_flush(nod_threadlet_u64 flags)
 	       (flags & NOD_THREADLET_SUBMIT_F_FROM_EXIT) != 0;
 }
 
-static __always_inline enum nod_threadlet_relay_result nod_threadlet_map_submit_rc(int rc)
+static __always_inline enum nod_threadlet_result nod_threadlet_map_submit_rc(int rc)
 {
 	if(rc == NOD_SUCCESS || rc == NOD_SUCCESS_LOAD) {
-		return NOD_THREADLET_RELAY_OK;
+		return NOD_THREADLET_OK;
 	}
 
 	if(rc == NOD_FAILURE_BUFFER_FULL) {
-		return NOD_THREADLET_RELAY_DROP_RING_FULL;
+		return NOD_THREADLET_DROP_RING_FULL;
 	}
 
 	if(rc == NOD_FAILURE_INVALID_EVENT || rc == NOD_FAILURE_INVALID_USER_MEMORY ||
 	   rc == NOD_FAILURE_BUG) {
-		return NOD_THREADLET_RELAY_EINVAL;
+		return NOD_THREADLET_EINVAL;
 	}
 
 	if(rc < 0) {
-		return NOD_THREADLET_RELAY_DROP_NOT_READY;
+		return NOD_THREADLET_DROP_NOT_READY;
 	}
 
-	return NOD_THREADLET_RELAY_OK;
+	return NOD_THREADLET_OK;
 }
 
 static __always_inline struct nod_proc_info *nod_threadlet_get_or_create_current(void)
@@ -48,7 +48,7 @@ static __always_inline struct nod_proc_info *nod_threadlet_get_or_create_current
 	return nod_proc_acquire(NOD_OUT, NULL, -1, current);
 }
 
-static enum nod_threadlet_relay_result nod_threadlet_copy_raw_event(struct nod_proc_info *p,
+static enum nod_threadlet_result nod_threadlet_copy_raw_event(struct nod_proc_info *p,
 								     const void *evt_ptr,
 								     nod_threadlet_u32 evt_len,
 								     nod_threadlet_u64 flags)
@@ -62,13 +62,13 @@ static enum nod_threadlet_relay_result nod_threadlet_copy_raw_event(struct nod_p
 	bool force_flush;
 
 	if(!p || !evt_ptr || evt_len < sizeof(struct nod_event_hdr) || evt_len > PAGE_SIZE) {
-		return NOD_THREADLET_RELAY_EINVAL;
+		return NOD_THREADLET_EINVAL;
 	}
 
 	buffer = &p->buffer;
 	info = buffer->info;
 	if(!buffer->buffer || !buffer->overflow.addr || !info) {
-		return NOD_THREADLET_RELAY_DROP_NOT_READY;
+		return NOD_THREADLET_DROP_NOT_READY;
 	}
 
 	stat = &per_cpu(g_stat, smp_processor_id());
@@ -78,7 +78,7 @@ static enum nod_threadlet_relay_result nod_threadlet_copy_raw_event(struct nod_p
 		over_len = ((struct nod_event_hdr *)buffer->overflow.addr)->len;
 		if(over_len == 0 || over_len > BUFFER_SIZE) {
 			buffer->overflow.filled = 0;
-			return NOD_THREADLET_RELAY_DROP_NOT_READY;
+			return NOD_THREADLET_DROP_NOT_READY;
 		}
 
 		info->tail = over_len;
@@ -114,84 +114,84 @@ static enum nod_threadlet_relay_result nod_threadlet_copy_raw_event(struct nod_p
 		}
 	}
 
-	return NOD_THREADLET_RELAY_OK;
+	return NOD_THREADLET_OK;
 }
 
-bool nod_threadlet_relay_kfunc_ready(void)
+bool nod_threadlet_kfunc_ready(void)
 {
 	/*
-	 * Linux 5.15 line in this project uses kmodule-side relay entry as the
+	 * Linux 5.15 line in this project uses the kmodule-side threadlet entry as the
 	 * readiness boundary. eBPF direct kfunc bridge is introduced in a later
 	 * milestone, while full-path gating already enforces no userspace fallback.
 	 */
 	return true;
 }
 
-enum nod_threadlet_relay_result nod_threadlet_submit(const void *evt_ptr,
+enum nod_threadlet_result nod_threadlet_submit(const void *evt_ptr,
 						     nod_threadlet_u32 evt_len,
 						     nod_threadlet_u64 flags)
 {
 	struct nod_proc_info *p;
-	enum nod_threadlet_relay_result result;
+	enum nod_threadlet_result result;
 
 	if(!nod_hybrid_threadlet_full_enabled()) {
-		return NOD_THREADLET_RELAY_SKIPPED;
+		return NOD_THREADLET_SKIPPED;
 	}
 
 	if(!nod_hybrid_should_trace_task(current)) {
-		return NOD_THREADLET_RELAY_ISOLATED;
+		return NOD_THREADLET_ISOLATED;
 	}
 
 	p = nod_threadlet_get_or_create_current();
 	if(!p) {
-		result = NOD_THREADLET_RELAY_DROP_NOT_READY;
-		nod_hybrid_note_relay_seen();
-		nod_hybrid_note_relay_outcome(result);
+		result = NOD_THREADLET_DROP_NOT_READY;
+		nod_hybrid_note_threadlet_seen();
+		nod_hybrid_note_threadlet_outcome(result);
 		return result;
 	}
 
-	nod_hybrid_note_relay_seen();
+	nod_hybrid_note_threadlet_seen();
 	result = nod_threadlet_copy_raw_event(p, evt_ptr, evt_len, flags);
-	nod_hybrid_note_relay_outcome(result);
+	nod_hybrid_note_threadlet_outcome(result);
 	return result;
 }
 
-enum nod_threadlet_relay_result nod_threadlet_submit_syscall(struct nod_proc_info *p,
+enum nod_threadlet_result nod_threadlet_submit_syscall(struct nod_proc_info *p,
 							    enum nod_event_type type,
-							    struct nod_event_data *event_datap,
+							    struct nod_event_data *event_data,
 							    nod_threadlet_u64 flags)
 {
 	int rc;
-	enum nod_threadlet_relay_result result;
+	enum nod_threadlet_result result;
 
 	(void)flags;
 
 	if(!nod_hybrid_threadlet_full_enabled()) {
-		return NOD_THREADLET_RELAY_SKIPPED;
+		return NOD_THREADLET_SKIPPED;
 	}
 
 	if(!nod_hybrid_should_trace_task(current)) {
-		return NOD_THREADLET_RELAY_ISOLATED;
+		return NOD_THREADLET_ISOLATED;
 	}
 
-	if(!event_datap) {
-		return NOD_THREADLET_RELAY_EINVAL;
+	if(!event_data) {
+		return NOD_THREADLET_EINVAL;
 	}
 
 	if(!p) {
 		p = nod_threadlet_get_or_create_current();
 		if(!p) {
-			result = NOD_THREADLET_RELAY_DROP_NOT_READY;
-			nod_hybrid_note_relay_seen();
-			nod_hybrid_note_relay_outcome(result);
+			result = NOD_THREADLET_DROP_NOT_READY;
+			nod_hybrid_note_threadlet_seen();
+			nod_hybrid_note_threadlet_outcome(result);
 			return result;
 		}
 	}
 
-	nod_hybrid_note_relay_seen();
-	rc = record_one_event(p, type, event_datap);
+	nod_hybrid_note_threadlet_seen();
+	rc = record_one_event(p, type, event_data);
 	result = nod_threadlet_map_submit_rc(rc);
-	nod_hybrid_note_relay_outcome(result);
+	nod_hybrid_note_threadlet_outcome(result);
 	return result;
 }
 

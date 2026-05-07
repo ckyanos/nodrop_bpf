@@ -23,8 +23,8 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../../../include/config.h.in src/conf
 
 set(HYBRID_KMODULE_SOURCES
 	nod_hybrid_main.c
-	nod_bpf_dataplane.c
-	nod_bpf_dataplane.h
+	nod_bpf_threadlet.c
+	nod_bpf_threadlet.h
 	nodrop.h
 	procinfo.h
 	syscall.h
@@ -42,7 +42,7 @@ set(HYBRID_KMODULE_SOURCES
 	nod_hybrid_kfunc.c
 	nod_hybrid_kfunc.h
 	../hybrid_abi.h
-	../threadlet_relay_abi.h
+	../threadlet_abi.h
 	../../../kmodule/fillers.h
 	../../../kmodule/flags.h
 	../../../kmodule/tables/dynamic_params_table.c

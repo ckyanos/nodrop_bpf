@@ -20,7 +20,7 @@
 #include "common.h"
 #include "events.h"
 #include "ioctl.h"
-#include "nod_bpf_dataplane.h"
+#include "nod_bpf_threadlet.h"
 #include "nod_hybrid_runtime.h"
 #include "nodrop.h"
 #include "procinfo.h"
@@ -52,7 +52,7 @@ struct nod_bpf_event_builder {
 
 static DEFINE_PER_CPU(struct nod_bpf_event_builder, g_bpf_event_builder);
 
-static int nod_bpf_dataplane_builder_append(struct nod_bpf_event_builder *builder,
+static int nod_bpf_threadlet_builder_append(struct nod_bpf_event_builder *builder,
 					    u16 idx, const void *data, u32 len)
 {
 	struct nod_event_hdr *hdr;
@@ -340,7 +340,7 @@ static void nod_bpf_remove_procinfo(struct nod_proc_info *p)
 	call_rcu(&p->rcu_head, nod_bpf_free_procinfo_rcu);
 }
 
-int nod_bpf_dataplane_prepare_current(struct pt_regs *regs)
+int nod_bpf_threadlet_prepare_current(struct pt_regs *regs)
 {
 	struct nod_proc_info *p;
 
@@ -367,7 +367,7 @@ int nod_bpf_dataplane_prepare_current(struct pt_regs *regs)
 	return 0;
 }
 
-int nod_bpf_dataplane_seed_current(void)
+int nod_bpf_threadlet_seed_current(void)
 {
 	struct nod_proc_info *p;
 
@@ -383,7 +383,7 @@ int nod_bpf_dataplane_seed_current(void)
 	return 0;
 }
 
-void nod_bpf_dataplane_release_task(struct task_struct *task)
+void nod_bpf_threadlet_release_task(struct task_struct *task)
 {
 	struct nod_proc_info *p;
 
@@ -396,7 +396,7 @@ void nod_bpf_dataplane_release_task(struct task_struct *task)
 	}
 }
 
-int nod_bpf_dataplane_submit_raw(const struct nod_bpf_raw_submit *submit)
+int nod_bpf_threadlet_submit_raw(const struct nod_bpf_raw_submit *submit)
 {
 	const struct nod_event_hdr *src;
 	struct nod_proc_info *p;
@@ -491,7 +491,7 @@ int nod_bpf_dataplane_submit_raw(const struct nod_bpf_raw_submit *submit)
 	return 0;
 }
 
-int nod_bpf_dataplane_event_begin(u16 type, u64 flags)
+int nod_bpf_threadlet_event_begin(u16 type, u64 flags)
 {
 	struct nod_bpf_event_builder *builder;
 	struct nod_event_hdr *hdr;
@@ -541,7 +541,7 @@ int nod_bpf_dataplane_event_begin(u16 type, u64 flags)
 	return 0;
 }
 
-int nod_bpf_dataplane_event_append_param(u16 idx, u16 param_type,
+int nod_bpf_threadlet_event_append_param(u16 idx, u16 param_type,
 					 const void *data, u32 len)
 {
 	struct nod_bpf_event_builder *builder;
@@ -575,10 +575,10 @@ int nod_bpf_dataplane_event_append_param(u16 idx, u16 param_type,
 		return -EINVAL;
 	}
 
-	return nod_bpf_dataplane_builder_append(builder, idx, data, len);
+	return nod_bpf_threadlet_builder_append(builder, idx, data, len);
 }
 
-int nod_bpf_dataplane_event_append_scalar(u16 idx, s64 value)
+int nod_bpf_threadlet_event_append_scalar(u16 idx, s64 value)
 {
 	struct nod_bpf_event_builder *builder;
 	const struct nod_param_info *param_info;
@@ -606,14 +606,14 @@ int nod_bpf_dataplane_event_append_scalar(u16 idx, s64 value)
 	case PT_INT8:
 		scalar.u8_value = (u8)value;
 		len = sizeof(scalar.u8_value);
-		return nod_bpf_dataplane_builder_append(builder, idx, &scalar.u8_value, len);
+		return nod_bpf_threadlet_builder_append(builder, idx, &scalar.u8_value, len);
 	case PT_FLAGS16:
 	case PT_UINT16:
 	case PT_SYSCALLID:
 	case PT_INT16:
 		scalar.u16_value = (u16)value;
 		len = sizeof(scalar.u16_value);
-		return nod_bpf_dataplane_builder_append(builder, idx, &scalar.u16_value, len);
+		return nod_bpf_threadlet_builder_append(builder, idx, &scalar.u16_value, len);
 	case PT_FLAGS32:
 	case PT_UINT32:
 	case PT_MODE:
@@ -623,7 +623,7 @@ int nod_bpf_dataplane_event_append_scalar(u16 idx, s64 value)
 	case PT_INT32:
 		scalar.u32_value = (u32)value;
 		len = sizeof(scalar.u32_value);
-		return nod_bpf_dataplane_builder_append(builder, idx, &scalar.u32_value, len);
+		return nod_bpf_threadlet_builder_append(builder, idx, &scalar.u32_value, len);
 	case PT_RELTIME:
 	case PT_ABSTIME:
 	case PT_UINT64:
@@ -633,13 +633,13 @@ int nod_bpf_dataplane_event_append_scalar(u16 idx, s64 value)
 	case PT_PID:
 		scalar.u64_value = (u64)value;
 		len = sizeof(scalar.u64_value);
-		return nod_bpf_dataplane_builder_append(builder, idx, &scalar.u64_value, len);
+		return nod_bpf_threadlet_builder_append(builder, idx, &scalar.u64_value, len);
 	default:
 		return -EINVAL;
 	}
 }
 
-int nod_bpf_dataplane_event_commit(void)
+int nod_bpf_threadlet_event_commit(void)
 {
 	struct nod_bpf_event_builder *builder;
 	struct nod_bpf_raw_submit submit;
@@ -657,14 +657,14 @@ int nod_bpf_dataplane_event_commit(void)
 	submit.data = builder->data;
 	submit.len = ((struct nod_event_hdr *)builder->data)->len;
 	submit.flags = builder->flags;
-	ret = nod_bpf_dataplane_submit_raw(&submit);
+	ret = nod_bpf_threadlet_submit_raw(&submit);
 
 out:
 	memset(builder, 0, sizeof(*builder));
 	return ret;
 }
 
-int nod_bpf_dataplane_event_abort(u32 reason)
+int nod_bpf_threadlet_event_abort(u32 reason)
 {
 	struct nod_bpf_event_builder *builder;
 
@@ -674,7 +674,7 @@ int nod_bpf_dataplane_event_abort(u32 reason)
 	return 0;
 }
 
-int nod_bpf_dataplane_flush_current(struct pt_regs *regs)
+int nod_bpf_threadlet_flush_current(struct pt_regs *regs)
 {
 	struct nod_proc_info *p;
 	int rc;
@@ -702,7 +702,7 @@ int nod_bpf_dataplane_flush_current(struct pt_regs *regs)
 	return rc;
 }
 
-int nod_bpf_dataplane_force_exit_flush_current(struct pt_regs *regs)
+int nod_bpf_threadlet_force_exit_flush_current(struct pt_regs *regs)
 {
 	struct nod_proc_info *p;
 	int rc;
@@ -772,7 +772,7 @@ static void nod_bpf_monitor_task_work(struct callback_head *work)
 	}
 }
 
-bool nod_bpf_dataplane_needs_flush_current(void)
+bool nod_bpf_threadlet_needs_flush_current(void)
 {
 	struct nod_proc_info *p;
 
@@ -991,10 +991,10 @@ static long nod_bpf_proc_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 		}
 		break;
 	case NOD_IOCTL_START_RECORDING:
-		ret = nod_bpf_dataplane_start();
+		ret = nod_bpf_threadlet_start();
 		break;
 	case NOD_IOCTL_STOP_RECORDING:
-		nod_bpf_dataplane_stop();
+		nod_bpf_threadlet_stop();
 		break;
 	case NOD_IOCTL_RESTORE_SECURITY:
 		case NOD_IOCTL_RESTORE_CONTEXT:
@@ -1082,19 +1082,19 @@ static const struct proc_ops g_nod_bpf_proc_ops = {
 	.proc_mmap = nod_bpf_proc_mmap,
 };
 
-int nod_bpf_dataplane_start(void)
+int nod_bpf_threadlet_start(void)
 {
 	WRITE_ONCE(g_recording, true);
 	return 0;
 }
 
-void nod_bpf_dataplane_stop(void)
+void nod_bpf_threadlet_stop(void)
 {
 	nod_proc_traverse(__proc_queue_stop_flush);
 	WRITE_ONCE(g_recording, false);
 }
 
-int nod_bpf_dataplane_init(void)
+int nod_bpf_threadlet_init(void)
 {
 	g_proc_cache = kmem_cache_create("nod_bpf_proc_info_cache",
 					 sizeof(struct nod_proc_info), 0, 0, NULL);
@@ -1110,13 +1110,13 @@ int nod_bpf_dataplane_init(void)
 	return 0;
 }
 
-void nod_bpf_dataplane_destroy(void)
+void nod_bpf_threadlet_destroy(void)
 {
 	struct nod_proc_info *p;
 	struct hlist_node *tmp;
 	int bkt;
 
-	nod_bpf_dataplane_stop();
+	nod_bpf_threadlet_stop();
 	WRITE_ONCE(g_recording, false);
 	if(g_nodrop_proc) {
 		proc_remove(g_nodrop_proc);

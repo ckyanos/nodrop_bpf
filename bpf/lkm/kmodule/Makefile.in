@@ -1,6 +1,6 @@
 nodrop_hybrid-y := \
 	nod_hybrid_main.o \
-	nod_bpf_dataplane.o \
+	nod_bpf_threadlet.o \
 	loader.o \
 	privil.o \
 	elf.o \

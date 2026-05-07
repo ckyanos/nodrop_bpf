@@ -2,6 +2,7 @@
 #define NODROP_BPF_LKM_NOD_HYBRID_RUNTIME_H_
 
 #include "hybrid_abi.h"
+#include "threadlet_abi.h"
 #include <linux/sched.h>
 
 int nod_hybrid_runtime_enable(const struct nod_hybrid_enable_req *req);

@@ -125,17 +125,15 @@ add_custom_target(nodrop_bpf_active_check
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/lkm/kmodule
                  ${CMAKE_CURRENT_BINARY_DIR}/lkm_kmodule)
 
-# Create an executable for each application
-file(GLOB apps RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} kernel/*.bpf.c)
+set(apps
+  kernel/nodrop.bpf.c
+)
 file(GLOB_RECURSE bpf_dep_headers RELATIVE ${CMAKE_CURRENT_SOURCE_DIR}
   kernel/*.h
   kernel/nodrop_bpf_tail_called/*.bpf.c
   common/*.h
 )
 list(FILTER bpf_dep_headers EXCLUDE REGEX "^kernel/reference/")
-if(NOT CARGO_EXISTS)
-  list(REMOVE_ITEM apps kernel/profile.bpf.c)
-endif()
 foreach(app ${apps})
   get_filename_component(app_stem ${app} NAME_WE)
 
@@ -147,23 +145,13 @@ foreach(app ${apps})
     nodrop_bpf_table_check
     nodrop_bpf_active_check)
 
-  if(${app_stem} STREQUAL test)
-    add_executable(${app_stem} EXCLUDE_FROM_ALL ${BPF_USER_DIR}/${app_stem}.c)
-  else()
-    add_executable(${app_stem} ${BPF_USER_DIR}/${app_stem}.c)
-  endif()
+  add_executable(${app_stem} ${BPF_USER_DIR}/${app_stem}.c)
   target_include_directories(${app_stem} PRIVATE
     ${BPF_USER_DIR}
     ${BPF_KERNEL_DIR}
     ${BPF_COMMON_DIR}
   )
   target_link_libraries(${app_stem} ${app_stem}_skel)
-  if(${app_stem} STREQUAL profile)
-    target_include_directories(${app_stem} PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/../blazesym/capi/include)
-    target_link_libraries(${app_stem}
-      ${CMAKE_CURRENT_SOURCE_DIR}/../blazesym/target/release/libblazesym_c.a -lpthread -lrt -ldl)
-  endif()
 endforeach()
 
 add_executable(nodrop_hybrid_ctl

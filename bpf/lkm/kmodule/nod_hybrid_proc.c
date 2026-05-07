@@ -2,11 +2,10 @@
 #include <linux/uaccess.h>
 #include <linux/proc_fs.h>
 #include <linux/kernel.h>
-#include <linux/slab.h>
 
 #include "ioctl.h"
 #include "hybrid_abi.h"
-#include "nod_bpf_dataplane.h"
+#include "nod_bpf_threadlet.h"
 #include "nod_hybrid_proc.h"
 #include "nod_hybrid_runtime.h"
 #include "nod_hybrid_trace.h"
@@ -42,7 +41,6 @@ static long nod_hybrid_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 {
 	struct nod_hybrid_enable_req req;
 	struct nod_hybrid_status st;
-	struct nod_hybrid_submit_req *submit = NULL;
 	int rc = 0;
 
 	(void)filp;
@@ -72,34 +70,22 @@ static long nod_hybrid_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 			return -EFAULT;
 		}
 		break;
-	case NOD_IOCTL_HYBRID_SUBMIT:
-		submit = kzalloc(sizeof(*submit), GFP_KERNEL);
-		if(!submit) {
-			return -ENOMEM;
-		}
-		if(copy_from_user(submit, (void __user *)arg, sizeof(*submit))) {
-			kfree(submit);
-			return -EFAULT;
-		}
-		rc = nod_hybrid_trace_submit(submit);
-		kfree(submit);
-		break;
 	case NOD_IOCTL_START_RECORDING:
 		rc = nod_hybrid_trace_start();
 		if(rc == 0) {
-			nod_bpf_dataplane_start();
-			rc = nod_bpf_dataplane_seed_current();
+			nod_bpf_threadlet_start();
+			rc = nod_bpf_threadlet_seed_current();
 			if(rc == 0) {
 				rc = nod_hybrid_runtime_start_recording();
 			}
 			if(rc != 0) {
-				nod_bpf_dataplane_stop();
+				nod_bpf_threadlet_stop();
 				nod_hybrid_trace_stop();
 			}
 		}
 		break;
 	case NOD_IOCTL_STOP_RECORDING:
-		nod_bpf_dataplane_stop();
+		nod_bpf_threadlet_stop();
 		nod_hybrid_runtime_stop_recording();
 		nod_hybrid_trace_flush_all();
 		rc = 0;

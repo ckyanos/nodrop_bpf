@@ -7,7 +7,7 @@
 #include <asm/syscall.h>
 #include <asm/unistd.h>
 
-#include "nod_bpf_dataplane.h"
+#include "nod_bpf_threadlet.h"
 #include "nod_bpf_exit_hook.h"
 #include "nod_hybrid_runtime.h"
 #include "nodrop.h"
@@ -84,7 +84,7 @@ static long notrace nod_x64_sys_call_exit_hook(const struct pt_regs *regs, unsig
 		    !nod_hybrid_runtime_should_trace_task(current))) {
 		return g_old_x64_sys_call(regs, nr);
 	}
-	rc = nod_bpf_dataplane_force_exit_flush_current((struct pt_regs *)regs);
+	rc = nod_bpf_threadlet_force_exit_flush_current((struct pt_regs *)regs);
 	if(rc == NOD_SUCCESS_LOAD) {
 		return -EAGAIN;
 	}

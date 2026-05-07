@@ -442,7 +442,7 @@ def main():
         for row in rows:
             f.write("| " + " | ".join(str(row.get(field, "")) for field in fields) + " |\n")
         f.write("\nNotes:\n")
-        f.write(f"- Target user is fixed to uid {TARGET_UID} for workload isolation. NoDrop uses `--uid {TARGET_UID}` before kfunc/dataplane.\n")
+        f.write(f"- Target user is fixed to uid {TARGET_UID} for workload isolation. NoDrop uses `--uid {TARGET_UID}` before kfunc/threadlet.\n")
         f.write("- Sysdig uses workload process-name filters: I/O `proc.name=nodrop-io-bench`, Redis `proc.name=redis-server or proc.name=redis-benchmark`.\n")
         f.write("- Main comparison columns are `seen/emitted/dropped/skipped`.\n")
         f.write("- For sysdig, main `seen/emitted` come from filtered `sinsp-example --bench-stats`; filtered drop/skip are unavailable and left empty.\n")
