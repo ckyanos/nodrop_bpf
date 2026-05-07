@@ -4,7 +4,7 @@
 #include "helpers.h"
 #include "event_table.h"
 #include "types.h"
-#include "hybrid_kfunc.h"
+#include "nodrop_bpf_kfunc.h"
 
 struct nod_bpf_event_builder {
 	unsigned char *payload;
@@ -47,9 +47,9 @@ static __always_inline int nod_bpf_builder_init(struct nod_bpf_event_builder *bu
 	builder->event_type = event_type;
 	builder->flags = (event_type == NODE_SYSCALL_EXIT ||
 			  event_type == NODE_SYSCALL_EXIT_GROUP) ?
-		NOD_BPF_THREADLET_SUBMIT_F_FROM_EXIT : 0;
+		NODROP_BPF_THREADLET_SUBMIT_F_FROM_EXIT : 0;
 
-#ifdef NOD_BPF_HAVE_HYBRID_KFUNC
+#ifdef NOD_BPF_HAVE_NODROP_BPF_KFUNC
 		if(!nod_bpf_event_begin || !nod_bpf_event_append_param ||
 		   !nod_bpf_event_append_scalar ||
 		   !nod_bpf_event_commit || !nod_bpf_event_abort) {
@@ -68,7 +68,7 @@ static __always_inline int nod_bpf_builder_init(struct nod_bpf_event_builder *bu
 
 static __always_inline void nod_bpf_builder_abort(struct nod_bpf_event_builder *builder)
 {
-#ifdef NOD_BPF_HAVE_HYBRID_KFUNC
+#ifdef NOD_BPF_HAVE_NODROP_BPF_KFUNC
 	if(nod_bpf_event_abort) {
 		nod_bpf_event_abort(builder ? builder->event_type : 0);
 	}
@@ -91,7 +91,7 @@ static __always_inline int nod_bpf_builder_append(struct nod_bpf_event_builder *
 					     const void *data,
 					     unsigned int len)
 {
-#ifdef NOD_BPF_HAVE_HYBRID_KFUNC
+#ifdef NOD_BPF_HAVE_NODROP_BPF_KFUNC
 	unsigned int idx;
 		int rc;
 
@@ -369,7 +369,7 @@ static __always_inline void nod_bpf_count_isolated(void)
 
 static __always_inline int nod_bpf_builder_emit(struct nod_bpf_event_builder *builder)
 {
-#ifdef NOD_BPF_HAVE_HYBRID_KFUNC
+#ifdef NOD_BPF_HAVE_NODROP_BPF_KFUNC
 	int rc;
 
 	if(!builder || !nod_bpf_event_commit || builder->curarg != builder->nargs) {

@@ -21,7 +21,7 @@ enum nod_threadlet_result nod_threadlet_submit_syscall(struct nod_proc_info *p,
 int nod_threadlet_flush_current(nod_threadlet_u32 reason);
 
 /*
- * Runtime capability probe for Hybrid full-gate.
+ * Runtime capability probe for NoDrop BPF full-gate.
  * If this returns false, userspace must fail fast instead of silently degrading.
  */
 bool nod_threadlet_kfunc_ready(void);

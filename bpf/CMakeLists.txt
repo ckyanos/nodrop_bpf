@@ -3,10 +3,10 @@
 cmake_minimum_required(VERSION 3.16)
 project(nodrop_bpf_framework)
 
-option(NOD_BPF_ENABLE_HYBRID_KFUNC
-  "Build BPF program with direct nodrop_hybrid kfunc submission path" ON)
+option(NOD_BPF_ENABLE_NODROP_BPF_KFUNC
+  "Build BPF program with direct nodrop_bpf kfunc submission path" ON)
 
-if(NOD_BPF_ENABLE_HYBRID_KFUNC AND NOT BPFOBJECT_CLANG_EXE)
+if(NOD_BPF_ENABLE_NODROP_BPF_KFUNC AND NOT BPFOBJECT_CLANG_EXE)
   find_program(BPFOBJECT_CLANG_EXE NAMES clang-18 clang)
 endif()
 
@@ -85,8 +85,8 @@ set(BPF_USER_DIR ${CMAKE_CURRENT_SOURCE_DIR}/user)
 set(BPF_COMMON_DIR ${CMAKE_CURRENT_SOURCE_DIR}/common)
 find_program(NOD_BPF_PYTHON3 NAMES python3 REQUIRED)
 set(NOD_BPF_EXTRA_CFLAGS)
-if(NOD_BPF_ENABLE_HYBRID_KFUNC)
-  list(APPEND NOD_BPF_EXTRA_CFLAGS -DNOD_BPF_ENABLE_HYBRID_KFUNC)
+if(NOD_BPF_ENABLE_NODROP_BPF_KFUNC)
+  list(APPEND NOD_BPF_EXTRA_CFLAGS -DNOD_BPF_ENABLE_NODROP_BPF_KFUNC)
 endif()
 
 add_custom_target(nodrop_bpf_table_check
@@ -154,17 +154,17 @@ foreach(app ${apps})
   target_link_libraries(${app_stem} ${app_stem}_skel)
 endforeach()
 
-add_executable(nodrop_hybrid_ctl
-  ${CMAKE_CURRENT_SOURCE_DIR}/lkm/nodrop_hybrid_ctl.c
+add_executable(nodrop_bpf_ctl
+  ${CMAKE_CURRENT_SOURCE_DIR}/lkm/nodrop_bpf_ctl.c
 )
-target_include_directories(nodrop_hybrid_ctl PRIVATE
+target_include_directories(nodrop_bpf_ctl PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/lkm
   ${CMAKE_CURRENT_SOURCE_DIR}/../include
 )
 
-add_custom_target(install_nodrop_hybrid_ctl
-  COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:nodrop_hybrid_ctl>" "/usr/bin/nodrop_hybrid_ctl"
-  DEPENDS nodrop_hybrid_ctl
-  COMMENT "Install nodrop_hybrid_ctl to /usr/bin/nodrop_hybrid_ctl"
+add_custom_target(install_nodrop_bpf_ctl
+  COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:nodrop_bpf_ctl>" "/usr/bin/nodrop_bpf_ctl"
+  DEPENDS nodrop_bpf_ctl
+  COMMENT "Install nodrop_bpf_ctl to /usr/bin/nodrop_bpf_ctl"
   VERBATIM
 )

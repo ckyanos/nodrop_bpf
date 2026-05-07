@@ -993,8 +993,8 @@ monitor 不负责:
 本轮 strict helloworld / exit-hook 更新:
 
 - 新增严格 helloworld 测试:
-  - `scripts/tests/hybrid_strict_helloworld_target.c`: 目标进程启动后先 `SIGSTOP`，被 `SIGCONT` 后只执行 `write(1, "helloworld\n", 11)` 和 `_exit(0)`。
-  - `scripts/tests/hybrid_strict_helloworld_buf_smoke.sh`: 启动目标、等待 stopped、启动 nodrop、确认 `enabled=1/kfunc_ready=1/hybrid_full_gate=1` 后放行目标；禁止旧 smoke 的 `access/open/read/getpid` 噪声。
+  - `scripts/tests/nodrop_bpf_strict_helloworld_target.c`: 目标进程启动后先 `SIGSTOP`，被 `SIGCONT` 后只执行 `write(1, "helloworld\n", 11)` 和 `_exit(0)`。
+  - `scripts/tests/nodrop_bpf_strict_helloworld_buf_smoke.sh`: 启动目标、等待 stopped、启动 nodrop、确认 `enabled=1/kfunc_ready=1/hybrid_full_gate=1` 后放行目标；禁止旧 smoke 的 `access/open/read/getpid` 噪声。
 - 新增 exit 专项测试:
   - `scripts/tests/hybrid_exit_target.c`: 目标进程启动后先 `SIGSTOP`，被 `SIGCONT` 后只执行 `_exit(42)`。
   - `scripts/tests/hybrid_exit_event_smoke.sh`: 只验证单进程 `exit/exit_group(code=42)` 落盘，不跑压力测试，不卸载模块。
@@ -1010,7 +1010,7 @@ monitor 不负责:
     - 内容: `exit_group(code=42)`
     - `nodrop-final`: `seen=11 emitted=11 dropped=0 drop_build_fail=0`
     - `dmesg --since '2026-05-06 07:18:40'`: 无新增输出。
-  - `TARGET_UID=1000 DURATION_SEC=1 scripts/tests/hybrid_strict_helloworld_buf_smoke.sh`: 通过。
+  - `TARGET_UID=1000 DURATION_SEC=1 scripts/tests/nodrop_bpf_strict_helloworld_buf_smoke.sh`: 通过。
     - `.buf`: `/tmp/nodrop/14644-1778051931612362.buf`
     - 内容: `write(fd=1, size=11, res=11, data=helloworld\n)` 和 `exit_group(code=0)`
     - `nodrop-final`: `seen=12 emitted=12 dropped=0 drop_build_fail=0`
@@ -1426,7 +1426,7 @@ monitor 不负责:
   - `python3 scripts/nodrop_bpf_active_check.py`: 通过，`active_fillers=66 real_tail_called=66`。
   - `python3 scripts/nodrop_bpf_table_check.py`: 通过，`events=146 fillers=130 syscalls=151`；仍有既有 audit 项，不能声称已修完。
   - 受影响路径 stopped-target 回归通过:
-    - `scripts/tests/hybrid_strict_helloworld_buf_smoke.sh`: `/tmp/nodrop/43808-1778056481403951.buf`
+    - `scripts/tests/nodrop_bpf_strict_helloworld_buf_smoke.sh`: `/tmp/nodrop/43808-1778056481403951.buf`
     - `scripts/tests/hybrid_open_read_write_smoke.sh`: `/tmp/nodrop/44265-1778056482675969.buf`
     - `scripts/tests/hybrid_clone_event_smoke.sh`: `/tmp/nodrop/44715-1778056483909700.buf`
     - `scripts/tests/hybrid_procstart_syscall_smoke.sh`: `/tmp/nodrop/45159-1778056485153028.buf`、`/tmp/nodrop/45251-1778056485463062.buf`、`/tmp/nodrop/45340-1778056485784443.buf`

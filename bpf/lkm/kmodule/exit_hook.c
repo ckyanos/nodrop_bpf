@@ -7,9 +7,9 @@
 #include <asm/syscall.h>
 #include <asm/unistd.h>
 
-#include "nod_bpf_threadlet.h"
-#include "nod_bpf_exit_hook.h"
-#include "nod_hybrid_runtime.h"
+#include "threadlet.h"
+#include "exit_hook.h"
+#include "runtime.h"
 #include "nodrop.h"
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)
@@ -80,11 +80,11 @@ static long notrace nod_x64_sys_call_exit_hook(const struct pt_regs *regs, unsig
 	if(unlikely(!nod_exit_is_exit_nr(nr))) {
 		return g_old_x64_sys_call(regs, nr);
 	}
-	if(unlikely(!nod_hybrid_runtime_is_recording() ||
-		    !nod_hybrid_runtime_should_trace_task(current))) {
+	if(unlikely(!runtime_is_recording() ||
+		    !runtime_should_trace_task(current))) {
 		return g_old_x64_sys_call(regs, nr);
 	}
-	rc = nod_bpf_threadlet_force_exit_flush_current((struct pt_regs *)regs);
+	rc = threadlet_force_exit_flush_current((struct pt_regs *)regs);
 	if(rc == NOD_SUCCESS_LOAD) {
 		return -EAGAIN;
 	}
@@ -110,8 +110,8 @@ static void notrace nod_x64_sys_call_exit_thunk(unsigned long ip,
 	if(unlikely(current->flags & PF_KTHREAD)) {
 		return;
 	}
-	if(unlikely(!nod_hybrid_runtime_is_recording() ||
-		    !nod_hybrid_runtime_should_trace_task(current))) {
+	if(unlikely(!runtime_is_recording() ||
+		    !runtime_should_trace_task(current))) {
 		return;
 	}
 
@@ -127,7 +127,7 @@ static void notrace nod_x64_sys_call_exit_thunk(unsigned long ip,
 	nod_exit_ftrace_set_ip(fregs, (unsigned long)nod_x64_sys_call_exit_hook);
 }
 
-int nod_bpf_exit_hook_start(void)
+int exit_hook_start(void)
 {
 	int rc;
 
@@ -171,7 +171,7 @@ int nod_bpf_exit_hook_start(void)
 	return 0;
 }
 
-void nod_bpf_exit_hook_stop(void)
+void exit_hook_stop(void)
 {
 	int rc;
 

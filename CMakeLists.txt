@@ -84,10 +84,10 @@ add_subdirectory(bpf ${PROJECT_BINARY_DIR}/bpf_framework)
 
 # Convenience targets for eBPF workflow.
 # Usage (from build dir):
-#   make bpf        -> build nodrop + hybrid control/data-plane artifacts
+#   make bpf        -> build nodrop + nodrop_bpf control/data-plane artifacts
 #   make load_bpf   -> run nodrop in short self-tracing mode
 add_custom_target(bpf
-        DEPENDS nodrop nodrop_hybrid_ctl nodrop_hybrid_kmodule
+        DEPENDS nodrop nodrop_bpf_ctl nodrop_bpf_kmodule
 )
 
 add_custom_target(load_bpf

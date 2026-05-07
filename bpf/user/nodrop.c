@@ -25,7 +25,7 @@
 #include "../../include/ioctl.h"
 #include "../common/shared_defs.h"
 #include "../lkm/threadlet_abi.h"
-#include "../lkm/hybrid_abi.h"
+#include "../lkm/nodrop_bpf_abi.h"
 
 #define NOD_PROTECTED_SET_MAX NOD_BPF_PROTECTED_SET_MAX
 #define NOD_DEFAULT_TARGET_UID 1000U
@@ -164,14 +164,14 @@ struct nod_runtime_config {
 	uint32_t thread_bucket_budget_events;
 	uint32_t isolation_channels;
 	uint32_t strict_thread_isolation_enable;
-	uint32_t hybrid_threadlet_full_enable;
+	uint32_t nodrop_bpf_threadlet_enable;
 	uint32_t thread_window_ms;
 	uint32_t thread_sync_interval_ms;
 	uint32_t thread_ring_size_mb;
 	uint32_t duration_sec;
 	uint32_t stats_interval_sec;
 	const char *stats_file_path;
-	const char *hybrid_threadlet_ioctl_path;
+	const char *nodrop_bpf_ioctl_path;
 };
 
 struct nod_runtime_stats {
@@ -431,39 +431,39 @@ static int load_protected_sets(struct nodrop_bpf *skel,
 	return 0;
 }
 
-static int enable_hybrid_threadlet_full_runtime(const struct nod_runtime_config *runtime,
+static int enable_nodrop_bpf_threadlet_runtime(const struct nod_runtime_config *runtime,
 						const struct nod_filter_config *filter)
 {
-	struct nod_hybrid_enable_req req = {};
+	struct nodrop_bpf_enable_req req = {};
 	int fd;
 
 	if(!runtime || !filter) {
 		return -EINVAL;
 	}
 
-	fd = open(runtime->hybrid_threadlet_ioctl_path, O_RDWR);
+	fd = open(runtime->nodrop_bpf_ioctl_path, O_RDWR);
 	if(fd < 0) {
 		fprintf(stderr,
-			"failed to open hybrid control path %s: %s\n",
-			runtime->hybrid_threadlet_ioctl_path,
+			"failed to open nodrop_bpf control path %s: %s\n",
+			runtime->nodrop_bpf_ioctl_path,
 			strerror(errno));
 		return -errno;
 	}
 
-	req.mode = filter->pid == NOD_BPF_BOOTSTRAP_PID_UNSET ? NOD_HYBRID_MODE_GLOBAL
-							       : NOD_HYBRID_MODE_TARGETED;
+	req.mode = filter->pid == NOD_BPF_BOOTSTRAP_PID_UNSET ? NODROP_BPF_MODE_GLOBAL
+							       : NODROP_BPF_MODE_TARGETED;
 	req.target_pid = filter->pid == NOD_BPF_BOOTSTRAP_PID_UNSET ? 0 : filter->pid;
 	req.ring_size_mb = runtime->thread_ring_size_mb;
 	req.max_channels = runtime->isolation_channels ? runtime->isolation_channels : 1;
-	req.threadlet_mode = NOD_HYBRID_THREADLET_MODE_FULL;
-	req.hybrid_threadlet_full_enable = 1;
-	req.flags = NOD_HYBRID_FLAG_THREADLET_FULL | NOD_HYBRID_FLAG_NO_FALLBACK |
-		    NOD_HYBRID_FLAG_NO_DUAL_WRITE;
-	snprintf(req.bpffs_dir, sizeof(req.bpffs_dir), "%s", "/sys/fs/bpf/nodrop_hybrid");
+	req.threadlet_mode = NODROP_BPF_THREADLET_MODE_FULL;
+	req.nodrop_bpf_threadlet_enable = 1;
+	req.flags = NODROP_BPF_FLAG_THREADLET_FULL | NODROP_BPF_FLAG_NO_FALLBACK |
+		    NODROP_BPF_FLAG_NO_DUAL_WRITE;
+	snprintf(req.bpffs_dir, sizeof(req.bpffs_dir), "%s", "/sys/fs/bpf/nodrop_bpf");
 
-	if(ioctl(fd, NOD_IOCTL_HYBRID_ENABLE, &req) != 0) {
+	if(ioctl(fd, NOD_IOCTL_NODROP_BPF_ENABLE, &req) != 0) {
 		int saved = errno;
-		fprintf(stderr, "failed to enable nodrop_hybrid runtime: %s\n", strerror(saved));
+		fprintf(stderr, "failed to enable nodrop_bpf runtime: %s\n", strerror(saved));
 		close(fd);
 		return -saved;
 	}
@@ -471,26 +471,26 @@ static int enable_hybrid_threadlet_full_runtime(const struct nod_runtime_config 
 	return 0;
 }
 
-static int start_hybrid_threadlet_full_recording(void)
+static int start_nodrop_bpf_threadlet_recording(void)
 {
 	if(g_hybrid_ctl_fd < 0) {
 		return -EINVAL;
 	}
 	if(ioctl(g_hybrid_ctl_fd, NOD_IOCTL_START_RECORDING) != 0) {
 		int saved = errno;
-		fprintf(stderr, "failed to start nodrop_hybrid recording: %s\n", strerror(saved));
+		fprintf(stderr, "failed to start nodrop_bpf recording: %s\n", strerror(saved));
 		return -saved;
 	}
 	return 0;
 }
 
-static void stop_hybrid_threadlet_full_runtime(void)
+static void stop_nodrop_bpf_threadlet_runtime(void)
 {
 	if(g_hybrid_ctl_fd < 0) {
 		return;
 	}
 	(void)ioctl(g_hybrid_ctl_fd, NOD_IOCTL_STOP_RECORDING);
-	(void)ioctl(g_hybrid_ctl_fd, NOD_IOCTL_HYBRID_DISABLE);
+	(void)ioctl(g_hybrid_ctl_fd, NOD_IOCTL_NODROP_BPF_DISABLE);
 	close(g_hybrid_ctl_fd);
 	g_hybrid_ctl_fd = -1;
 }
@@ -778,8 +778,8 @@ static void print_runtime_stats(FILE *out,
 static void print_usage(const char *prog)
 {
 	fprintf(stderr,
-		"Usage: %s --live [--self] [--pid N] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--hybrid-threadlet-full-enable 1] [--hybrid-threadlet-ioctl PATH] [--thread-sync-interval-ms N] [--thread-ring-size-mb N] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH]\n"
-		"  --live             load/attach eBPF and use kfunc -> nodrop_hybrid data plane\n"
+		"Usage: %s --live [--self] [--pid N] [--tid N] [--uid N] [--protected-pid N] [--protected-tid N] [--data-snaplen N] [--drop-policy prefer-detail|prefer-integrity] [--thread-isolation-enable 0|1] [--thread-budget-events N] [--thread-reserved-events N] [--thread-bucket-count N] [--thread-bucket-budget-events N] [--isolation-channels N] [--strict-thread-isolation-enable 0|1] [--nodrop-bpf-threadlet-enable 1] [--nodrop-bpf-ioctl PATH] [--thread-sync-interval-ms N] [--thread-ring-size-mb N] [--thread-window-ms N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH]\n"
+		"  --live             load/attach eBPF and use kfunc -> nodrop_bpf data plane\n"
 		"  --self             trace only this nodrop process\n"
 		"  --pid N            trace only target pid\n"
 		"  --tid N            trace only target tid\n"
@@ -788,21 +788,21 @@ static void print_usage(const char *prog)
 		"  --protected-tid N  bypass thread budget for this tid (repeatable)\n"
 		"  --data-snaplen N   max bytes captured for data params (0..80)\n"
 		"  --drop-policy P    prefer-detail (default) | prefer-integrity (transitional)\n"
-		"  --thread-isolation-enable 0|1  accepted for config compatibility; forced off in hybrid kfunc mode\n"
+		"  --thread-isolation-enable 0|1  accepted for config compatibility; forced off in nodrop_bpf kfunc mode\n"
 		"  --thread-budget-events N  per-thread budget events per window (default 1000)\n"
 		"  --thread-reserved-events N  reserved critical events per-thread per window (default 200)\n"
 		"  --thread-bucket-count N  number of hash buckets for noisy-thread sharding (default 64)\n"
 		"  --thread-bucket-budget-events N  per-bucket budget events per window (default 4000)\n"
-		"  --isolation-channels N  accepted for config compatibility; forced to 1 in hybrid kfunc mode\n"
-		"  --strict-thread-isolation-enable 0|1  accepted for config compatibility; forced off in hybrid kfunc mode\n"
-		"  --hybrid-threadlet-full-enable 1     eBPF->kmodule kfunc path is required (default 1)\n"
-		"  --hybrid-threadlet-ioctl PATH        hybrid control/status ioctl path (default /proc/nodrop_hybrid)\n"
+		"  --isolation-channels N  accepted for config compatibility; forced to 1 in nodrop_bpf kfunc mode\n"
+		"  --strict-thread-isolation-enable 0|1  accepted for config compatibility; forced off in nodrop_bpf kfunc mode\n"
+		"  --nodrop-bpf-threadlet-enable 1     eBPF->kmodule kfunc path is required (default 1)\n"
+		"  --nodrop-bpf-ioctl PATH        nodrop_bpf control/status ioctl path (default /proc/nodrop_bpf)\n"
 		"  --thread-sync-interval-ms N  accepted for config compatibility (default 100)\n"
 		"  --thread-ring-size-mb N   accepted for config compatibility (power-of-two, default 8)\n"
 		"  --thread-window-ms N      per-thread budget window in ms (default 1000)\n"
 		"  --duration-sec N   auto-stop after N seconds (0 means no limit)\n"
 		"  --stats-interval-sec N  print runtime stats every N seconds (0 to disable)\n"
-		"  --stats-file PATH  write latest runtime stats to PATH (for hybrid control plane)\n"
+		"  --stats-file PATH  write latest runtime stats to PATH (for nodrop_bpf control plane)\n"
 		"\n"
 		"Safe default: without --live, this tool does not touch kernel eBPF state.\n",
 		prog);
@@ -837,9 +837,9 @@ int main(int argc, char **argv)
 		parse_env_u32("NODROP_ISOLATION_CHANNELS", NOD_BPF_DEFAULT_ISOLATION_CHANNELS);
 	runtime.strict_thread_isolation_enable =
 		parse_env_u32("NODROP_STRICT_THREAD_ISOLATION_ENABLE", 1);
-	runtime.hybrid_threadlet_full_enable =
-		parse_env_u32("NODROP_HYBRID_THREADLET_FULL_ENABLE",
-			      NOD_BPF_DEFAULT_HYBRID_THREADLET_FULL_ENABLE);
+	runtime.nodrop_bpf_threadlet_enable =
+		parse_env_u32("NODROP_BPF_THREADLET_ENABLE",
+			      NOD_BPF_DEFAULT_NODROP_BPF_THREADLET_ENABLE);
 	runtime.thread_sync_interval_ms =
 		parse_env_u32("NODROP_THREAD_SYNC_INTERVAL_MS",
 			      NOD_DEFAULT_THREAD_SYNC_INTERVAL_MS);
@@ -849,9 +849,9 @@ int main(int argc, char **argv)
 	if(runtime.stats_file_path && runtime.stats_file_path[0] == '\0') {
 		runtime.stats_file_path = NULL;
 	}
-	runtime.hybrid_threadlet_ioctl_path = getenv("NODROP_HYBRID_THREADLET_IOCTL");
-	if(!runtime.hybrid_threadlet_ioctl_path || runtime.hybrid_threadlet_ioctl_path[0] == '\0') {
-		runtime.hybrid_threadlet_ioctl_path = NOD_HYBRID_IOCTL_PATH;
+	runtime.nodrop_bpf_ioctl_path = getenv("NODROP_BPF_IOCTL");
+	if(!runtime.nodrop_bpf_ioctl_path || runtime.nodrop_bpf_ioctl_path[0] == '\0') {
+		runtime.nodrop_bpf_ioctl_path = NODROP_BPF_IOCTL_PATH;
 	}
 	runtime.thread_window_ms = parse_env_u32("NODROP_THREAD_WINDOW_MS", 1000);
 
@@ -979,19 +979,19 @@ int main(int argc, char **argv)
 					 &runtime.strict_thread_isolation_enable) != 0) {
 				return 2;
 			}
-		} else if(strcmp(argv[i], "--hybrid-threadlet-full-enable") == 0) {
+		} else if(strcmp(argv[i], "--nodrop-bpf-threadlet-enable") == 0) {
 			if(i + 1 >= argc ||
-			   parse_cli_u32("--hybrid-threadlet-full-enable",
+			   parse_cli_u32("--nodrop-bpf-threadlet-enable",
 					 argv[++i],
-					 &runtime.hybrid_threadlet_full_enable) != 0) {
+					 &runtime.nodrop_bpf_threadlet_enable) != 0) {
 				return 2;
 			}
-		} else if(strcmp(argv[i], "--hybrid-threadlet-ioctl") == 0) {
+		} else if(strcmp(argv[i], "--nodrop-bpf-ioctl") == 0) {
 			if(i + 1 >= argc) {
-				fprintf(stderr, "missing value for --hybrid-threadlet-ioctl\n");
+				fprintf(stderr, "missing value for --nodrop-bpf-ioctl\n");
 				return 2;
 			}
-			runtime.hybrid_threadlet_ioctl_path = argv[++i];
+			runtime.nodrop_bpf_ioctl_path = argv[++i];
 		} else if(strcmp(argv[i], "--thread-sync-interval-ms") == 0) {
 			if(i + 1 >= argc ||
 			   parse_cli_u32("--thread-sync-interval-ms",
@@ -1094,15 +1094,15 @@ int main(int argc, char **argv)
 			runtime.strict_thread_isolation_enable);
 		return 2;
 	}
-	if(runtime.hybrid_threadlet_full_enable > 1) {
+	if(runtime.nodrop_bpf_threadlet_enable > 1) {
 		fprintf(stderr,
-			"invalid hybrid threadlet full enable: %u (expected 0 or 1)\n",
-			runtime.hybrid_threadlet_full_enable);
+			"invalid nodrop_bpf threadlet full enable: %u (expected 0 or 1)\n",
+			runtime.nodrop_bpf_threadlet_enable);
 		return 2;
 	}
-	if(runtime.hybrid_threadlet_full_enable == 0) {
+	if(runtime.nodrop_bpf_threadlet_enable == 0) {
 		fprintf(stderr,
-			"unsupported hybrid threadlet full enable: 0 (ringbuf userspace data path is retired; use 1)\n");
+			"unsupported nodrop_bpf threadlet full enable: 0 (ringbuf userspace data path is retired; use 1)\n");
 		return 2;
 	}
 	if(runtime.thread_sync_interval_ms == 0) {
@@ -1131,7 +1131,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 
-	/* In the hybrid architecture, eBPF emits complete NoDrop raw events to kmod.
+	/* In the nodrop_bpf architecture, eBPF emits complete NoDrop raw events to kmod.
 	 * Userspace ringbuf channel selection is retired, so force those knobs off. */
 	runtime.thread_isolation_enable = 0;
 	runtime.strict_thread_isolation_enable = 0;
@@ -1143,7 +1143,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	fprintf(stderr,
-		"hybrid threadlet-full kfunc enabled: eBPF events submit directly to nodrop_hybrid module\n");
+		"nodrop_bpf threadlet-full kfunc enabled: eBPF events submit directly to nodrop_bpf module\n");
 
 	libbpf_set_print(libbpf_print_fn);
 	signal(SIGINT, handle_signal);
@@ -1183,7 +1183,7 @@ int main(int argc, char **argv)
 	skel->rodata->thread_bucket_budget_events = runtime.thread_bucket_budget_events;
 	skel->rodata->isolation_channels = runtime.isolation_channels;
 	skel->rodata->strict_thread_isolation_enable = runtime.strict_thread_isolation_enable;
-	skel->rodata->hybrid_threadlet_full_enable = runtime.hybrid_threadlet_full_enable;
+	skel->rodata->nodrop_bpf_threadlet_enable = runtime.nodrop_bpf_threadlet_enable;
 	skel->rodata->thread_window_ns = (uint64_t)runtime.thread_window_ms * 1000000ULL;
 
 	err = nodrop_bpf__load(skel);
@@ -1202,7 +1202,7 @@ int main(int argc, char **argv)
 		goto cleanup;
 	}
 
-	err = enable_hybrid_threadlet_full_runtime(&runtime, &filter);
+	err = enable_nodrop_bpf_threadlet_runtime(&runtime, &filter);
 	if(err) {
 		goto cleanup;
 	}
@@ -1213,7 +1213,7 @@ int main(int argc, char **argv)
 		goto cleanup;
 	}
 
-	err = start_hybrid_threadlet_full_recording();
+	err = start_nodrop_bpf_threadlet_recording();
 	if(err) {
 		goto cleanup;
 	}
@@ -1242,11 +1242,11 @@ int main(int argc, char **argv)
 	       runtime.thread_window_ms,
 	       runtime.thread_sync_interval_ms,
 	       runtime.thread_ring_size_mb);
-	fprintf(stderr, "hybrid-threadlet-full=1\n");
+	fprintf(stderr, "nodrop-bpf-threadlet=1\n");
 
 	while(!g_stop) {
 		if(filter.pid != NOD_BPF_BOOTSTRAP_PID_UNSET && !process_alive(filter.pid)) {
-			fprintf(stderr, "target pid=%u exited, stopping hybrid threadlet-full loop\n", filter.pid);
+			fprintf(stderr, "target pid=%u exited, stopping nodrop_bpf threadlet-full loop\n", filter.pid);
 			err = 0;
 			break;
 		}
@@ -1288,7 +1288,7 @@ int main(int argc, char **argv)
 	}
 
 cleanup:
-	stop_hybrid_threadlet_full_runtime();
+	stop_nodrop_bpf_threadlet_runtime();
 	nodrop_bpf__destroy(skel);
 	return err < 0 ? -err : 0;
 }

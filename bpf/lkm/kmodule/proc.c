@@ -1,0 +1,130 @@
+#include <linux/module.h>
+#include <linux/uaccess.h>
+#include <linux/proc_fs.h>
+#include <linux/kernel.h>
+
+#include "ioctl.h"
+#include "nodrop_bpf_abi.h"
+#include "threadlet.h"
+#include "proc.h"
+#include "runtime.h"
+#include "trace.h"
+
+#define NODROP_BPF_IOCTL_NAME "nodrop_bpf"
+
+static struct proc_dir_entry *g_proc_ent;
+
+static int nodrop_bpf_open(struct inode *inode, struct file *filp)
+{
+	(void)inode;
+	(void)filp;
+	return 0;
+}
+
+static ssize_t nodrop_bpf_read(struct file *filp, char __user *buf, size_t count, loff_t *off)
+{
+	static const char msg[] = "nodrop_bpf\n";
+	size_t len = sizeof(msg) - 1;
+
+	(void)filp;
+	if(*off > 0 || count < len) {
+		return 0;
+	}
+	if(copy_to_user(buf, msg, len)) {
+		return -EFAULT;
+	}
+	*off = (loff_t)len;
+	return (ssize_t)len;
+}
+
+static long nodrop_bpf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	struct nodrop_bpf_enable_req req;
+	struct nodrop_bpf_status st;
+	int rc = 0;
+
+	(void)filp;
+
+	switch(cmd) {
+	case NOD_IOCTL_NODROP_BPF_ENABLE:
+		if(copy_from_user(&req, (void __user *)arg, sizeof(req))) {
+			return -EFAULT;
+		}
+		rc = runtime_enable(&req);
+		if(rc == 0) {
+			rc = trace_prepare_start();
+			if(rc != 0) {
+				runtime_disable();
+			}
+		}
+		break;
+	case NOD_IOCTL_NODROP_BPF_DISABLE:
+		rc = runtime_disable();
+		break;
+	case NOD_IOCTL_NODROP_BPF_QUERY:
+		rc = runtime_query(&st);
+		if(rc != 0) {
+			return rc;
+		}
+		if(copy_to_user((void __user *)arg, &st, sizeof(st))) {
+			return -EFAULT;
+		}
+		break;
+	case NOD_IOCTL_START_RECORDING:
+		rc = trace_start();
+		if(rc == 0) {
+			threadlet_start();
+			rc = threadlet_seed_current();
+			if(rc == 0) {
+				rc = runtime_start_recording();
+			}
+			if(rc != 0) {
+				threadlet_stop();
+				trace_stop();
+			}
+		}
+		break;
+	case NOD_IOCTL_STOP_RECORDING:
+		threadlet_stop();
+		runtime_stop_recording();
+		trace_flush_all();
+		rc = 0;
+		break;
+	default:
+		rc = -EINVAL;
+		break;
+	}
+
+	return rc;
+}
+
+static int nodrop_bpf_release(struct inode *inode, struct file *filp)
+{
+	(void)inode;
+	(void)filp;
+	return 0;
+}
+
+static const struct proc_ops g_nodrop_bpf_fops = {
+	.proc_open = nodrop_bpf_open,
+	.proc_read = nodrop_bpf_read,
+	.proc_ioctl = nodrop_bpf_ioctl,
+	.proc_release = nodrop_bpf_release,
+};
+
+int proc_init(void)
+{
+	g_proc_ent = proc_create(NODROP_BPF_IOCTL_NAME, 0666, NULL, &g_nodrop_bpf_fops);
+	if(!g_proc_ent) {
+		return -EFAULT;
+	}
+	return 0;
+}
+
+void proc_destroy(void)
+{
+	if(g_proc_ent) {
+		proc_remove(g_proc_ent);
+		g_proc_ent = NULL;
+	}
+}

@@ -148,7 +148,7 @@ struct {
 	__uint(max_entries, 16384);
 	__type(key, uint32_t);
 	__type(value, uint8_t);
-} hybrid_armed_tids SEC(".maps");
+} nodrop_bpf_armed_tids SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);

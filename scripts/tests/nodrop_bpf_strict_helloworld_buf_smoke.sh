@@ -5,8 +5,8 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/bpf_framework/nodrop}"
-CTL_BIN="${CTL_BIN:-${BUILD_DIR}/bpf_framework/nodrop_hybrid_ctl}"
-TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-hybrid-strict-helloworld-target}"
+CTL_BIN="${CTL_BIN:-${BUILD_DIR}/bpf_framework/nodrop_bpf_ctl}"
+TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-nodrop_bpf-strict-helloworld-target}"
 DURATION_SEC="${DURATION_SEC:-0}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-8}"
 TARGET_UID="${TARGET_UID:-1000}"
@@ -67,23 +67,23 @@ fi
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 cc -O2 -Wall -Wextra -static \
-	"${ROOT_DIR}/scripts/tests/hybrid_strict_helloworld_target.c" \
+	"${ROOT_DIR}/scripts/tests/nodrop_bpf_strict_helloworld_target.c" \
 	-o "${TARGET_BIN}" 2>/dev/null ||
 	cc -O2 -Wall -Wextra \
-		"${ROOT_DIR}/scripts/tests/hybrid_strict_helloworld_target.c" \
+		"${ROOT_DIR}/scripts/tests/nodrop_bpf_strict_helloworld_target.c" \
 		-o "${TARGET_BIN}"
 target_bin_built=1
 
-lsmod | awk '{print $1}' | grep -qx nodrop_hybrid ||
-	fail "nodrop_hybrid module is not loaded; this smoke will not insmod/rmmod"
+lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
+	fail "nodrop_bpf module is not loaded; this smoke will not insmod/rmmod"
 
 [[ -x "${NODROP_BIN}" ]] || fail "missing nodrop binary: ${NODROP_BIN}"
-[[ -x "${CTL_BIN}" ]] || fail "missing nodrop_hybrid_ctl binary: ${CTL_BIN}"
+[[ -x "${CTL_BIN}" ]] || fail "missing nodrop_bpf_ctl binary: ${CTL_BIN}"
 [[ -x "${TARGET_BIN}" ]] || fail "missing target binary: ${TARGET_BIN}"
-[[ -e /proc/nodrop_hybrid ]] || fail "/proc/nodrop_hybrid is missing"
+[[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
-marker_file="$(mktemp /tmp/nodrop-hybrid-strict-helloworld.XXXXXX)"
+marker_file="$(mktemp /tmp/nodrop-nodrop_bpf-strict-helloworld.XXXXXX)"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 nodrop_log="$(mktemp /tmp/nodrop-strict-helloworld-smoke.XXXXXX.log)"
 hello_out="$(mktemp /tmp/nodrop-strict-helloworld-smoke.XXXXXX.out)"
@@ -111,7 +111,7 @@ timeout "${TIMEOUT_SEC}s" \
 	--pid "${target_pid}" \
 	--uid "${TARGET_UID}" \
 	--duration-sec "${DURATION_SEC}" \
-	--hybrid-threadlet-full-enable 1 \
+	--nodrop-bpf-threadlet-enable 1 \
 	--stats-interval-sec 0 \
 	>"${nodrop_log}" 2>&1 &
 nodrop_pid=$!
@@ -124,10 +124,10 @@ for _ in $(seq 1 50); do
 	status_json="$("${CTL_BIN}" status --json || true)"
 	enabled="$(json_num enabled "${status_json}")"
 	kfunc_ready="$(json_num kfunc_ready "${status_json}")"
-	hybrid_full_gate="$(json_num hybrid_full_gate "${status_json}")"
+	nodrop_bpf_gate="$(json_num nodrop_bpf_gate "${status_json}")"
 	if [[ "${enabled:-0}" -eq 1 &&
 	      "${kfunc_ready:-0}" -eq 1 &&
-	      "${hybrid_full_gate:-0}" -eq 1 ]]; then
+	      "${nodrop_bpf_gate:-0}" -eq 1 ]]; then
 		break
 	fi
 	sleep 0.1
@@ -138,8 +138,8 @@ status_json="$("${CTL_BIN}" status --json || true)"
 	fail "nodrop did not enable before strict target resume"
 [[ "$(json_num kfunc_ready "${status_json}")" == "1" ]] ||
 	fail "kfunc path is not ready before strict target resume"
-[[ "$(json_num hybrid_full_gate "${status_json}")" == "1" ]] ||
-	fail "hybrid full gate is not ready before strict target resume"
+[[ "$(json_num nodrop_bpf_gate "${status_json}")" == "1" ]] ||
+	fail "nodrop_bpf gate is not ready before strict target resume"
 
 kill -CONT "${target_pid}"
 
@@ -198,7 +198,7 @@ if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
 	exit 1
 fi
 
-echo "PASS: strict hybrid helloworld .buf smoke verified"
+echo "PASS: strict nodrop_bpf helloworld .buf smoke verified"
 echo "event_logs=${event_logs[*]}"
 echo "nodrop_log=${nodrop_log}"
 echo "dmesg_since=${dmesg_since}"

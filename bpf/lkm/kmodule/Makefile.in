@@ -1,19 +1,19 @@
-nodrop_hybrid-y := \
-	nod_hybrid_main.o \
-	nod_bpf_threadlet.o \
+nodrop_bpf-y := \
+	main.o \
+	threadlet.o \
 	loader.o \
 	privil.o \
 	elf.o \
-	nod_hybrid_proc.o \
-	nod_hybrid_runtime.o \
-	nod_hybrid_trace.o \
-	nod_bpf_exit_hook.o \
-	nod_hybrid_kfunc.o \
+	proc.o \
+	runtime.o \
+	trace.o \
+	exit_hook.o \
+	kfunc.o \
 	dynamic_params_table.o \
 	events_table.o \
 	flags_table.o \
 
-obj-m += nodrop_hybrid.o
+obj-m += nodrop_bpf.o
 ccflags-y += @KBUID_FLAGS@ -g
 
 KDIR ?= /lib/modules/@KERNEL_RELEASE@/build

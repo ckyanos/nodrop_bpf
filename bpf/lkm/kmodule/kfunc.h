@@ -1,10 +1,10 @@
-#ifndef NODROP_BPF_LKM_NOD_HYBRID_KFUNC_H_
-#define NODROP_BPF_LKM_NOD_HYBRID_KFUNC_H_
+#ifndef NODROP_BPF_LKM_NODROP_BPF_KFUNC_H_
+#define NODROP_BPF_LKM_NODROP_BPF_KFUNC_H_
 
 #include <linux/types.h>
 
-int nod_hybrid_kfunc_register(void);
-void nod_hybrid_kfunc_unregister(void);
+int kfunc_register(void);
+void kfunc_unregister(void);
 
 int nod_bpf_event_begin(u16 type, u64 flags);
 int nod_bpf_event_append_param(u16 idx, u16 param_type,

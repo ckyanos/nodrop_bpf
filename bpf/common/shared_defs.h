@@ -31,7 +31,7 @@
 #define NOD_AT_EMPTY_PATH 0x1000
 #define NOD_BPF_DROP_POLICY_PREFER_DETAIL 0
 #define NOD_BPF_DROP_POLICY_PREFER_INTEGRITY 1
-#define NOD_BPF_DEFAULT_HYBRID_THREADLET_FULL_ENABLE 1
+#define NOD_BPF_DEFAULT_NODROP_BPF_THREADLET_ENABLE 1
 
 enum nod_bpf_thread_state {
 	NOD_BPF_THREAD_STATE_UNBOUND = 0,
@@ -525,7 +525,7 @@ struct nod_bpf_rodata {
 	unsigned int thread_bucket_budget_events;
 	unsigned int isolation_channels;
 	unsigned int strict_thread_isolation_enable;
-	unsigned int hybrid_threadlet_full_enable;
+	unsigned int nodrop_bpf_threadlet_enable;
 	unsigned long long thread_window_ns;
 };
 

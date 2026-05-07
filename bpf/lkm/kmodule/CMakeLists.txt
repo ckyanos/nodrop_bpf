@@ -15,33 +15,33 @@ find_path(
 	PATHS /usr/src/linux-headers-${KERNEL_RELEASE}/arch/x86
 )
 
-message(STATUS "Hybrid kmodule kernel release: ${KERNEL_RELEASE}")
-message(STATUS "Hybrid kmodule headers: ${KERNELHEADERS_DIR}")
+message(STATUS "NoDrop BPF kmodule kernel release: ${KERNEL_RELEASE}")
+message(STATUS "NoDrop BPF kmodule headers: ${KERNELHEADERS_DIR}")
 
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/Makefile.in src/Makefile)
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../../../include/config.h.in src/config.h)
 
-set(HYBRID_KMODULE_SOURCES
-	nod_hybrid_main.c
-	nod_bpf_threadlet.c
-	nod_bpf_threadlet.h
+set(NODROP_BPF_KMODULE_SOURCES
+	main.c
+	threadlet.c
+	threadlet.h
 	nodrop.h
 	procinfo.h
 	syscall.h
 	loader.c
 	privil.c
 	elf.c
-	nod_hybrid_proc.c
-	nod_hybrid_proc.h
-	nod_hybrid_runtime.c
-	nod_hybrid_runtime.h
-	nod_hybrid_trace.c
-	nod_hybrid_trace.h
-	nod_bpf_exit_hook.c
-	nod_bpf_exit_hook.h
-	nod_hybrid_kfunc.c
-	nod_hybrid_kfunc.h
-	../hybrid_abi.h
+	proc.c
+	proc.h
+	runtime.c
+	runtime.h
+	trace.c
+	trace.h
+	exit_hook.c
+	exit_hook.h
+	kfunc.c
+	kfunc.h
+	../nodrop_bpf_abi.h
 	../threadlet_abi.h
 	../../../kmodule/fillers.h
 	../../../kmodule/flags.h
@@ -53,15 +53,15 @@ set(HYBRID_KMODULE_SOURCES
 	../../../include/ioctl.h
 )
 
-foreach(FILENAME ${HYBRID_KMODULE_SOURCES})
+foreach(FILENAME ${NODROP_BPF_KMODULE_SOURCES})
 	get_filename_component(TMP_NAME ${FILENAME} NAME)
 	configure_file(${FILENAME} src/${TMP_NAME} COPYONLY)
 endforeach()
 
-add_custom_target(nodrop_hybrid_kmodule
+add_custom_target(nodrop_bpf_kmodule
 	COMMAND ${MAKE_COMMAND}
-	COMMAND "${CMAKE_COMMAND}" -E copy_if_different nodrop_hybrid.ko "${CMAKE_BINARY_DIR}"
+	COMMAND "${CMAKE_COMMAND}" -E copy_if_different nodrop_bpf.ko "${CMAKE_BINARY_DIR}"
 	WORKING_DIRECTORY src
-	DEPENDS ${HYBRID_KMODULE_SOURCES}
+	DEPENDS ${NODROP_BPF_KMODULE_SOURCES}
 	VERBATIM
 )

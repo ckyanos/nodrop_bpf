@@ -47,7 +47,7 @@ set(KMODULE_SOURCES
         tables/dynamic_params_table.c
         ../bpf/lkm/hybrid_kmod.c
         ../bpf/lkm/hybrid_kmod.h
-        ../bpf/lkm/hybrid_abi.h
+        ../bpf/lkm/nodrop_bpf_abi.h
         ../bpf/lkm/threadlet_kmod.c
         ../bpf/lkm/threadlet_kmod.h
         ../bpf/lkm/threadlet_abi.h

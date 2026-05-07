@@ -4,8 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${ROOT_DIR}/build"
 NODROP_BIN="${BUILD_DIR}/bpf_framework/nodrop"
-HYBRID_KO="${BUILD_DIR}/nodrop_hybrid.ko"
-MODE="hybrid"
+NODROP_BPF_KO="${BUILD_DIR}/nodrop_bpf.ko"
+MODE="nodrop_bpf"
 PASSTHRU_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -14,8 +14,8 @@ while [[ $# -gt 0 ]]; do
             MODE="classic"
             shift
             ;;
-        --hybrid)
-            MODE="hybrid"
+        --nodrop_bpf)
+            MODE="nodrop_bpf"
             shift
             ;;
         *)
@@ -30,8 +30,8 @@ if [[ ! -x "${NODROP_BIN}" ]]; then
     exit 1
 fi
 
-if [[ ! -f "${HYBRID_KO}" ]]; then
-    echo "[ERROR] ${HYBRID_KO} 不存在。请先在 ${ROOT_DIR} 执行: make bpf" >&2
+if [[ ! -f "${NODROP_BPF_KO}" ]]; then
+    echo "[ERROR] ${NODROP_BPF_KO} 不存在。请先在 ${ROOT_DIR} 执行: make bpf" >&2
     exit 1
 fi
 
@@ -40,28 +40,28 @@ if [[ "$(id -u)" -ne 0 ]]; then
     exit 1
 fi
 
-if [[ "${MODE}" == "hybrid" ]]; then
-    if [[ ! -e /proc/nodrop_hybrid ]]; then
-        echo "[INFO] /proc/nodrop_hybrid 不存在，尝试加载 nodrop_hybrid.ko"
-        insmod "${HYBRID_KO}" || {
-            echo "[ERROR] insmod ${HYBRID_KO} 失败" >&2
+if [[ "${MODE}" == "nodrop_bpf" ]]; then
+    if [[ ! -e /proc/nodrop_bpf ]]; then
+        echo "[INFO] /proc/nodrop_bpf 不存在，尝试加载 nodrop_bpf.ko"
+        insmod "${NODROP_BPF_KO}" || {
+            echo "[ERROR] insmod ${NODROP_BPF_KO} 失败" >&2
             exit 1
         }
     fi
 
-    if [[ ! -e /proc/nodrop_hybrid ]]; then
-        echo "[ERROR] /proc/nodrop_hybrid 仍不存在，无法启动 hybrid 模式" >&2
+    if [[ ! -e /proc/nodrop_bpf ]]; then
+        echo "[ERROR] /proc/nodrop_bpf 仍不存在，无法启动 nodrop_bpf 模式" >&2
         exit 1
     fi
 fi
 
 EXTRA_ARGS=()
 if [[ "${MODE}" == "classic" ]]; then
-    EXTRA_ARGS+=(--hybrid-threadlet-full-enable 0)
+    EXTRA_ARGS+=(--nodrop-bpf-threadlet-enable 0)
     echo "[INFO] starting nodrop eBPF (--live, classic userspace output mode)"
 else
-    echo "[INFO] starting nodrop eBPF (--live, default hybrid_global threadlet mode)"
-    echo "[INFO] hybrid mode默认不走用户态日志落盘；若要直接看到 .buf 日志，请用: sudo ./start.sh --classic"
+    echo "[INFO] starting nodrop eBPF (--live, default nodrop_bpf_global threadlet mode)"
+    echo "[INFO] nodrop_bpf mode默认不走用户态日志落盘；若要直接看到 .buf 日志，请用: sudo ./start.sh --classic"
 fi
 
 cleanup() {

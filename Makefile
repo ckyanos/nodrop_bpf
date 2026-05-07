@@ -3,7 +3,7 @@ SHELL := /bin/bash
 BUILD_DIR ?= build
 CMAKE ?= cmake
 
-.PHONY: bpf bpf_load bpf_verify bpf_bench bpf_unified_bench nodrop_kmod_cli nodrop_kmod_cli_install nodrop_kmod_cli_uninstall nodrop_hybrid_ctl nodrop_hybrid_ctl_install nodrop_hybrid_ctl_uninstall load_bpf configure clean help
+.PHONY: bpf bpf_load bpf_verify bpf_bench bpf_unified_bench nodrop_kmod_cli nodrop_kmod_cli_install nodrop_kmod_cli_uninstall nodrop_bpf_ctl nodrop_bpf_ctl_install nodrop_bpf_ctl_uninstall load_bpf configure clean help
 
 help:
 	@echo "Targets:"
@@ -15,9 +15,9 @@ help:
 	@echo "  make nodrop_kmod_cli - build ioctl CLI (nodrop_kmod_ctl)"
 	@echo "  make nodrop_kmod_cli_install - install /usr/bin/nodrop_kmod_ctl"
 	@echo "  make nodrop_kmod_cli_uninstall - remove /usr/bin/nodrop_kmod_ctl"
-	@echo "  make nodrop_hybrid_ctl - build hybrid ctl (nodrop_hybrid_ctl)"
-	@echo "  make nodrop_hybrid_ctl_install - install /usr/bin/nodrop_hybrid_ctl"
-	@echo "  make nodrop_hybrid_ctl_uninstall - remove /usr/bin/nodrop_hybrid_ctl"
+	@echo "  make nodrop_bpf_ctl - build nodrop_bpf ctl (nodrop_bpf_ctl)"
+	@echo "  make nodrop_bpf_ctl_install - install /usr/bin/nodrop_bpf_ctl"
+	@echo "  make nodrop_bpf_ctl_uninstall - remove /usr/bin/nodrop_bpf_ctl"
 	@echo "  make clean     - remove build directory"
 
 configure:
@@ -47,14 +47,14 @@ nodrop_kmod_cli_install: configure
 nodrop_kmod_cli_uninstall:
 	@rm -f /usr/bin/nodrop_kmod_ctl
 
-nodrop_hybrid_ctl: configure
-	@$(CMAKE) --build $(BUILD_DIR) --target nodrop_hybrid_ctl -j2
+nodrop_bpf_ctl: configure
+	@$(CMAKE) --build $(BUILD_DIR) --target nodrop_bpf_ctl -j2
 
-nodrop_hybrid_ctl_install: configure
-	@$(CMAKE) --build $(BUILD_DIR) --target install_nodrop_hybrid_ctl -j2
+nodrop_bpf_ctl_install: configure
+	@$(CMAKE) --build $(BUILD_DIR) --target install_nodrop_bpf_ctl -j2
 
-nodrop_hybrid_ctl_uninstall:
-	@rm -f /usr/bin/nodrop_hybrid_ctl
+nodrop_bpf_ctl_uninstall:
+	@rm -f /usr/bin/nodrop_bpf_ctl
 
 load_bpf: configure
 	@$(CMAKE) --build $(BUILD_DIR) --target load_bpf

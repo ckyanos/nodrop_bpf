@@ -20,8 +20,8 @@
 #include "common.h"
 #include "events.h"
 #include "ioctl.h"
-#include "nod_bpf_threadlet.h"
-#include "nod_hybrid_runtime.h"
+#include "threadlet.h"
+#include "runtime.h"
 #include "nodrop.h"
 #include "procinfo.h"
 
@@ -52,7 +52,7 @@ struct nod_bpf_event_builder {
 
 static DEFINE_PER_CPU(struct nod_bpf_event_builder, g_bpf_event_builder);
 
-static int nod_bpf_threadlet_builder_append(struct nod_bpf_event_builder *builder,
+static int threadlet_builder_append(struct nod_bpf_event_builder *builder,
 					    u16 idx, const void *data, u32 len)
 {
 	struct nod_event_hdr *hdr;
@@ -340,7 +340,7 @@ static void nod_bpf_remove_procinfo(struct nod_proc_info *p)
 	call_rcu(&p->rcu_head, nod_bpf_free_procinfo_rcu);
 }
 
-int nod_bpf_threadlet_prepare_current(struct pt_regs *regs)
+int threadlet_prepare_current(struct pt_regs *regs)
 {
 	struct nod_proc_info *p;
 
@@ -355,35 +355,35 @@ int nod_bpf_threadlet_prepare_current(struct pt_regs *regs)
 		nod_restore_security(p);
 		return 1;
 	}
-	if(!READ_ONCE(g_recording) || !nod_hybrid_runtime_should_trace_task(current)) {
+	if(!READ_ONCE(g_recording) || !runtime_should_trace_task(current)) {
 		return 0;
 	}
 	p = nod_bpf_get_or_create_current();
 	if(!p) {
-		nod_hybrid_runtime_note_dropped_not_ready();
-		nod_hybrid_runtime_set_last_error(-ENOMEM);
+		runtime_note_dropped_not_ready();
+		runtime_set_last_error(-ENOMEM);
 		return -ENOMEM;
 	}
 	return 0;
 }
 
-int nod_bpf_threadlet_seed_current(void)
+int threadlet_seed_current(void)
 {
 	struct nod_proc_info *p;
 
-	if(!READ_ONCE(g_recording) || !nod_hybrid_runtime_should_trace_task(current)) {
+	if(!READ_ONCE(g_recording) || !runtime_should_trace_task(current)) {
 		return 0;
 	}
 	p = nod_bpf_get_or_create_current();
 	if(!p) {
-		nod_hybrid_runtime_note_dropped_not_ready();
-		nod_hybrid_runtime_set_last_error(-ENOMEM);
+		runtime_note_dropped_not_ready();
+		runtime_set_last_error(-ENOMEM);
 		return -ENOMEM;
 	}
 	return 0;
 }
 
-void nod_bpf_threadlet_release_task(struct task_struct *task)
+void threadlet_release_task(struct task_struct *task)
 {
 	struct nod_proc_info *p;
 
@@ -396,7 +396,7 @@ void nod_bpf_threadlet_release_task(struct task_struct *task)
 	}
 }
 
-int nod_bpf_threadlet_submit_raw(const struct nod_bpf_raw_submit *submit)
+int threadlet_submit_raw(const struct threadlet_raw_submit *submit)
 {
 	const struct nod_event_hdr *src;
 	struct nod_proc_info *p;
@@ -409,10 +409,10 @@ int nod_bpf_threadlet_submit_raw(const struct nod_bpf_raw_submit *submit)
 
 	if(!submit || !submit->data ||
 	   submit->len < sizeof(struct nod_event_hdr) ||
-	   submit->len > NOD_BPF_RAW_MAX_EVENT_SIZE) {
+	   submit->len > THREADLET_RAW_MAX_EVENT_SIZE) {
 		return -EINVAL;
 	}
-	if(!READ_ONCE(g_recording) || !nod_hybrid_runtime_is_recording()) {
+	if(!READ_ONCE(g_recording) || !runtime_is_recording()) {
 		return -EAGAIN;
 	}
 	src = submit->data;
@@ -421,18 +421,18 @@ int nod_bpf_threadlet_submit_raw(const struct nod_bpf_raw_submit *submit)
 	   src->nargs > 32) {
 		return -EINVAL;
 	}
-	if(!nod_hybrid_runtime_should_trace_task(current)) {
-		nod_hybrid_runtime_note_isolated();
+	if(!runtime_should_trace_task(current)) {
+		runtime_note_isolated();
 		return -EAGAIN;
 	}
 
-	nod_hybrid_runtime_note_seen();
+	runtime_note_seen();
 	p = nod_bpf_find_proc_info(current->pid);
 	if(!p) {
 		p = nod_bpf_get_or_create_current();
 		if(!p) {
-			nod_hybrid_runtime_note_dropped_not_ready();
-			nod_hybrid_runtime_set_last_error(-ENOMEM);
+			runtime_note_dropped_not_ready();
+			runtime_set_last_error(-ENOMEM);
 			return -ENOMEM;
 		}
 	}
@@ -487,11 +487,11 @@ int nod_bpf_threadlet_submit_raw(const struct nod_bpf_raw_submit *submit)
 	}
 	spin_unlock_irqrestore(&g_proc_table_lock, flags);
 
-	nod_hybrid_runtime_note_emitted();
+	runtime_note_emitted();
 	return 0;
 }
 
-int nod_bpf_threadlet_event_begin(u16 type, u64 flags)
+int threadlet_event_begin(u16 type, u64 flags)
 {
 	struct nod_bpf_event_builder *builder;
 	struct nod_event_hdr *hdr;
@@ -501,11 +501,11 @@ int nod_bpf_threadlet_event_begin(u16 type, u64 flags)
 	if(type >= NODE_EVENT_MAX) {
 		return -EINVAL;
 	}
-	if(!READ_ONCE(g_recording) || !nod_hybrid_runtime_is_recording()) {
+	if(!READ_ONCE(g_recording) || !runtime_is_recording()) {
 		return -EAGAIN;
 	}
-	if(!nod_hybrid_runtime_should_trace_task(current)) {
-		nod_hybrid_runtime_note_isolated();
+	if(!runtime_should_trace_task(current)) {
+		runtime_note_isolated();
 		return -EAGAIN;
 	}
 
@@ -541,7 +541,7 @@ int nod_bpf_threadlet_event_begin(u16 type, u64 flags)
 	return 0;
 }
 
-int nod_bpf_threadlet_event_append_param(u16 idx, u16 param_type,
+int threadlet_event_append_param(u16 idx, u16 param_type,
 					 const void *data, u32 len)
 {
 	struct nod_bpf_event_builder *builder;
@@ -575,10 +575,10 @@ int nod_bpf_threadlet_event_append_param(u16 idx, u16 param_type,
 		return -EINVAL;
 	}
 
-	return nod_bpf_threadlet_builder_append(builder, idx, data, len);
+	return threadlet_builder_append(builder, idx, data, len);
 }
 
-int nod_bpf_threadlet_event_append_scalar(u16 idx, s64 value)
+int threadlet_event_append_scalar(u16 idx, s64 value)
 {
 	struct nod_bpf_event_builder *builder;
 	const struct nod_param_info *param_info;
@@ -606,14 +606,14 @@ int nod_bpf_threadlet_event_append_scalar(u16 idx, s64 value)
 	case PT_INT8:
 		scalar.u8_value = (u8)value;
 		len = sizeof(scalar.u8_value);
-		return nod_bpf_threadlet_builder_append(builder, idx, &scalar.u8_value, len);
+		return threadlet_builder_append(builder, idx, &scalar.u8_value, len);
 	case PT_FLAGS16:
 	case PT_UINT16:
 	case PT_SYSCALLID:
 	case PT_INT16:
 		scalar.u16_value = (u16)value;
 		len = sizeof(scalar.u16_value);
-		return nod_bpf_threadlet_builder_append(builder, idx, &scalar.u16_value, len);
+		return threadlet_builder_append(builder, idx, &scalar.u16_value, len);
 	case PT_FLAGS32:
 	case PT_UINT32:
 	case PT_MODE:
@@ -623,7 +623,7 @@ int nod_bpf_threadlet_event_append_scalar(u16 idx, s64 value)
 	case PT_INT32:
 		scalar.u32_value = (u32)value;
 		len = sizeof(scalar.u32_value);
-		return nod_bpf_threadlet_builder_append(builder, idx, &scalar.u32_value, len);
+		return threadlet_builder_append(builder, idx, &scalar.u32_value, len);
 	case PT_RELTIME:
 	case PT_ABSTIME:
 	case PT_UINT64:
@@ -633,16 +633,16 @@ int nod_bpf_threadlet_event_append_scalar(u16 idx, s64 value)
 	case PT_PID:
 		scalar.u64_value = (u64)value;
 		len = sizeof(scalar.u64_value);
-		return nod_bpf_threadlet_builder_append(builder, idx, &scalar.u64_value, len);
+		return threadlet_builder_append(builder, idx, &scalar.u64_value, len);
 	default:
 		return -EINVAL;
 	}
 }
 
-int nod_bpf_threadlet_event_commit(void)
+int threadlet_event_commit(void)
 {
 	struct nod_bpf_event_builder *builder;
-	struct nod_bpf_raw_submit submit;
+	struct threadlet_raw_submit submit;
 	int ret;
 
 	builder = this_cpu_ptr(&g_bpf_event_builder);
@@ -657,14 +657,14 @@ int nod_bpf_threadlet_event_commit(void)
 	submit.data = builder->data;
 	submit.len = ((struct nod_event_hdr *)builder->data)->len;
 	submit.flags = builder->flags;
-	ret = nod_bpf_threadlet_submit_raw(&submit);
+	ret = threadlet_submit_raw(&submit);
 
 out:
 	memset(builder, 0, sizeof(*builder));
 	return ret;
 }
 
-int nod_bpf_threadlet_event_abort(u32 reason)
+int threadlet_event_abort(u32 reason)
 {
 	struct nod_bpf_event_builder *builder;
 
@@ -674,7 +674,7 @@ int nod_bpf_threadlet_event_abort(u32 reason)
 	return 0;
 }
 
-int nod_bpf_threadlet_flush_current(struct pt_regs *regs)
+int threadlet_flush_current(struct pt_regs *regs)
 {
 	struct nod_proc_info *p;
 	int rc;
@@ -684,7 +684,7 @@ int nod_bpf_threadlet_flush_current(struct pt_regs *regs)
 		return 0;
 	}
 	if(!nod_bpf_task_can_run_monitor(current, p)) {
-		nod_hybrid_runtime_set_last_error(-ESRCH);
+		runtime_set_last_error(-ESRCH);
 		return 0;
 	}
 	if(!p->bpf_flush_flags ||
@@ -695,14 +695,14 @@ int nod_bpf_threadlet_flush_current(struct pt_regs *regs)
 	if(rc == NOD_SUCCESS_LOAD) {
 		p->bpf_flush_flags = 0;
 		p->monitor_work_queued = false;
-		nod_hybrid_runtime_note_flush(NOD_THREADLET_FLUSH_BUFFER_WATERMARK);
+		runtime_note_flush(NOD_THREADLET_FLUSH_BUFFER_WATERMARK);
 		return NOD_SUCCESS_LOAD;
 	}
-	nod_hybrid_runtime_set_last_error(rc);
+	runtime_set_last_error(rc);
 	return rc;
 }
 
-int nod_bpf_threadlet_force_exit_flush_current(struct pt_regs *regs)
+int threadlet_force_exit_flush_current(struct pt_regs *regs)
 {
 	struct nod_proc_info *p;
 	int rc;
@@ -726,7 +726,7 @@ int nod_bpf_threadlet_force_exit_flush_current(struct pt_regs *regs)
 		return 0;
 	}
 	if(!nod_bpf_task_can_run_monitor(current, p)) {
-		nod_hybrid_runtime_set_last_error(-ESRCH);
+		runtime_set_last_error(-ESRCH);
 		return 0;
 	}
 	if(p->buffer.info->tail == 0 && !p->buffer.overflow.filled) {
@@ -738,10 +738,10 @@ int nod_bpf_threadlet_force_exit_flush_current(struct pt_regs *regs)
 	if(rc == NOD_SUCCESS_LOAD) {
 		p->bpf_flush_flags = 0;
 		p->monitor_work_queued = false;
-		nod_hybrid_runtime_note_flush(NOD_THREADLET_FLUSH_EVENT_EXIT);
+		runtime_note_flush(NOD_THREADLET_FLUSH_EVENT_EXIT);
 		return NOD_SUCCESS_LOAD;
 	}
-	nod_hybrid_runtime_set_last_error(rc);
+	runtime_set_last_error(rc);
 	return rc;
 }
 
@@ -763,16 +763,16 @@ static void nod_bpf_monitor_task_work(struct callback_head *work)
 	rc = nod_load_monitor(p);
 	if(rc == NOD_SUCCESS_LOAD) {
 		p->bpf_flush_flags = 0;
-		nod_hybrid_runtime_note_flush(
+		runtime_note_flush(
 			(flush_flags & NOD_BPF_FLUSH_F_FROM_EXIT) ?
 				NOD_THREADLET_FLUSH_EVENT_EXIT :
 				NOD_THREADLET_FLUSH_BUFFER_WATERMARK);
 	} else {
-		nod_hybrid_runtime_set_last_error(rc);
+		runtime_set_last_error(rc);
 	}
 }
 
-bool nod_bpf_threadlet_needs_flush_current(void)
+bool threadlet_needs_flush_current(void)
 {
 	struct nod_proc_info *p;
 
@@ -991,10 +991,10 @@ static long nod_bpf_proc_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 		}
 		break;
 	case NOD_IOCTL_START_RECORDING:
-		ret = nod_bpf_threadlet_start();
+		ret = threadlet_start();
 		break;
 	case NOD_IOCTL_STOP_RECORDING:
-		nod_bpf_threadlet_stop();
+		threadlet_stop();
 		break;
 	case NOD_IOCTL_RESTORE_SECURITY:
 		case NOD_IOCTL_RESTORE_CONTEXT:
@@ -1082,19 +1082,19 @@ static const struct proc_ops g_nod_bpf_proc_ops = {
 	.proc_mmap = nod_bpf_proc_mmap,
 };
 
-int nod_bpf_threadlet_start(void)
+int threadlet_start(void)
 {
 	WRITE_ONCE(g_recording, true);
 	return 0;
 }
 
-void nod_bpf_threadlet_stop(void)
+void threadlet_stop(void)
 {
 	nod_proc_traverse(__proc_queue_stop_flush);
 	WRITE_ONCE(g_recording, false);
 }
 
-int nod_bpf_threadlet_init(void)
+int threadlet_init(void)
 {
 	g_proc_cache = kmem_cache_create("nod_bpf_proc_info_cache",
 					 sizeof(struct nod_proc_info), 0, 0, NULL);
@@ -1110,13 +1110,13 @@ int nod_bpf_threadlet_init(void)
 	return 0;
 }
 
-void nod_bpf_threadlet_destroy(void)
+void threadlet_destroy(void)
 {
 	struct nod_proc_info *p;
 	struct hlist_node *tmp;
 	int bkt;
 
-	nod_bpf_threadlet_stop();
+	threadlet_stop();
 	WRITE_ONCE(g_recording, false);
 	if(g_nodrop_proc) {
 		proc_remove(g_nodrop_proc);

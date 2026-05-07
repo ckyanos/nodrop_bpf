@@ -5,7 +5,7 @@
 当前主路径是:
 
 ```text
-eBPF 采集和事件封装 -> kfunc -> nodrop_hybrid kmod/threadlet 数据面 -> monitor 用户态 -> /tmp/nodrop/*.buf
+eBPF 采集和事件封装 -> kfunc -> nodrop_bpf kmod/threadlet 数据面 -> monitor 用户态 -> /tmp/nodrop/*.buf
 ```
 
 ## 1. 进入项目目录
@@ -19,8 +19,8 @@ cd /root/nodrop_bpf
 ```bash
 cmake --build build --target monitor -j"$(nproc)"
 cmake --build build --target bpf -j"$(nproc)"
-cmake --build build --target nodrop_hybrid_kmodule -j"$(nproc)"
-cmake --build build --target nodrop_hybrid_ctl -j"$(nproc)"
+cmake --build build --target nodrop_bpf_kmodule -j"$(nproc)"
+cmake --build build --target nodrop_bpf_ctl -j"$(nproc)"
 ```
 
 确认产物存在:
@@ -28,32 +28,32 @@ cmake --build build --target nodrop_hybrid_ctl -j"$(nproc)"
 ```bash
 ls -l \
   build/bpf_framework/nodrop \
-  build/bpf_framework/nodrop_hybrid_ctl \
-  build/bpf_framework/lkm_kmodule/src/nodrop_hybrid.ko \
+  build/bpf_framework/nodrop_bpf_ctl \
+  build/bpf_framework/lkm_kmodule/src/nodrop_bpf.ko \
   build/monitor/monitor
 ```
 
-## 3. 加载 nodrop_hybrid
+## 3. 加载 nodrop_bpf
 
 日常启动不要反复卸载模块。只在模块未加载时插入:
 
 ```bash
-lsmod | awk '{print $1}' | grep -qx nodrop_hybrid || \
-  insmod build/bpf_framework/lkm_kmodule/src/nodrop_hybrid.ko
+lsmod | awk '{print $1}' | grep -qx nodrop_bpf || \
+  insmod build/bpf_framework/lkm_kmodule/src/nodrop_bpf.ko
 ```
 
 确认模块和 ioctl 入口:
 
 ```bash
-lsmod | rg '^nodrop_hybrid|^Module'
-ls -l /proc/nodrop_hybrid
-ls -l /sys/kernel/btf/nodrop_hybrid
+lsmod | rg '^nodrop_bpf|^Module'
+ls -l /proc/nodrop_bpf
+ls -l /sys/kernel/btf/nodrop_bpf
 ```
 
 如果你明确需要停止当前采集，不要先卸载模块，先停采集:
 
 ```bash
-build/bpf_framework/nodrop_hybrid_ctl stop || true
+build/bpf_framework/nodrop_bpf_ctl stop || true
 pkill -INT -f '/root/nodrop_bpf/build/bpf_framework/nodrop --live' || true
 ```
 
@@ -63,7 +63,7 @@ pkill -INT -f '/root/nodrop_bpf/build/bpf_framework/nodrop --live' || true
 
 ```bash
 BUILD_DIR=/root/nodrop_bpf/build \
-  scripts/tests/hybrid_kfunc_selfcheck.sh
+  scripts/tests/nodrop_bpf_kfunc_selfcheck.sh
 ```
 
 再跑严格 helloworld。这个测试使用 `DURATION_SEC=1`，目标进程会先 `SIGSTOP`，等 NoDrop ready 后再继续执行；不要把窗口改成 3s 来掩盖 ready 问题。
@@ -72,13 +72,13 @@ BUILD_DIR=/root/nodrop_bpf/build \
 BUILD_DIR=/root/nodrop_bpf/build \
 TARGET_UID=1000 \
 DURATION_SEC=1 \
-  scripts/tests/hybrid_strict_helloworld_buf_smoke.sh
+  scripts/tests/nodrop_bpf_strict_helloworld_buf_smoke.sh
 ```
 
 通过时会打印类似:
 
 ```text
-PASS: strict hybrid helloworld .buf smoke verified
+PASS: strict nodrop_bpf helloworld .buf smoke verified
 event_logs=/tmp/nodrop/<pid>-<timestamp>.buf
 nodrop_log=/tmp/nodrop-strict-helloworld-smoke.<id>.log
 ```
@@ -112,7 +112,7 @@ mkdir -p /tmp/nodrop
 build/bpf_framework/nodrop \
   --live \
   --uid 1000 \
-  --hybrid-threadlet-full-enable 1 \
+  --nodrop-bpf-threadlet-enable 1 \
   --thread-ring-size-mb 8 \
   --stats-interval-sec 1
 ```
@@ -121,7 +121,7 @@ build/bpf_framework/nodrop \
 
 ```bash
 cd /root/nodrop_bpf
-build/bpf_framework/nodrop_hybrid_ctl status --json
+build/bpf_framework/nodrop_bpf_ctl status --json
 ```
 
 停止前台采集:
@@ -134,7 +134,7 @@ Ctrl+C
 
 ```bash
 pkill -INT -f '/root/nodrop_bpf/build/bpf_framework/nodrop --live' || true
-build/bpf_framework/nodrop_hybrid_ctl stop || true
+build/bpf_framework/nodrop_bpf_ctl stop || true
 ```
 
 ## 6. 直接启动目标 PID 采集
@@ -145,10 +145,10 @@ build/bpf_framework/nodrop_hybrid_ctl stop || true
 cd /root/nodrop_bpf
 
 cc -O2 -Wall -Wextra -static \
-  scripts/tests/hybrid_strict_helloworld_target.c \
+  scripts/tests/nodrop_bpf_strict_helloworld_target.c \
   -o /tmp/nodrop-helloworld-target 2>/dev/null || \
 cc -O2 -Wall -Wextra \
-  scripts/tests/hybrid_strict_helloworld_target.c \
+  scripts/tests/nodrop_bpf_strict_helloworld_target.c \
   -o /tmp/nodrop-helloworld-target
 
 setpriv --reuid 1000 --regid 1000 --init-groups \
@@ -166,15 +166,15 @@ build/bpf_framework/nodrop \
   --pid "${TARGET_PID}" \
   --uid 1000 \
   --duration-sec 1 \
-  --hybrid-threadlet-full-enable 1 \
+  --nodrop-bpf-threadlet-enable 1 \
   --stats-interval-sec 0 \
   >/tmp/nodrop-target.log 2>&1 &
 NODROP_PID=$!
 
 for i in $(seq 1 50); do
-  build/bpf_framework/nodrop_hybrid_ctl status --json
-  build/bpf_framework/nodrop_hybrid_ctl status --json | \
-    grep -q '"enabled":1.*"kfunc_ready":1.*"hybrid_full_gate":1' && break
+  build/bpf_framework/nodrop_bpf_ctl status --json
+  build/bpf_framework/nodrop_bpf_ctl status --json | \
+    grep -q '"enabled":1.*"kfunc_ready":1.*"nodrop_bpf_gate":1' && break
   sleep 0.1
 done
 
@@ -187,35 +187,35 @@ cat /tmp/nodrop-target.log
 find /tmp/nodrop -maxdepth 1 -type f -name '*.buf' -mmin -5 -ls
 ```
 
-## 7. 用 nodrop_hybrid_ctl 管理后台采集
+## 7. 用 nodrop_bpf_ctl 管理后台采集
 
-`nodrop_hybrid_ctl start` 会启动一个后台 collector，并写 state 文件。适合持续观察状态。
+`nodrop_bpf_ctl start` 会启动一个后台 collector，并写 state 文件。适合持续观察状态。
 
 ```bash
 cd /root/nodrop_bpf
 mkdir -p /tmp/nodrop /tmp/nodrop_bpf
 
-build/bpf_framework/nodrop_hybrid_ctl start \
+build/bpf_framework/nodrop_bpf_ctl start \
   --mode global \
-  --hybrid-threadlet-full 1 \
+  --nodrop-bpf-threadlet 1 \
   --nodrop-bin /root/nodrop_bpf/build/bpf_framework/nodrop \
-  --stats-file /tmp/nodrop_bpf/hybrid_stats.env \
-  --log-file /tmp/nodrop_bpf/hybrid_collector.log \
+  --stats-file /tmp/nodrop_bpf/nodrop_bpf_stats.env \
+  --log-file /tmp/nodrop_bpf/nodrop_bpf_collector.log \
   --output-dir /tmp/nodrop
 ```
 
 查看状态:
 
 ```bash
-build/bpf_framework/nodrop_hybrid_ctl status --json
-cat /tmp/nodrop_bpf/hybrid_stats.env 2>/dev/null || true
-tail -100 /tmp/nodrop_bpf/hybrid_collector.log 2>/dev/null || true
+build/bpf_framework/nodrop_bpf_ctl status --json
+cat /tmp/nodrop_bpf/nodrop_bpf_stats.env 2>/dev/null || true
+tail -100 /tmp/nodrop_bpf/nodrop_bpf_collector.log 2>/dev/null || true
 ```
 
 停止:
 
 ```bash
-build/bpf_framework/nodrop_hybrid_ctl stop
+build/bpf_framework/nodrop_bpf_ctl stop
 ```
 
 ## 8. 查看输出和错误

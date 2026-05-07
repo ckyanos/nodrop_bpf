@@ -14,25 +14,25 @@
 #include <unistd.h>
 
 #include "ioctl.h"
-#include "hybrid_abi.h"
+#include "nodrop_bpf_abi.h"
 
-#define NOD_HYBRID_DEFAULT_BPFFS_DIR "/sys/fs/bpf/nodrop_hybrid"
-#define NOD_HYBRID_DEFAULT_STATE_FILE "/tmp/nodrop_bpf/hybrid_ctl.state"
-#define NOD_HYBRID_DEFAULT_STATS_FILE "/tmp/nodrop_bpf/hybrid_stats.env"
-#define NOD_HYBRID_DEFAULT_LOG_FILE "/tmp/nodrop_bpf/hybrid_collector.log"
-#define NOD_HYBRID_DEFAULT_OUTPUT_DIR "/tmp/nodrop_bpf/user"
+#define NODROP_BPF_DEFAULT_BPFFS_DIR "/sys/fs/bpf/nodrop_bpf"
+#define NODROP_BPF_DEFAULT_STATE_FILE "/tmp/nodrop_bpf/nodrop_bpf_ctl.state"
+#define NODROP_BPF_DEFAULT_STATS_FILE "/tmp/nodrop_bpf/nodrop_bpf_stats.env"
+#define NODROP_BPF_DEFAULT_LOG_FILE "/tmp/nodrop_bpf/nodrop_bpf_collector.log"
+#define NODROP_BPF_DEFAULT_OUTPUT_DIR "/tmp/nodrop_bpf/user"
 
-struct hybrid_cli_config {
+struct ctl_config {
 	uint32_t mode;
 	uint32_t target_pid;
 	uint32_t ring_size_mb;
 	uint32_t max_channels;
 	uint32_t thread_sync_interval_ms;
 	uint32_t threadlet_mode;
-	uint32_t hybrid_threadlet_full_enable;
+	uint32_t nodrop_bpf_threadlet_enable;
 	uint32_t flags;
 	bool status_json;
-	char bpffs_dir[NOD_HYBRID_BPFFS_DIR_MAX];
+	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
 	char nodrop_bin[PATH_MAX];
 	char state_file[PATH_MAX];
 	char stats_file[PATH_MAX];
@@ -40,7 +40,7 @@ struct hybrid_cli_config {
 	char output_dir[PATH_MAX];
 };
 
-struct hybrid_state_file {
+struct ctl_state_file {
 	pid_t collector_pid;
 	uint32_t mode;
 	uint32_t target_pid;
@@ -48,15 +48,15 @@ struct hybrid_state_file {
 	uint32_t max_channels;
 	uint32_t thread_sync_interval_ms;
 	uint32_t threadlet_mode;
-	uint32_t hybrid_threadlet_full_enable;
+	uint32_t nodrop_bpf_threadlet_enable;
 	uint32_t flags;
 	char stats_file[PATH_MAX];
-	char bpffs_dir[NOD_HYBRID_BPFFS_DIR_MAX];
+	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
 	char nodrop_bin[PATH_MAX];
 	char output_dir[PATH_MAX];
 };
 
-struct hybrid_stats_file {
+struct ctl_stats_file {
 	uint64_t seen;
 	uint64_t emitted;
 	uint64_t dropped;
@@ -74,7 +74,7 @@ static void print_usage(const char *prog)
 	fprintf(stderr,
 		"Usage:\n"
 		"  %s start [--mode targeted|global] [--pid N] [--ring-size-mb N]\n"
-		"           [--max-channels N] [--thread-sync-interval-ms N] [--hybrid-threadlet-full 0|1]\n"
+		"           [--max-channels N] [--thread-sync-interval-ms N] [--nodrop-bpf-threadlet 0|1]\n"
 		"           [--bpffs-dir PATH] [--nodrop-bin PATH]\n"
 		"           [--state-file PATH] [--stats-file PATH] [--log-file PATH] [--output-dir PATH]\n"
 		"  %s stop  [--state-file PATH]\n"
@@ -165,23 +165,23 @@ static int detect_default_nodrop_bin(char *buf, size_t buf_sz)
 	return 0;
 }
 
-static void init_default_config(struct hybrid_cli_config *cfg)
+static void init_default_config(struct ctl_config *cfg)
 {
 	memset(cfg, 0, sizeof(*cfg));
-	cfg->mode = NOD_HYBRID_MODE_TARGETED;
+	cfg->mode = NODROP_BPF_MODE_TARGETED;
 	cfg->ring_size_mb = 1;
 	cfg->max_channels = 1;
 	cfg->thread_sync_interval_ms = 100;
-	cfg->threadlet_mode = NOD_HYBRID_THREADLET_MODE_FULL;
-	cfg->hybrid_threadlet_full_enable = 1;
-	cfg->flags = NOD_HYBRID_FLAG_THREADLET_FULL | NOD_HYBRID_FLAG_NO_FALLBACK |
-		     NOD_HYBRID_FLAG_NO_DUAL_WRITE;
+	cfg->threadlet_mode = NODROP_BPF_THREADLET_MODE_FULL;
+	cfg->nodrop_bpf_threadlet_enable = 1;
+	cfg->flags = NODROP_BPF_FLAG_THREADLET_FULL | NODROP_BPF_FLAG_NO_FALLBACK |
+		     NODROP_BPF_FLAG_NO_DUAL_WRITE;
 	cfg->status_json = false;
-	snprintf(cfg->bpffs_dir, sizeof(cfg->bpffs_dir), "%s", NOD_HYBRID_DEFAULT_BPFFS_DIR);
-	snprintf(cfg->state_file, sizeof(cfg->state_file), "%s", NOD_HYBRID_DEFAULT_STATE_FILE);
-	snprintf(cfg->stats_file, sizeof(cfg->stats_file), "%s", NOD_HYBRID_DEFAULT_STATS_FILE);
-	snprintf(cfg->log_file, sizeof(cfg->log_file), "%s", NOD_HYBRID_DEFAULT_LOG_FILE);
-	snprintf(cfg->output_dir, sizeof(cfg->output_dir), "%s", NOD_HYBRID_DEFAULT_OUTPUT_DIR);
+	snprintf(cfg->bpffs_dir, sizeof(cfg->bpffs_dir), "%s", NODROP_BPF_DEFAULT_BPFFS_DIR);
+	snprintf(cfg->state_file, sizeof(cfg->state_file), "%s", NODROP_BPF_DEFAULT_STATE_FILE);
+	snprintf(cfg->stats_file, sizeof(cfg->stats_file), "%s", NODROP_BPF_DEFAULT_STATS_FILE);
+	snprintf(cfg->log_file, sizeof(cfg->log_file), "%s", NODROP_BPF_DEFAULT_LOG_FILE);
+	snprintf(cfg->output_dir, sizeof(cfg->output_dir), "%s", NODROP_BPF_DEFAULT_OUTPUT_DIR);
 	(void)detect_default_nodrop_bin(cfg->nodrop_bin, sizeof(cfg->nodrop_bin));
 }
 
@@ -206,7 +206,7 @@ static void try_raise_memlock(void)
 	(void)setrlimit(RLIMIT_MEMLOCK, &rlim);
 }
 
-static int write_state_file(const char *path, const struct hybrid_state_file *state)
+static int write_state_file(const char *path, const struct ctl_state_file *state)
 {
 	FILE *fp;
 
@@ -229,7 +229,7 @@ static int write_state_file(const char *path, const struct hybrid_state_file *st
 	fprintf(fp, "max_channels=%u\n", state->max_channels);
 	fprintf(fp, "thread_sync_interval_ms=%u\n", state->thread_sync_interval_ms);
 	fprintf(fp, "threadlet_mode=%u\n", state->threadlet_mode);
-	fprintf(fp, "hybrid_threadlet_full_enable=%u\n", state->hybrid_threadlet_full_enable);
+	fprintf(fp, "nodrop_bpf_threadlet_enable=%u\n", state->nodrop_bpf_threadlet_enable);
 	fprintf(fp, "flags=%u\n", state->flags);
 	fprintf(fp, "stats_file=%s\n", state->stats_file);
 	fprintf(fp, "bpffs_dir=%s\n", state->bpffs_dir);
@@ -239,7 +239,7 @@ static int write_state_file(const char *path, const struct hybrid_state_file *st
 	return 0;
 }
 
-static int read_state_file(const char *path, struct hybrid_state_file *state)
+static int read_state_file(const char *path, struct ctl_state_file *state)
 {
 	FILE *fp;
 	char line[1024];
@@ -275,8 +275,8 @@ static int read_state_file(const char *path, struct hybrid_state_file *state)
 			state->thread_sync_interval_ms = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "threadlet_mode") == 0) {
 			state->threadlet_mode = (uint32_t)strtoul(value, NULL, 10);
-		} else if(strcmp(key, "hybrid_threadlet_full_enable") == 0) {
-			state->hybrid_threadlet_full_enable = (uint32_t)strtoul(value, NULL, 10);
+		} else if(strcmp(key, "nodrop_bpf_threadlet_enable") == 0) {
+			state->nodrop_bpf_threadlet_enable = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "flags") == 0) {
 			state->flags = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "stats_file") == 0) {
@@ -295,7 +295,7 @@ static int read_state_file(const char *path, struct hybrid_state_file *state)
 	return 0;
 }
 
-static int read_stats_file(const char *path, struct hybrid_stats_file *stats)
+static int read_stats_file(const char *path, struct ctl_stats_file *stats)
 {
 	FILE *fp;
 	char line[512];
@@ -346,15 +346,15 @@ static int read_stats_file(const char *path, struct hybrid_stats_file *stats)
 
 static int open_ioctl_fd(void)
 {
-	int fd = open(NOD_HYBRID_IOCTL_PATH, O_RDWR);
+	int fd = open(NODROP_BPF_IOCTL_PATH, O_RDWR);
 
 	if(fd < 0) {
-		fprintf(stderr, "cannot open %s: %s\n", NOD_HYBRID_IOCTL_PATH, strerror(errno));
+		fprintf(stderr, "cannot open %s: %s\n", NODROP_BPF_IOCTL_PATH, strerror(errno));
 	}
 	return fd;
 }
 
-static int parse_start_args(int argc, char **argv, struct hybrid_cli_config *cfg)
+static int parse_start_args(int argc, char **argv, struct ctl_config *cfg)
 {
 	for(int i = 2; i < argc; ++i) {
 		if(strcmp(argv[i], "--mode") == 0) {
@@ -363,9 +363,9 @@ static int parse_start_args(int argc, char **argv, struct hybrid_cli_config *cfg
 			}
 			++i;
 			if(strcmp(argv[i], "targeted") == 0) {
-				cfg->mode = NOD_HYBRID_MODE_TARGETED;
+				cfg->mode = NODROP_BPF_MODE_TARGETED;
 			} else if(strcmp(argv[i], "global") == 0) {
-				cfg->mode = NOD_HYBRID_MODE_GLOBAL;
+				cfg->mode = NODROP_BPF_MODE_GLOBAL;
 			} else {
 				return -1;
 			}
@@ -395,11 +395,11 @@ static int parse_start_args(int argc, char **argv, struct hybrid_cli_config *cfg
 				     &cfg->thread_sync_interval_ms) != 0) {
 				return -1;
 			}
-		} else if(strcmp(argv[i], "--hybrid-threadlet-full") == 0) {
+		} else if(strcmp(argv[i], "--nodrop-bpf-threadlet") == 0) {
 			if(i + 1 >= argc ||
-			   parse_u32("--hybrid-threadlet-full",
+			   parse_u32("--nodrop-bpf-threadlet",
 				     argv[++i],
-				     &cfg->hybrid_threadlet_full_enable) != 0) {
+				     &cfg->nodrop_bpf_threadlet_enable) != 0) {
 				return -1;
 			}
 		} else if(strcmp(argv[i], "--bpffs-dir") == 0) {
@@ -437,22 +437,22 @@ static int parse_start_args(int argc, char **argv, struct hybrid_cli_config *cfg
 		}
 	}
 
-	if(cfg->mode == NOD_HYBRID_MODE_TARGETED && cfg->target_pid == 0) {
+	if(cfg->mode == NODROP_BPF_MODE_TARGETED && cfg->target_pid == 0) {
 		fprintf(stderr, "--mode targeted requires --pid\n");
 		return -1;
 	}
 	if(cfg->ring_size_mb == 0 || cfg->max_channels == 0 || cfg->thread_sync_interval_ms == 0) {
 		return -1;
 	}
-	if(cfg->hybrid_threadlet_full_enable > 1) {
+	if(cfg->nodrop_bpf_threadlet_enable > 1) {
 		return -1;
 	}
-	if(cfg->hybrid_threadlet_full_enable) {
-		cfg->threadlet_mode = NOD_HYBRID_THREADLET_MODE_FULL;
-		cfg->flags |= NOD_HYBRID_FLAG_THREADLET_FULL | NOD_HYBRID_FLAG_NO_FALLBACK |
-			      NOD_HYBRID_FLAG_NO_DUAL_WRITE;
+	if(cfg->nodrop_bpf_threadlet_enable) {
+		cfg->threadlet_mode = NODROP_BPF_THREADLET_MODE_FULL;
+		cfg->flags |= NODROP_BPF_FLAG_THREADLET_FULL | NODROP_BPF_FLAG_NO_FALLBACK |
+			      NODROP_BPF_FLAG_NO_DUAL_WRITE;
 	} else {
-		cfg->threadlet_mode = NOD_HYBRID_THREADLET_MODE_NONE;
+		cfg->threadlet_mode = NODROP_BPF_THREADLET_MODE_NONE;
 		cfg->flags = 0;
 	}
 	return 0;
@@ -483,7 +483,7 @@ static int parse_state_file_arg(int argc,
 	return 0;
 }
 
-static int daemon_spawn_collector(const struct hybrid_cli_config *cfg)
+static int daemon_spawn_collector(const struct ctl_config *cfg)
 {
 	char pid_buf[32];
 	char channel_buf[32];
@@ -530,17 +530,17 @@ static int daemon_spawn_collector(const struct hybrid_cli_config *cfg)
 	args[idx++] = (char *)cfg->nodrop_bin;
 	args[idx++] = "--live";
 	args[idx++] = "--thread-isolation-enable";
-	args[idx++] = cfg->hybrid_threadlet_full_enable ? "0" : "1";
+	args[idx++] = cfg->nodrop_bpf_threadlet_enable ? "0" : "1";
 	args[idx++] = "--strict-thread-isolation-enable";
-	args[idx++] = cfg->hybrid_threadlet_full_enable ? "0" : "1";
-	args[idx++] = "--hybrid-threadlet-full-enable";
-	args[idx++] = cfg->hybrid_threadlet_full_enable ? "1" : "0";
-	if(!cfg->hybrid_threadlet_full_enable) {
+	args[idx++] = cfg->nodrop_bpf_threadlet_enable ? "0" : "1";
+	args[idx++] = "--nodrop-bpf-threadlet-enable";
+	args[idx++] = cfg->nodrop_bpf_threadlet_enable ? "1" : "0";
+	if(!cfg->nodrop_bpf_threadlet_enable) {
 		args[idx++] = "--isolation-channels";
 		args[idx++] = channel_buf;
 	}
-	args[idx++] = "--hybrid-threadlet-ioctl";
-	args[idx++] = NOD_HYBRID_IOCTL_PATH;
+	args[idx++] = "--nodrop-bpf-ioctl";
+	args[idx++] = NODROP_BPF_IOCTL_PATH;
 	args[idx++] = "--thread-ring-size-mb";
 	args[idx++] = ring_size_buf;
 	args[idx++] = "--thread-sync-interval-ms";
@@ -553,7 +553,7 @@ static int daemon_spawn_collector(const struct hybrid_cli_config *cfg)
 	args[idx++] = (char *)cfg->output_dir;
 	args[idx++] = "--format";
 	args[idx++] = "text";
-	if(cfg->mode == NOD_HYBRID_MODE_TARGETED) {
+	if(cfg->mode == NODROP_BPF_MODE_TARGETED) {
 		args[idx++] = "--pid";
 		args[idx++] = pid_buf;
 	}
@@ -563,12 +563,12 @@ static int daemon_spawn_collector(const struct hybrid_cli_config *cfg)
 	_exit(127);
 }
 
-static int do_start(const struct hybrid_cli_config *cfg)
+static int do_start(const struct ctl_config *cfg)
 {
-	struct hybrid_state_file state = {};
-	struct nod_hybrid_enable_req req = {};
-	struct nod_hybrid_status gate_status = {};
-	struct hybrid_state_file existing = {};
+	struct ctl_state_file state = {};
+	struct nodrop_bpf_enable_req req = {};
+	struct nodrop_bpf_status gate_status = {};
+	struct ctl_state_file existing = {};
 	int fd;
 	int rc;
 	int child_status;
@@ -582,7 +582,7 @@ static int do_start(const struct hybrid_cli_config *cfg)
 
 	if(read_state_file(cfg->state_file, &existing) == 0) {
 		if(pid_alive(existing.collector_pid)) {
-			printf("nodrop_hybrid_ctl already running (pid=%d)\n",
+			printf("nodrop_bpf_ctl already running (pid=%d)\n",
 			       (int)existing.collector_pid);
 			return 0;
 		}
@@ -595,7 +595,7 @@ static int do_start(const struct hybrid_cli_config *cfg)
 	}
 
 	/* Best-effort stale cleanup so start is idempotent across crashes. */
-	(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE, 0);
+	(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 	(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
 
 	memset(&req, 0, sizeof(req));
@@ -604,13 +604,13 @@ static int do_start(const struct hybrid_cli_config *cfg)
 	req.ring_size_mb = cfg->ring_size_mb;
 	req.max_channels = cfg->max_channels;
 	req.threadlet_mode = cfg->threadlet_mode;
-	req.hybrid_threadlet_full_enable = cfg->hybrid_threadlet_full_enable;
+	req.nodrop_bpf_threadlet_enable = cfg->nodrop_bpf_threadlet_enable;
 	req.flags = cfg->flags;
 	snprintf(req.bpffs_dir, sizeof(req.bpffs_dir), "%s", cfg->bpffs_dir);
 
-	rc = ioctl(fd, NOD_IOCTL_HYBRID_ENABLE, &req);
+	rc = ioctl(fd, NOD_IOCTL_NODROP_BPF_ENABLE, &req);
 	if(rc != 0) {
-		fprintf(stderr, "HYBRID_ENABLE failed: %s\n", strerror(errno));
+		fprintf(stderr, "NODROP_BPF_ENABLE failed: %s\n", strerror(errno));
 		close(fd);
 		return 1;
 	}
@@ -618,7 +618,7 @@ static int do_start(const struct hybrid_cli_config *cfg)
 	rc = ioctl(fd, NOD_IOCTL_START_RECORDING, 0);
 	if(rc != 0) {
 		fprintf(stderr, "START_RECORDING failed: %s\n", strerror(errno));
-		(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE, 0);
+		(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 		close(fd);
 		return 1;
 	}
@@ -634,7 +634,7 @@ static int do_start(const struct hybrid_cli_config *cfg)
 	if(collector_pid < 0) {
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE, 0);
+			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
 			close(fd);
 		}
@@ -654,27 +654,27 @@ static int do_start(const struct hybrid_cli_config *cfg)
 	if(wr == collector_pid || !pid_alive(collector_pid)) {
 		bool target_gone = false;
 		int qfd = -1;
-		struct nod_hybrid_status quick_status = {};
+		struct nodrop_bpf_status quick_status = {};
 
-		if(cfg->mode == NOD_HYBRID_MODE_TARGETED &&
+		if(cfg->mode == NODROP_BPF_MODE_TARGETED &&
 		   cfg->target_pid > 0 &&
 		   !pid_alive((pid_t)cfg->target_pid)) {
 			target_gone = true;
 		}
 		qfd = open_ioctl_fd();
 		if(qfd >= 0) {
-			(void)ioctl(qfd, NOD_IOCTL_HYBRID_QUERY, &quick_status);
+			(void)ioctl(qfd, NOD_IOCTL_NODROP_BPF_QUERY, &quick_status);
 			close(qfd);
 		}
 		if(target_gone) {
 			fd = open_ioctl_fd();
 			if(fd >= 0) {
-				(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE, 0);
+				(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 				(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
 				close(fd);
 			}
 			(void)unlink(cfg->state_file);
-			printf("nodrop_hybrid_ctl start completed: target pid=%u exited quickly "
+			printf("nodrop_bpf_ctl start completed: target pid=%u exited quickly "
 			       "(seen=%llu emitted=%llu dropped=%llu), runtime cleaned up\n",
 			       cfg->target_pid,
 			       (unsigned long long)quick_status.seen,
@@ -709,7 +709,7 @@ static int do_start(const struct hybrid_cli_config *cfg)
 		}
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE, 0);
+			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
 			close(fd);
 		}
@@ -717,25 +717,25 @@ static int do_start(const struct hybrid_cli_config *cfg)
 	}
 	fd = open_ioctl_fd();
 	if(fd >= 0) {
-		if(ioctl(fd, NOD_IOCTL_HYBRID_QUERY, &gate_status) != 0) {
-			fprintf(stderr, "HYBRID_QUERY failed after start: %s\n", strerror(errno));
+		if(ioctl(fd, NOD_IOCTL_NODROP_BPF_QUERY, &gate_status) != 0) {
+			fprintf(stderr, "NODROP_BPF_QUERY failed after start: %s\n", strerror(errno));
 		}
 		close(fd);
 	}
-	if(cfg->hybrid_threadlet_full_enable &&
-	   (!gate_status.hybrid_full_gate || gate_status.dual_write_detected ||
-	    gate_status.runtime_state != NOD_HYBRID_RUNTIME_RECORDING ||
+	if(cfg->nodrop_bpf_threadlet_enable &&
+	   (!gate_status.nodrop_bpf_gate || gate_status.dual_write_detected ||
+	    gate_status.runtime_state != NODROP_BPF_RUNTIME_RECORDING ||
 	    gate_status.invariant_violation != 0U)) {
 		fprintf(stderr,
-			"hybrid full gate check failed (hybrid_full_gate=%u dual_write_detected=%u runtime_state=%u invariant_violation=%u)\n",
-			gate_status.hybrid_full_gate,
+			"nodrop_bpf gate check failed (nodrop_bpf_gate=%u dual_write_detected=%u runtime_state=%u invariant_violation=%u)\n",
+			gate_status.nodrop_bpf_gate,
 			gate_status.dual_write_detected,
 			gate_status.runtime_state,
 			gate_status.invariant_violation);
 		(void)kill(collector_pid, SIGTERM);
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE, 0);
+			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
 			close(fd);
 		}
@@ -746,7 +746,7 @@ static int do_start(const struct hybrid_cli_config *cfg)
 		(void)kill(collector_pid, SIGTERM);
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE, 0);
+			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
 			close(fd);
 		}
@@ -760,7 +760,7 @@ static int do_start(const struct hybrid_cli_config *cfg)
 	state.max_channels = cfg->max_channels;
 	state.thread_sync_interval_ms = cfg->thread_sync_interval_ms;
 	state.threadlet_mode = cfg->threadlet_mode;
-	state.hybrid_threadlet_full_enable = cfg->hybrid_threadlet_full_enable;
+	state.nodrop_bpf_threadlet_enable = cfg->nodrop_bpf_threadlet_enable;
 	state.flags = cfg->flags;
 	snprintf(state.stats_file, sizeof(state.stats_file), "%s", cfg->stats_file);
 	snprintf(state.bpffs_dir, sizeof(state.bpffs_dir), "%s", cfg->bpffs_dir);
@@ -771,31 +771,31 @@ static int do_start(const struct hybrid_cli_config *cfg)
 		(void)kill(collector_pid, SIGTERM);
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE, 0);
+			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
 			close(fd);
 		}
 		return 1;
 	}
 
-	printf("nodrop_hybrid_ctl started: mode=%s target_pid=%u collector_pid=%d hybrid_threadlet_full=%u\n",
-	       cfg->mode == NOD_HYBRID_MODE_GLOBAL ? "global" : "targeted",
+	printf("nodrop_bpf_ctl started: mode=%s target_pid=%u collector_pid=%d nodrop_bpf_threadlet=%u\n",
+	       cfg->mode == NODROP_BPF_MODE_GLOBAL ? "global" : "targeted",
 	       cfg->target_pid,
 	       (int)collector_pid,
-	       cfg->hybrid_threadlet_full_enable);
+	       cfg->nodrop_bpf_threadlet_enable);
 	return 0;
 }
 
 static int do_stop(const char *state_file)
 {
-	struct hybrid_state_file state = {};
+	struct ctl_state_file state = {};
 	int status = 0;
 	int fd;
 
 	fd = open_ioctl_fd();
 	if(fd >= 0) {
 		/* Stop inject first, then stop recording. */
-		(void)ioctl(fd, NOD_IOCTL_HYBRID_DISABLE, 0);
+		(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 		(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
 		close(fd);
 	}
@@ -816,15 +816,15 @@ static int do_stop(const char *state_file)
 	}
 
 	(void)unlink(state_file);
-	printf("nodrop_hybrid_ctl stopped\n");
+	printf("nodrop_bpf_ctl stopped\n");
 	return 0;
 }
 
 static int do_status(const char *state_file, bool as_json)
 {
-	struct hybrid_state_file state = {};
-	struct hybrid_stats_file stats = {};
-	struct nod_hybrid_status kstatus = {};
+	struct ctl_state_file state = {};
+	struct ctl_stats_file stats = {};
+	struct nodrop_bpf_status kstatus = {};
 	unsigned long long out_active_threads;
 	unsigned long long out_seen;
 	unsigned long long out_emitted;
@@ -860,8 +860,8 @@ static int do_status(const char *state_file, bool as_json)
 
 	fd = open_ioctl_fd();
 	if(fd >= 0) {
-		if(ioctl(fd, NOD_IOCTL_HYBRID_QUERY, &kstatus) != 0) {
-			fprintf(stderr, "HYBRID_QUERY failed: %s\n", strerror(errno));
+		if(ioctl(fd, NOD_IOCTL_NODROP_BPF_QUERY, &kstatus) != 0) {
+			fprintf(stderr, "NODROP_BPF_QUERY failed: %s\n", strerror(errno));
 		}
 		close(fd);
 	}
@@ -871,7 +871,7 @@ static int do_status(const char *state_file, bool as_json)
 		out_threadlet_seen = (unsigned long long)kstatus.seen;
 		out_threadlet_emitted = (unsigned long long)kstatus.emitted;
 		out_threadlet_dropped = (unsigned long long)kstatus.dropped_total;
-		if(kstatus.hybrid_threadlet_full_enable && out_threadlet_seen > 0) {
+		if(kstatus.nodrop_bpf_threadlet_enable && out_threadlet_seen > 0) {
 			out_ebpf_seen = out_threadlet_seen;
 			out_ebpf_emitted = out_threadlet_emitted;
 			out_ebpf_dropped = out_threadlet_dropped;
@@ -884,9 +884,9 @@ static int do_status(const char *state_file, bool as_json)
 			       "\"threadlet_seen\":%llu,\"threadlet_emitted\":%llu,\"threadlet_dropped\":%llu,"
 			       "\"dropped_ring_full\":%llu,\"dropped_not_ready\":%llu,"
 			       "\"skipped\":%llu,\"isolated\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
-			       "\"threadlet_mode\":%u,\"hybrid_threadlet_full_enable\":%u,\"kfunc_ready\":%u,"
+			       "\"threadlet_mode\":%u,\"nodrop_bpf_threadlet_enable\":%u,\"kfunc_ready\":%u,"
 			       "\"threadlet_ready\":%u,\"collector_alive\":%u,\"threadlet_active_threads\":%u,"
-			       "\"dual_write_detected\":%u,\"hybrid_full_gate\":%u,"
+			       "\"dual_write_detected\":%u,\"nodrop_bpf_gate\":%u,"
 			       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
 			       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
 			       "\"last_error_code\":%d,\"invariant_violation\":%u,"
@@ -912,13 +912,13 @@ static int do_status(const char *state_file, bool as_json)
 			       (unsigned long long)kstatus.attach_ok,
 			       (unsigned long long)kstatus.attach_fail,
 			       kstatus.threadlet_mode,
-			       kstatus.hybrid_threadlet_full_enable,
+			       kstatus.nodrop_bpf_threadlet_enable,
 			       kstatus.kfunc_ready,
 			       kstatus.threadlet_ready,
 			       collector_alive,
 			       kstatus.threadlet_active_threads,
 			       kstatus.dual_write_detected,
-			       kstatus.hybrid_full_gate,
+			       kstatus.nodrop_bpf_gate,
 			       (unsigned long long)kstatus.flush_event_exit,
 			       (unsigned long long)kstatus.flush_process_exit,
 			       (unsigned long long)kstatus.flush_stop,
@@ -927,7 +927,7 @@ static int do_status(const char *state_file, bool as_json)
 			       kstatus.invariant_violation,
 			       note);
 		} else {
-			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu threadlet_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu threadlet_mode=%u nodrop_bpf_threadlet=%u kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
 			       status_label,
 			       kstatus.enabled,
 			       kstatus.mode,
@@ -943,13 +943,13 @@ static int do_status(const char *state_file, bool as_json)
 			       (unsigned long long)kstatus.attach_ok,
 			       (unsigned long long)kstatus.attach_fail,
 			       kstatus.threadlet_mode,
-			       kstatus.hybrid_threadlet_full_enable,
+			       kstatus.nodrop_bpf_threadlet_enable,
 			       kstatus.kfunc_ready,
 			       kstatus.threadlet_ready,
 			       collector_alive,
 			       kstatus.threadlet_active_threads,
 			       kstatus.dual_write_detected,
-			       kstatus.hybrid_full_gate,
+			       kstatus.nodrop_bpf_gate,
 			       (unsigned long long)kstatus.flush_event_exit,
 			       (unsigned long long)kstatus.flush_process_exit,
 			       (unsigned long long)kstatus.flush_stop,
@@ -962,16 +962,16 @@ static int do_status(const char *state_file, bool as_json)
 	}
 
 	if(!collector_alive) {
-		if(state.mode == NOD_HYBRID_MODE_TARGETED && !target_alive) {
+		if(state.mode == NODROP_BPF_MODE_TARGETED && !target_alive) {
 			note = "target_exited";
 			status_label = "target-exited";
 		} else {
 			note = "collector_dead";
 			status_label = "collector-dead";
 		}
-	} else if(!has_stats && !kstatus.hybrid_threadlet_full_enable) {
+	} else if(!has_stats && !kstatus.nodrop_bpf_threadlet_enable) {
 		note = "stats_unavailable";
-	} else if(!has_stats && kstatus.hybrid_threadlet_full_enable) {
+	} else if(!has_stats && kstatus.nodrop_bpf_threadlet_enable) {
 		note = "ok_threadlet_full";
 	}
 
@@ -993,14 +993,14 @@ static int do_status(const char *state_file, bool as_json)
 		out_ebpf_emitted = (unsigned long long)stats.emitted;
 		out_ebpf_dropped = (unsigned long long)stats.dropped;
 	}
-	if(out_ebpf_seen == 0 && kstatus.hybrid_threadlet_full_enable && out_threadlet_seen > 0) {
+	if(out_ebpf_seen == 0 && kstatus.nodrop_bpf_threadlet_enable && out_threadlet_seen > 0) {
 		/* In full threadlet mode, use threadlet counters as eBPF source-seen proxy. */
 		out_ebpf_seen = out_threadlet_seen;
 		out_ebpf_emitted = out_threadlet_emitted;
 		out_ebpf_dropped = out_threadlet_dropped;
 	}
 
-	if(out_seen == 0 && has_stats && !kstatus.hybrid_threadlet_full_enable) {
+	if(out_seen == 0 && has_stats && !kstatus.nodrop_bpf_threadlet_enable) {
 		out_active_threads = stats.active_threads;
 		out_seen = stats.seen;
 		out_emitted = stats.emitted;
@@ -1020,9 +1020,9 @@ static int do_status(const char *state_file, bool as_json)
 		       "\"threadlet_seen\":%llu,\"threadlet_emitted\":%llu,\"threadlet_dropped\":%llu,"
 		       "\"dropped_ring_full\":%llu,\"dropped_not_ready\":%llu,"
 		       "\"skipped\":%llu,\"isolated\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
-		       "\"threadlet_mode\":%u,\"hybrid_threadlet_full_enable\":%u,\"kfunc_ready\":%u,"
+		       "\"threadlet_mode\":%u,\"nodrop_bpf_threadlet_enable\":%u,\"kfunc_ready\":%u,"
 		       "\"threadlet_ready\":%u,\"collector_alive\":%u,\"threadlet_active_threads\":%u,"
-		       "\"dual_write_detected\":%u,\"hybrid_full_gate\":%u,"
+		       "\"dual_write_detected\":%u,\"nodrop_bpf_gate\":%u,"
 		       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
 		       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
 		       "\"last_error_code\":%d,\"invariant_violation\":%u,"
@@ -1049,13 +1049,13 @@ static int do_status(const char *state_file, bool as_json)
 		       out_attach_ok,
 		       out_attach_fail,
 		       kstatus.threadlet_mode,
-		       kstatus.hybrid_threadlet_full_enable,
+		       kstatus.nodrop_bpf_threadlet_enable,
 		       kstatus.kfunc_ready,
 		       kstatus.threadlet_ready,
 		       collector_alive,
 		       kstatus.threadlet_active_threads,
 		       kstatus.dual_write_detected,
-		       kstatus.hybrid_full_gate,
+		       kstatus.nodrop_bpf_gate,
 		       (unsigned long long)kstatus.flush_event_exit,
 		       (unsigned long long)kstatus.flush_process_exit,
 		       (unsigned long long)kstatus.flush_stop,
@@ -1064,7 +1064,7 @@ static int do_status(const char *state_file, bool as_json)
 		       kstatus.invariant_violation,
 		       note);
 	} else {
-		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu threadlet_mode=%u hybrid_threadlet_full=%u kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u hybrid_full_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu threadlet_mode=%u nodrop_bpf_threadlet=%u kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
 		       status_label,
 		       kstatus.enabled,
 		       state.mode,
@@ -1087,13 +1087,13 @@ static int do_status(const char *state_file, bool as_json)
 		       out_attach_ok,
 		       out_attach_fail,
 		       kstatus.threadlet_mode,
-		       kstatus.hybrid_threadlet_full_enable,
+		       kstatus.nodrop_bpf_threadlet_enable,
 		       kstatus.kfunc_ready,
 		       kstatus.threadlet_ready,
 		       collector_alive,
 		       kstatus.threadlet_active_threads,
 		       kstatus.dual_write_detected,
-		       kstatus.hybrid_full_gate,
+		       kstatus.nodrop_bpf_gate,
 		       (unsigned long long)kstatus.flush_event_exit,
 		       (unsigned long long)kstatus.flush_process_exit,
 		       (unsigned long long)kstatus.flush_stop,
@@ -1107,7 +1107,7 @@ static int do_status(const char *state_file, bool as_json)
 
 int main(int argc, char **argv)
 {
-	struct hybrid_cli_config cfg;
+	struct ctl_config cfg;
 	char state_file[PATH_MAX];
 
 	if(argc < 2) {
@@ -1116,7 +1116,7 @@ int main(int argc, char **argv)
 	}
 
 	init_default_config(&cfg);
-	snprintf(state_file, sizeof(state_file), "%s", NOD_HYBRID_DEFAULT_STATE_FILE);
+	snprintf(state_file, sizeof(state_file), "%s", NODROP_BPF_DEFAULT_STATE_FILE);
 
 	if(strcmp(argv[1], "start") == 0) {
 		if(parse_start_args(argc, argv, &cfg) != 0) {

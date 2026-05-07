@@ -13,7 +13,7 @@ ACTIVE = REPO / "bpf/kernel/nodrop_bpf_active_fillers.h"
 FILLER_IDS = REPO / "bpf/kernel/nodrop_bpf_tables/filler_ids.h"
 USER = REPO / "bpf/user/nodrop.c"
 SYSCALL_TABLE = REPO / "bpf/kernel/syscall_table.h"
-THREADLET = REPO / "bpf/lkm/kmodule/nod_bpf_threadlet.c"
+THREADLET = REPO / "bpf/lkm/kmodule/threadlet.c"
 NODROP_FILLERS_H = NODROP_ROOT / "kmodule/fillers.h"
 NODROP_FILLERS_C = NODROP_ROOT / "kmodule/fillers.c"
 NODROP_FILLERS_TABLE = NODROP_ROOT / "kmodule/fillers_table.c"
@@ -21,7 +21,6 @@ BAD_PATTERNS = (
     "ringbuf__",
     "auxmap__",
     "nod_bpf_emit_event_data(",
-    "nod_bpf_emit_hybrid_kfunc(",
     "nod_bpf_fill_header(",
     "proc_misc",
     '"impl/',
@@ -225,7 +224,7 @@ def main() -> int:
 
     threadlet_text = THREADLET.read_text()
     submit_raw = re.search(
-        r"int\s+nod_bpf_threadlet_submit_raw\s*\([^)]*\)\s*\{(?P<body>.*?)\n\}",
+        r"int\s+threadlet_submit_raw\s*\([^)]*\)\s*\{(?P<body>.*?)\n\}",
         threadlet_text,
         re.S,
     )

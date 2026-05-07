@@ -19,7 +19,7 @@ extern const volatile unsigned int thread_bucket_count;
 extern const volatile unsigned int thread_bucket_budget_events;
 extern const volatile unsigned int isolation_channels;
 extern const volatile unsigned int strict_thread_isolation_enable;
-extern const volatile unsigned int hybrid_threadlet_full_enable;
+extern const volatile unsigned int nodrop_bpf_threadlet_enable;
 extern const volatile unsigned long long thread_window_ns;
 
 static __always_inline uint32_t nod_bpf_pid(void)

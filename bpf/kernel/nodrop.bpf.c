@@ -28,8 +28,8 @@ const volatile uint32_t thread_bucket_budget_events =
 	NOD_BPF_DEFAULT_THREAD_BUCKET_BUDGET_EVENTS;
 const volatile uint32_t isolation_channels = NOD_BPF_DEFAULT_ISOLATION_CHANNELS;
 const volatile uint32_t strict_thread_isolation_enable = 0;
-const volatile uint32_t hybrid_threadlet_full_enable =
-	NOD_BPF_DEFAULT_HYBRID_THREADLET_FULL_ENABLE;
+const volatile uint32_t nodrop_bpf_threadlet_enable =
+	NOD_BPF_DEFAULT_NODROP_BPF_THREADLET_ENABLE;
 const volatile uint64_t thread_window_ns = NOD_BPF_DEFAULT_THREAD_WINDOW_NS;
 
 static __always_inline void nod_bpf_cleanup_autofill_state(struct nod_bpf_syscall_dispatch *dispatch)
@@ -117,11 +117,11 @@ int BPF_PROG(handle_sys_enter, struct pt_regs *regs, long id)
 		return 0;
 	}
 
-	if(hybrid_threadlet_full_enable) {
+	if(nodrop_bpf_threadlet_enable) {
 		uint32_t tid = nod_bpf_tid();
 		uint8_t armed = 1;
 
-		bpf_map_update_elem(&hybrid_armed_tids, &tid, &armed, BPF_ANY);
+		bpf_map_update_elem(&nodrop_bpf_armed_tids, &tid, &armed, BPF_ANY);
 	}
 
 	args->unused = 0;
@@ -156,9 +156,9 @@ int BPF_PROG(handle_sys_exit, struct pt_regs *regs, long ret)
 		return 0;
 	}
 
-	if(hybrid_threadlet_full_enable) {
+	if(nodrop_bpf_threadlet_enable) {
 		uint32_t tid = nod_bpf_tid();
-		uint8_t *armed = bpf_map_lookup_elem(&hybrid_armed_tids, &tid);
+		uint8_t *armed = bpf_map_lookup_elem(&nodrop_bpf_armed_tids, &tid);
 
 		if(!armed) {
 			return 0;

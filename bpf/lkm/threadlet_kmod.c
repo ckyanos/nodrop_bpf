@@ -108,9 +108,9 @@ static enum nod_threadlet_result nod_threadlet_copy_raw_event(struct nod_proc_in
 	if(force_flush) {
 		load_rc = nod_load_monitor(p);
 		if(load_rc == NOD_SUCCESS_LOAD || load_rc == NOD_SUCCESS) {
-			nod_hybrid_note_attach_ok();
+			nodrop_bpf_note_attach_ok();
 		} else if(load_rc < 0) {
-			nod_hybrid_note_attach_fail();
+			nodrop_bpf_note_attach_fail();
 		}
 	}
 
@@ -134,25 +134,25 @@ enum nod_threadlet_result nod_threadlet_submit(const void *evt_ptr,
 	struct nod_proc_info *p;
 	enum nod_threadlet_result result;
 
-	if(!nod_hybrid_threadlet_full_enabled()) {
+	if(!nodrop_bpf_threadlet_full_enabled()) {
 		return NOD_THREADLET_SKIPPED;
 	}
 
-	if(!nod_hybrid_should_trace_task(current)) {
+	if(!nodrop_bpf_should_trace_task(current)) {
 		return NOD_THREADLET_ISOLATED;
 	}
 
 	p = nod_threadlet_get_or_create_current();
 	if(!p) {
 		result = NOD_THREADLET_DROP_NOT_READY;
-		nod_hybrid_note_threadlet_seen();
-		nod_hybrid_note_threadlet_outcome(result);
+		nodrop_bpf_note_threadlet_seen();
+		nodrop_bpf_note_threadlet_outcome(result);
 		return result;
 	}
 
-	nod_hybrid_note_threadlet_seen();
+	nodrop_bpf_note_threadlet_seen();
 	result = nod_threadlet_copy_raw_event(p, evt_ptr, evt_len, flags);
-	nod_hybrid_note_threadlet_outcome(result);
+	nodrop_bpf_note_threadlet_outcome(result);
 	return result;
 }
 
@@ -166,11 +166,11 @@ enum nod_threadlet_result nod_threadlet_submit_syscall(struct nod_proc_info *p,
 
 	(void)flags;
 
-	if(!nod_hybrid_threadlet_full_enabled()) {
+	if(!nodrop_bpf_threadlet_full_enabled()) {
 		return NOD_THREADLET_SKIPPED;
 	}
 
-	if(!nod_hybrid_should_trace_task(current)) {
+	if(!nodrop_bpf_should_trace_task(current)) {
 		return NOD_THREADLET_ISOLATED;
 	}
 
@@ -182,16 +182,16 @@ enum nod_threadlet_result nod_threadlet_submit_syscall(struct nod_proc_info *p,
 		p = nod_threadlet_get_or_create_current();
 		if(!p) {
 			result = NOD_THREADLET_DROP_NOT_READY;
-			nod_hybrid_note_threadlet_seen();
-			nod_hybrid_note_threadlet_outcome(result);
+			nodrop_bpf_note_threadlet_seen();
+			nodrop_bpf_note_threadlet_outcome(result);
 			return result;
 		}
 	}
 
-	nod_hybrid_note_threadlet_seen();
+	nodrop_bpf_note_threadlet_seen();
 	rc = record_one_event(p, type, event_data);
 	result = nod_threadlet_map_submit_rc(rc);
-	nod_hybrid_note_threadlet_outcome(result);
+	nodrop_bpf_note_threadlet_outcome(result);
 	return result;
 }
 
@@ -202,7 +202,7 @@ int nod_threadlet_flush_current(nod_threadlet_u32 reason)
 
 	(void)reason;
 
-	if(!nod_hybrid_threadlet_full_enabled()) {
+	if(!nodrop_bpf_threadlet_full_enabled()) {
 		return 0;
 	}
 
@@ -211,7 +211,7 @@ int nod_threadlet_flush_current(nod_threadlet_u32 reason)
 		return -ENOENT;
 	}
 
-	if(!nod_hybrid_should_trace_task(current)) {
+	if(!nodrop_bpf_should_trace_task(current)) {
 		return 0;
 	}
 
@@ -221,11 +221,11 @@ int nod_threadlet_flush_current(nod_threadlet_u32 reason)
 
 	rc = nod_load_monitor(p);
 	if(rc == NOD_SUCCESS_LOAD || rc == NOD_SUCCESS) {
-		nod_hybrid_note_attach_ok();
+		nodrop_bpf_note_attach_ok();
 		return 0;
 	}
 	if(rc < 0) {
-		nod_hybrid_note_attach_fail();
+		nodrop_bpf_note_attach_fail();
 	}
 	return rc;
 }

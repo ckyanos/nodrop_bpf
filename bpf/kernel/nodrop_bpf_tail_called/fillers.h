@@ -6028,7 +6028,7 @@ static __always_inline int nod_bpf_read_socklen_from_user(unsigned long long add
 static __always_inline int nod_bpf_emit_net_zero_arg_event(struct nod_bpf_scratch *scratch,
 							   unsigned short event_type)
 {
-#ifdef NOD_BPF_HAVE_HYBRID_KFUNC
+#ifdef NOD_BPF_HAVE_NODROP_BPF_KFUNC
 	int rc;
 
 	(void)scratch;

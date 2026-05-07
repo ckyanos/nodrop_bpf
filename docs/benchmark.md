@@ -3,7 +3,7 @@
 本文档给出可直接复制的 benchmark 命令。默认只跑 I/O 和 Redis 两类 workload，并比较四种模式:
 
 ```text
-nodrop-ebpf-hybrid
+nodrop-ebpf-nodrop_bpf
 sysdig-kmod
 sysdig-bpf
 sysdig-modern-bpf
@@ -13,7 +13,7 @@ sysdig-modern-bpf
 
 - 每一轮都做落盘验证。
 - 每个小阶段结束后检查磁盘并删除大事件文件。
-- 不把 `nodrop_hybrid` 当作 benchmark cleanup 反复卸载；只在未加载时插入。
+- 不把 `nodrop_bpf` 当作 benchmark cleanup 反复卸载；只在未加载时插入。
 - Sysdig 的 `scap` 模块属于 sysdig 自己的 collector，可按 sysdig 流程插入/卸载。
 - 每轮结束都检查 `dmesg`。
 
@@ -31,8 +31,8 @@ export SINSP=/root/sysdig/build-nodrop-bench/libsinsp/examples/sinsp-example
 export SCAP_KO=/root/sysdig/build-nodrop-bench/driver/scap.ko
 export BPF_PROBE=/root/sysdig/build-nodrop-bench/driver/bpf/probe.o
 export NODROP=/root/nodrop_bpf/build/bpf_framework/nodrop
-export NODROP_CTL=/root/nodrop_bpf/build/bpf_framework/nodrop_hybrid_ctl
-export NODROP_KO=/root/nodrop_bpf/build/bpf_framework/lkm_kmodule/src/nodrop_hybrid.ko
+export NODROP_CTL=/root/nodrop_bpf/build/bpf_framework/nodrop_bpf_ctl
+export NODROP_KO=/root/nodrop_bpf/build/bpf_framework/lkm_kmodule/src/nodrop_bpf.ko
 export REDIS_SERVER=/root/nodrop_bpf/benchmark/redis/redis_/src/redis-server
 export REDIS_BENCH=/root/nodrop_bpf/benchmark/redis/redis_/src/redis-benchmark
 export BENCH_ROOT=/root/nodrop_bpf/bench/manual_$(date +%Y%m%d_%H%M%S)
@@ -47,15 +47,15 @@ cd "${REPO}"
 
 cmake --build build --target monitor -j"$(nproc)"
 cmake --build build --target bpf -j"$(nproc)"
-cmake --build build --target nodrop_hybrid_kmodule -j"$(nproc)"
-cmake --build build --target nodrop_hybrid_ctl -j"$(nproc)"
+cmake --build build --target nodrop_bpf_kmodule -j"$(nproc)"
+cmake --build build --target nodrop_bpf_ctl -j"$(nproc)"
 ```
 
-加载 NoDrop hybrid 模块。只在未加载时插入:
+加载 NoDrop nodrop_bpf 模块。只在未加载时插入:
 
 ```bash
-lsmod | awk '{print $1}' | grep -qx nodrop_hybrid || insmod "${NODROP_KO}"
-lsmod | rg '^nodrop_hybrid|^Module'
+lsmod | awk '{print $1}' | grep -qx nodrop_bpf || insmod "${NODROP_KO}"
+lsmod | rg '^nodrop_bpf|^Module'
 ```
 
 ## 3. 构建 Sysdig
@@ -127,7 +127,7 @@ dmesg --ctime | tail -120
 BUILD_DIR=/root/nodrop_bpf/build \
 TARGET_UID=1000 \
 DURATION_SEC=1 \
-  scripts/tests/hybrid_strict_helloworld_buf_smoke.sh
+  scripts/tests/nodrop_bpf_strict_helloworld_buf_smoke.sh
 ```
 
 ## 6. Workload 命令
@@ -164,7 +164,7 @@ pkill -x redis-server 2>/dev/null || true
 
 ```bash
 export STAGE=io
-export MODE=nodrop-ebpf-hybrid
+export MODE=nodrop-ebpf-nodrop_bpf
 export OUT="${BENCH_ROOT}/${STAGE}/${MODE}"
 mkdir -p "${OUT}" /tmp/nodrop
 
@@ -175,7 +175,7 @@ touch "${OUT}/marker"
   --live \
   --uid 1000 \
   --duration-sec 8 \
-  --hybrid-threadlet-full-enable 1 \
+  --nodrop-bpf-threadlet-enable 1 \
   --thread-ring-size-mb 8 \
   --stats-interval-sec 0 \
   >"${OUT}/collector.stdout.log" 2>"${OUT}/collector.stderr.log" &
@@ -205,7 +205,7 @@ df -h /root /tmp >"${OUT}/df.after_cleanup.log"
 
 ```bash
 export STAGE=redis
-export MODE=nodrop-ebpf-hybrid
+export MODE=nodrop-ebpf-nodrop_bpf
 export OUT="${BENCH_ROOT}/${STAGE}/${MODE}"
 mkdir -p "${OUT}" /tmp/nodrop
 
@@ -217,7 +217,7 @@ pkill -x redis-server 2>/dev/null || true
   --live \
   --uid 1000 \
   --duration-sec 12 \
-  --hybrid-threadlet-full-enable 1 \
+  --nodrop-bpf-threadlet-enable 1 \
   --thread-ring-size-mb 8 \
   --stats-interval-sec 0 \
   >"${OUT}/collector.stdout.log" 2>"${OUT}/collector.stderr.log" &
@@ -416,4 +416,4 @@ rmmod sysdig_probe 2>/dev/null || true
 df -h /root /tmp
 ```
 
-不要在默认 benchmark cleanup 中卸载 `nodrop_hybrid`。只有明确进入维护窗口并确认不在采集时，才考虑卸载 NoDrop hybrid 模块。
+不要在默认 benchmark cleanup 中卸载 `nodrop_bpf`。只有明确进入维护窗口并确认不在采集时，才考虑卸载 NoDrop nodrop_bpf 模块。
