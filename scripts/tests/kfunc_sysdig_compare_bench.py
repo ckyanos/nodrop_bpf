@@ -952,12 +952,12 @@ def main():
         type=Path,
         default=Path("/root/sysdig/build-nodrop-bench/driver/bpf/probe.o"),
     )
-    parser.add_argument("--nodrop-bin", type=Path, default=repo / "build/bpf_framework/nodrop")
-    parser.add_argument("--nodrop-hybrid-ctl", type=Path, default=repo / "build/bpf_framework/nodrop_bpf_ctl")
+    parser.add_argument("--nodrop-bin", type=Path, default=repo / "build/nodrop")
+    parser.add_argument("--nodrop-hybrid-ctl", type=Path, default=repo / "build/nodrop_bpf_ctl")
     parser.add_argument(
         "--nodrop-hybrid-ko",
         type=Path,
-        default=repo / "build/bpf_framework/lkm_kmodule/src/nodrop_bpf.ko",
+        default=repo / "build/lkm_kmodule/src/nodrop_bpf.ko",
     )
     parser.add_argument("--hybrid-status-settle-sec", type=float, default=2.0)
     parser.add_argument(

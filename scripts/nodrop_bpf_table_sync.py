@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 NODROP_ROOT = Path("/root/test/NoDrop")
-OUT_DIR = Path("bpf/kernel/nodrop_bpf_tables")
+OUT_DIR = Path("kernel/nodrop_bpf_tables")
 MAX_PARAMS = 32
 MAX_AUTOFILL = 8
 

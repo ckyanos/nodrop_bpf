@@ -3,9 +3,9 @@ set(DRAW_SOURCES
         draw.cpp
         matplotlibcpp.h
         ${PROJECT_SOURCE_DIR}/include/events.h
-        ${PROJECT_SOURCE_DIR}/kmodule/tables/dynamic_params_table.c
-        ${PROJECT_SOURCE_DIR}/kmodule/tables/flags_table.c
-        ${PROJECT_SOURCE_DIR}/kmodule/tables/events_table.c)
+        ${PROJECT_SOURCE_DIR}/tables/dynamic_params_table.c
+        ${PROJECT_SOURCE_DIR}/tables/flags_table.c
+        ${PROJECT_SOURCE_DIR}/tables/events_table.c)
 set(COMMON_CFLAGS "-fPIC -std=c++11")
 set(COMMON_LDFLAGS "-fpic")
 

@@ -19,9 +19,9 @@ export BUILD=/root/nodrop_bpf/build
 export SYS=/root/sysdig
 export SYSBUILD=/root/sysdig/build-nodrop-bench
 
-export NODROP=/root/nodrop_bpf/build/bpf_framework/nodrop
-export NODROP_CTL=/root/nodrop_bpf/build/bpf_framework/nodrop_bpf_ctl
-export NODROP_KO=/root/nodrop_bpf/build/bpf_framework/lkm_kmodule/src/nodrop_bpf.ko
+export NODROP=/root/nodrop_bpf/build/nodrop
+export NODROP_CTL=/root/nodrop_bpf/build/nodrop_bpf_ctl
+export NODROP_KO=/root/nodrop_bpf/build/lkm_kmodule/src/nodrop_bpf.ko
 
 export SINSP=/root/sysdig/build-nodrop-bench/libsinsp/examples/sinsp-example
 export SCAP_OPEN=/root/sysdig/build-nodrop-bench/libscap/examples/01-open/scap-open

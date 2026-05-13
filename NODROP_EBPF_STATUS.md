@@ -7,7 +7,7 @@
 - 不糊弄: 表、filler、测试、文档必须对应真实 active path。不能用假表、占位 filler、空初始化或自造结构冒充完成。
 - 不生造结构: filler、tail-called、event table 的设计只能参考 NoDrop kmod 和 Sysdig BPF。没有参考依据的结构不得进入 active path。
 - 不绕过问题: 多线程、exit/restore、monitor/threadlet、drop/skip、ready 时序问题必须做根因修复，禁止用延长窗口、吞错误、保护性跳过代替修复。
-- 不动参考实现: 顶层 `kmodule/` 只作为 NoDrop kmod 参考源码，不参与当前 nodrop_bpf 构建和测试。
+- 不动上游参考: `/root/test/NoDrop/kmodule/` 只作为 NoDrop kmod 参考源码，不参与当前 nodrop_bpf 构建和测试。
 - 不危险重载: 默认测试和 benchmark 不卸载 `nodrop_bpf`。模块卸载只在明确维护窗口执行。
 - 不自动替换旧模块: 如果 `nodrop_hybrid` 已加载，`/usr/bin/nodrop_bpf load/start` 必须拒绝继续，不能自动 `rmmod`。
 
@@ -26,62 +26,61 @@ eBPF 采集和事件语义封装
 - eBPF: syscall/event 识别、参数采集、NoDrop event ABI 参数顺序和类型封装。
 - kfunc: 只承接 eBPF 的 typed event builder 指令，不做 syscall 语义补全。
 - kmod: 只负责 NoDrop 数据面、threadlet、buffer、monitor 装载和统计。
-- monitor: 使用上级 `monitor/`，不使用 `bpf/user/monitor_compat`。
+- monitor: 使用上级 `monitor/`，不使用 `user/monitor_compat`。
 
 禁止路径:
 
 - eBPF ringbuf/relay 事件输出。
 - eBPF 侧大 raw-event buffer。
 - kmod 侧重新做 syscall parser/filler。
-- 顶层 `kmodule/` 构建或运行作为 nodrop_bpf active path。
+- 旧顶层 `kmodule/` 构建或运行作为 nodrop_bpf active path。
 
 ## Active 文件
 
 构建入口:
 
-- `CMakeLists.txt`: 只进入 `monitor/`、`scripts/`、`bpf/`，不再 `add_subdirectory(kmodule ...)`。
-- `bpf/CMakeLists.txt`: 构建 `nodrop`、`nodrop_bpf_ctl`、`nodrop_bpf_kmodule`。
-- `bpf/lkm/kmodule/CMakeLists.txt`: 构建 active `nodrop_bpf.ko`。
+- `CMakeLists.txt`: 构建 `monitor/`、`scripts/`、`nodrop`、`nodrop_bpf_ctl`、`nodrop_bpf_kmodule`，不再 `add_subdirectory(kmodule ...)`。
+- `lkm/kmodule/CMakeLists.txt`: 构建 active `nodrop_bpf.ko`。
 
 BPF 采集面:
 
-- `bpf/kernel/nodrop.bpf.c`: tracepoint/ftrace attach 入口和 tail call dispatch。
-- `bpf/kernel/event_table.h`: NoDrop BPF event -> filler 真表。
-- `bpf/kernel/syscall_table.h`: syscall -> event 映射。
-- `bpf/kernel/nod_event_fillers_list.h`: active filler manifest。
-- `bpf/kernel/nodrop_bpf_tail_called/*.bpf.c`: active per-event tail-called fillers。
-- `bpf/kernel/filler_helpers.h`: typed append helpers，不保留旧 raw-event builder。
-- `bpf/kernel/nodrop_bpf_kfunc.h`: BPF 侧 kfunc ABI 声明。
+- `kernel/nodrop.bpf.c`: tracepoint/ftrace attach 入口和 tail call dispatch。
+- `kernel/event_table.h`: NoDrop BPF event -> filler 真表。
+- `kernel/syscall_table.h`: syscall -> event 映射。
+- `kernel/nod_event_fillers_list.h`: active filler manifest。
+- `kernel/nodrop_bpf_tail_called/*.bpf.c`: active per-event tail-called fillers。
+- `kernel/filler_helpers.h`: typed append helpers，不保留旧 raw-event builder。
+- `kernel/nodrop_bpf_kfunc.h`: BPF 侧 kfunc ABI 声明。
 
 kmod 数据面:
 
-- `bpf/lkm/kmodule/main.c`: `nodrop_bpf.ko` module init/exit。
-- `bpf/lkm/kmodule/kfunc.c`: kfunc begin/append/commit/abort 实现。
-- `bpf/lkm/kmodule/threadlet.c`: NoDrop buffer/threadlet 数据面。
-- `bpf/lkm/kmodule/runtime.c`: runtime 配置、统计和 gating。
-- `bpf/lkm/kmodule/proc.c`: `/proc/nodrop_bpf` ioctl/mmap 入口。
-- `bpf/lkm/kmodule/trace.c`: ftrace 辅助，不承担事件语义解析。
-- `bpf/lkm/kmodule/exit_hook.c`: exit/exit_group flush/restore 相关路径。
+- `lkm/kmodule/main.c`: `nodrop_bpf.ko` module init/exit。
+- `lkm/kmodule/kfunc.c`: kfunc begin/append/commit/abort 实现。
+- `lkm/kmodule/threadlet.c`: NoDrop buffer/threadlet 数据面。
+- `lkm/kmodule/runtime.c`: runtime 配置、统计和 gating。
+- `lkm/kmodule/proc.c`: `/proc/nodrop_bpf` ioctl/mmap 入口。
+- `lkm/kmodule/trace.c`: ftrace 辅助，不承担事件语义解析。
+- `lkm/kmodule/exit_hook.c`: exit/exit_group flush/restore 相关路径。
 
 用户态:
 
-- `bpf/user/nodrop.c`: eBPF loader 和 live collector。
-- `bpf/lkm/nodrop_bpf_ctl.c`: `nodrop_bpf_ctl start|stop|status`。
+- `user/nodrop.c`: eBPF loader 和 live collector。
+- `lkm/nodrop_bpf_ctl.c`: `nodrop_bpf_ctl start|stop|status`。
 - `scripts/nodrop_bpf`: 系统级 `/usr/bin/nodrop_bpf` wrapper，统一 `load|start|stop|status|doctor` 入口。
 - `monitor/`: 生产 monitor，消费 kmod buffer 并写 `/tmp/nodrop/*.buf`。
 
 参考实现:
 
-- `kmodule/`: 只参考 NoDrop kmod 的 event table、filler、buffer 和 monitor 约束。
+- `/root/test/NoDrop/kmodule/`: 只作为 NoDrop upstream kmod 的 event table、filler、buffer 和 monitor 约束参考。
 - `/root/sysdig`: 只参考 Sysdig BPF 的 syscall 取参和 tail-called 组织，不采用其 ringbuf/auxmap 数据面。
 
 ## 已清理内容
 
-- 顶层 `kmodule/` 从根 CMake 构建图移除。
-- `bpf/lkm/hybrid_kmod.c/.h` 删除。
-- `bpf/lkm/threadlet_kmod.c/.h` 删除。
-- `bpf/kernel/event_abi.h` 旧 raw-event builder 删除。
-- `bpf/user/monitor_compat*` 删除。
+- 顶层 `kmodule/` 已删除；公共 filler ABI 在 `include/fillers.h`，公共事件元数据表在 `tables/`。
+- `lkm/hybrid_kmod.c/.h` 删除。
+- `lkm/threadlet_kmod.c/.h` 删除。
+- `kernel/event_abi.h` 旧 raw-event builder 删除。
+- `user/monitor_compat*` 删除。
 - active scan 不允许 `ringbuf__`、`auxmap__`、`nod_bpf_emit_event_data()`、`nod_bpf_fill_header()` 进入 active BPF path。
 
 ## 当前验证命令
@@ -121,7 +120,7 @@ cmake --build build --target help | rg '^\\.\\.\\. (kmodule|nodrop_bpf_kmodule|b
 ```bash
 cd /root/nodrop_bpf
 lsmod | awk '{print $1}' | grep -qx nodrop_bpf || \
-  insmod build/bpf_framework/lkm_kmodule/src/nodrop_bpf.ko
+  insmod build/lkm_kmodule/src/nodrop_bpf.ko
 
 BUILD_DIR=/root/nodrop_bpf/build \
 TARGET_UID=1000 \
@@ -137,6 +136,7 @@ dmesg --ctime | tail -120
 - 常见执行、I/O、进程、fd/vector/poll、socket/sockopt/msg、IPC/mount、misc fs/mem/id、execveat 等 smoke 已有脚本覆盖。
 - active event table/filler table 已由检查脚本约束，不能再引入假表或空 filler。
 - benchmark 当前只比较 active nodrop_bpf 与 sysdig 三种模式；顶层 NoDrop kmod 不作为当前项目 benchmark 构建目标。
+- eBPF 独有资源感知能力和 threadlet 闭环控制的调研已落盘到 `docs/ebpf_threadlet_resource_research.md`。该文档是研究/设计路线，不代表 active path 已引入资源 hint 或自适应 policy。
 
 ## 仍需关注
 

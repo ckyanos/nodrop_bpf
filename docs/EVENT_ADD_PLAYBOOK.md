@@ -15,21 +15,21 @@ NoDrop BPF active filler / kfunc builder 流程为准。
 
 ## 2. 必改文件（固定顺序）
 
-1. `bpf/common/shared_defs.h`
+1. `common/shared_defs.h`
 - 新增 `NODE_SYSCALL_*` 事件 ID。
 
-2. `bpf/kernel/nodrop_bpf_tables/*`
+2. `kernel/nodrop_bpf_tables/*`
 - 通过 NoDrop 表同步脚本生成/校验事件 schema、filler 表和 syscall 映射。
 
-3. `bpf/kernel/syscall_table.h`
+3. `kernel/syscall_table.h`
 - 将 `__NR_xxx` 映射到 `event_type + enter_action + exit_action`。
 - 优先复用已有 action（目前常用 `NOD_BPF_ENTER/EXIT_PROC_MISC`）。
 
-4. `bpf/kernel/fillers/process.h`（或 fs/net 对应 filler）
+4. `kernel/fillers/process.h`（或 fs/net 对应 filler）
 - enter: `store_*_args(...)` 缓存参数到 inflight map。
 - exit: `emit_*_event(...)` 按 ABI 顺序 push 参数并 emit。
 
-5. `bpf/kernel/nodrop.bpf.c`
+5. `kernel/nodrop.bpf.c`
 - 在 dispatch enter/exit 补分支（如果 action 复用可能无需新增枚举分支）。
 
 6. `NODROP_EBPF_STATUS.md`
@@ -55,7 +55,7 @@ make -C /root/bpf2/nodrop_bpf bpf
 
 ```bash
 rm -rf /tmp/nodrop_bpf && mkdir -p /tmp/nodrop_bpf
-timeout 10 /root/bpf2/nodrop_bpf/build/bpf_framework/nodrop --live --duration-sec 5 --format text
+timeout 10 /root/bpf2/nodrop_bpf/build/nodrop --live --duration-sec 5 --format text
 ```
 
 3. 从测试程序输出提取 tid，检查对应日志：
@@ -92,7 +92,7 @@ rg -n 'eventA\\(|eventB\\(|eventC\\(' /tmp/nodrop_bpf/<tid>-*.buf
 python3 - <<'PY'
 import re
 from pathlib import Path
-p=Path('/root/bpf2/nodrop_bpf/bpf/kernel/syscall_table.h').read_text()
+p=Path('/root/bpf2/nodrop_bpf/kernel/syscall_table.h').read_text()
 ev=set(re.findall(r'out->event_type\\s*=\\s*(NODE_[A-Z0-9_]+)\\s*;',p))
 print(len(ev))
 PY

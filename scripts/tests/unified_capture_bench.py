@@ -1380,8 +1380,8 @@ def parse_args() -> argparse.Namespace:
         help="comma-separated workload selectors, e.g. io_super_producer_6s,nginx_wrk_6s",
     )
 
-    p.add_argument("--nodrop-ebpf-bin", default=f"{build_dir}/bpf_framework/nodrop")
-    p.add_argument("--nodrop-hybrid-ctl", default=f"{build_dir}/bpf_framework/nodrop_bpf_ctl")
+    p.add_argument("--nodrop-ebpf-bin", default=f"{build_dir}/nodrop")
+    p.add_argument("--nodrop-hybrid-ctl", default=f"{build_dir}/nodrop_bpf_ctl")
     p.add_argument("--nodrop-hybrid-ko", default=f"{build_dir}/nodrop_bpf.ko")
     p.add_argument("--sysdig-bin", default="/usr/bin/sysdig")
 

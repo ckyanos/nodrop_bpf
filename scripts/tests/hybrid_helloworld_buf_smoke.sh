@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
-NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/bpf_framework/nodrop}"
+NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-hybrid-helloworld-target}"
 DURATION_SEC="${DURATION_SEC:-3}"
 TIMEOUT_SEC="$((DURATION_SEC + 8))"
@@ -113,7 +113,7 @@ for _ in $(seq 1 50); do
 		break
 	fi
 
-	status_json="$("${BUILD_DIR}/bpf_framework/nodrop_bpf_ctl" status --json || true)"
+	status_json="$("${BUILD_DIR}/nodrop_bpf_ctl" status --json || true)"
 	enabled="$(json_num enabled "${status_json}")"
 	kfunc_ready="$(json_num kfunc_ready "${status_json}")"
 	hybrid_full_gate="$(json_num hybrid_full_gate "${status_json}")"

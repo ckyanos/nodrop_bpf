@@ -1,4 +1,4 @@
-# bpf/lkm
+# lkm
 
 This directory is reserved for nodrop_bpf `eBPF + kmodule` integration code.
 
@@ -8,7 +8,7 @@ Scope:
 
 Non-scope:
 - Do not modify or move the original pure `kmodule/` implementation here.
-- Do not place generic `bpf/kernel`, `bpf/user`, or `bpf/common` code here unless it is nodrop_bpf-only.
+- Do not place generic `kernel/`, `user/`, or `common/` code here unless it is nodrop_bpf-only.
 
 Goal:
 - Keep nodrop_bpf experiments isolated from the pure NoDrop kmodule path.

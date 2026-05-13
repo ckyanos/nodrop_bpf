@@ -7,7 +7,7 @@ OUT_DIR="/tmp/nodrop_bpf"
 BENCH_DIR="${OUT_DIR}/bench"
 META_DIR="/tmp/nodrop_bpf_meta/drop_policy_bench"
 PRODUCER="${ROOT_DIR}/scripts/tests/bpf_super_producer.sh"
-NODROP_BIN="${BUILD_DIR}/bpf_framework/nodrop"
+NODROP_BIN="${BUILD_DIR}/nodrop"
 
 DURATION_SEC="${DURATION_SEC:-4}"
 TIMEOUT_SEC="$((DURATION_SEC + 8))"

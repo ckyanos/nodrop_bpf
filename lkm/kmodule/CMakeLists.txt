@@ -19,7 +19,7 @@ message(STATUS "NoDrop BPF kmodule kernel release: ${KERNEL_RELEASE}")
 message(STATUS "NoDrop BPF kmodule headers: ${KERNELHEADERS_DIR}")
 
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/Makefile.in src/Makefile)
-configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../../../include/config.h.in src/config.h)
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../../include/config.h.in src/config.h)
 
 set(NODROP_BPF_KMODULE_SOURCES
 	main.c
@@ -43,14 +43,13 @@ set(NODROP_BPF_KMODULE_SOURCES
 	kfunc.h
 	../nodrop_bpf_abi.h
 	../threadlet_abi.h
-	../../../kmodule/fillers.h
-	../../../kmodule/flags.h
-	../../../kmodule/tables/dynamic_params_table.c
-	../../../kmodule/tables/events_table.c
-	../../../kmodule/tables/flags_table.c
-	../../../include/common.h
-	../../../include/events.h
-	../../../include/ioctl.h
+	../../include/fillers.h
+	../../tables/dynamic_params_table.c
+	../../tables/events_table.c
+	../../tables/flags_table.c
+	../../include/common.h
+	../../include/events.h
+	../../include/ioctl.h
 )
 
 foreach(FILENAME ${NODROP_BPF_KMODULE_SOURCES})

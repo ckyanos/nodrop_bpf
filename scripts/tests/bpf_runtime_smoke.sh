@@ -24,7 +24,7 @@ cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -DCMAKE_BUILD_TYPE=Release >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j2 >/dev/null
 
 timeout "$((DURATION_SEC + 6))s" \
-  "${BUILD_DIR}/bpf_framework/nodrop" \
+  "${BUILD_DIR}/nodrop" \
   --live --self \
   --duration-sec "${DURATION_SEC}" \
   --drop-policy "${DROP_POLICY}" \

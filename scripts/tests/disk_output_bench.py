@@ -564,11 +564,11 @@ def main():
         default=Path("/root/sysdig/build-nodrop-bench/driver/bpf/probe.o"),
     )
     parser.add_argument("--sysdig-bpf-buffer-dim", default="8388608")
-    parser.add_argument("--nodrop-bin", type=Path, default=repo / "build/bpf_framework/nodrop")
+    parser.add_argument("--nodrop-bin", type=Path, default=repo / "build/nodrop")
     parser.add_argument(
         "--nodrop-hybrid-ko",
         type=Path,
-        default=repo / "build/bpf_framework/lkm_kmodule/src/nodrop_bpf.ko",
+        default=repo / "build/lkm_kmodule/src/nodrop_bpf.ko",
     )
     parser.add_argument("--nodrop-thread-ring-size-mb", default="8")
     parser.add_argument("--nodrop-stop-timeout-sec", type=int, default=180)

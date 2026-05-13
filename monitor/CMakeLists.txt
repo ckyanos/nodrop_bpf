@@ -11,9 +11,9 @@ set(MONITOR_SOURCES
         src/pkeys.h
         mmheap/mmheap.c
         mmheap/mmheap.h
-        ../kmodule/tables/dynamic_params_table.c
-        ../kmodule/tables/events_table.c
-        ../kmodule/tables/flags_table.c
+        ../tables/dynamic_params_table.c
+        ../tables/events_table.c
+        ../tables/flags_table.c
         ../include/common.h
         ../include/events.h
         ../include/ioctl.h)

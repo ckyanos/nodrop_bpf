@@ -22,7 +22,7 @@
 #include "nodrop.skel.h"
 #include "../kernel/event_fillers.h"
 #include "../kernel/nodrop_bpf_active_fillers.h"
-#include "../../include/ioctl.h"
+#include "../include/ioctl.h"
 #include "../common/shared_defs.h"
 #include "../lkm/threadlet_abi.h"
 #include "../lkm/nodrop_bpf_abi.h"

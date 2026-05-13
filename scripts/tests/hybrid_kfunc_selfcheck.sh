@@ -3,8 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
-NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/bpf_framework/nodrop}"
-HYBRID_CTL="${HYBRID_CTL:-${BUILD_DIR}/bpf_framework/nodrop_bpf_ctl}"
+NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
+HYBRID_CTL="${HYBRID_CTL:-${BUILD_DIR}/nodrop_bpf_ctl}"
 DURATION_SEC="${DURATION_SEC:-4}"
 TIMEOUT_SEC="$((DURATION_SEC + 8))"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"

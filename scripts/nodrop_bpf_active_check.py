@@ -9,11 +9,11 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 NODROP_ROOT = Path("/root/test/NoDrop")
-ACTIVE = REPO / "bpf/kernel/nodrop_bpf_active_fillers.h"
-FILLER_IDS = REPO / "bpf/kernel/nodrop_bpf_tables/filler_ids.h"
-USER = REPO / "bpf/user/nodrop.c"
-SYSCALL_TABLE = REPO / "bpf/kernel/syscall_table.h"
-THREADLET = REPO / "bpf/lkm/kmodule/threadlet.c"
+ACTIVE = REPO / "kernel/nodrop_bpf_active_fillers.h"
+FILLER_IDS = REPO / "kernel/nodrop_bpf_tables/filler_ids.h"
+USER = REPO / "user/nodrop.c"
+SYSCALL_TABLE = REPO / "kernel/syscall_table.h"
+THREADLET = REPO / "lkm/kmodule/threadlet.c"
 NODROP_FILLERS_H = NODROP_ROOT / "kmodule/fillers.h"
 NODROP_FILLERS_C = NODROP_ROOT / "kmodule/fillers.c"
 NODROP_FILLERS_TABLE = NODROP_ROOT / "kmodule/fillers_table.c"
@@ -174,7 +174,7 @@ def main() -> int:
 
     active_dir_files = {
         path.stem.replace(".bpf", "")
-        for path in (REPO / "bpf/kernel/nodrop_bpf_tail_called").glob("*.bpf.c")
+        for path in (REPO / "kernel/nodrop_bpf_tail_called").glob("*.bpf.c")
     }
     if active_dir_files != set(stems):
         fail(
@@ -184,7 +184,7 @@ def main() -> int:
         )
 
     for _, stem, enter, exit_ in rows:
-        tail_file = REPO / f"bpf/kernel/nodrop_bpf_tail_called/{stem}.bpf.c"
+        tail_file = REPO / f"kernel/nodrop_bpf_tail_called/{stem}.bpf.c"
         if not tail_file.exists():
             fail(f"active tail file is missing: {tail_file}")
         tail_text = tail_file.read_text()
@@ -208,7 +208,7 @@ def main() -> int:
         if exit_ not in tail_text and not exact_macro:
             fail(f"{tail_file} does not define {exit_}")
 
-    for support_file in (REPO / "bpf/kernel/nodrop_bpf_tail_called").glob("*.h"):
+    for support_file in (REPO / "kernel/nodrop_bpf_tail_called").glob("*.h"):
         support_text = support_file.read_text()
         for bad in BAD_PATTERNS:
             if bad in support_text:
@@ -216,7 +216,7 @@ def main() -> int:
 
     user_text = USER.read_text()
     if "NODROP_BPF_ACTIVE_FILLERS(NOD_TAIL_BIND)" not in user_text:
-        fail("bpf/user/nodrop.c does not bind tail programs from active manifest")
+        fail("user/nodrop.c does not bind tail programs from active manifest")
 
     syscall_text = SYSCALL_TABLE.read_text()
     if "event_dispatch_table.h" in syscall_text or "syscall_table_entries.h" in syscall_text:
