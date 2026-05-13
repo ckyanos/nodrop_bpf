@@ -3,14 +3,14 @@
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
-#include "../common/shared_defs.h"
+#include "../../include/nodrop_bpf/shared_defs.h"
 #include "event_table.h"
 #include "types.h"
 #include "maps.h"
 #include "helpers.h"
 #include "filler_helpers.h"
-#include "nodrop_bpf_tail_called/nodrop_bpf_filler_impls.h"
-#include "nodrop_bpf_tail_called/fillers.h"
+#include "tailcalls/nodrop_bpf_filler_impls.h"
+#include "tailcalls/fillers.h"
 #include "syscall_table.h"
 
 const volatile uint32_t target_pid = NOD_BPF_BOOTSTRAP_PID_UNSET;
@@ -102,7 +102,7 @@ static __always_inline void nod_bpf_emit_autofill_exit_and_cleanup(struct nod_bp
 	}
 }
 
-#include "nodrop_bpf_tail_called/programs.h"
+#include "tailcalls/programs.h"
 
 SEC("tp_btf/sys_enter")
 int BPF_PROG(handle_sys_enter, struct pt_regs *regs, long id)

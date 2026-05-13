@@ -8,7 +8,7 @@
 #endif
 
 #include "event_fillers.h"
-#include "nodrop_bpf_tables/syscall_event_table.h"
+#include "generated/syscall_event_table.h"
 
 struct nod_bpf_syscall_dispatch {
 	unsigned short event_type;

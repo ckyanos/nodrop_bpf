@@ -60,11 +60,11 @@ CONFIG_SCHED_CLASS_EXT
 
 当前代码基础:
 
-- `kernel/maps.h` 已有 per-CPU stats、inflight syscall maps、thread/bucket budget maps。
-- `kernel/nodrop.bpf.c` 已在 `tp_btf/sys_enter` 和 `tp_btf/sys_exit` 做 syscall 参数采集和 tail call dispatch。
-- `lkm/kmodule/kfunc.c` 已注册 typed kfunc，并把 begin/append/commit/abort 转给 threadlet。
-- `lkm/kmodule/threadlet.c` 已有 per-CPU event builder、buffer watermark flush、exit flush、monitor task work。
-- `lkm/nodrop_bpf_abi.h` 的 status 目前有 seen/emitted/drop/skipped/flush/active_threads，但没有资源 hint 或 policy 字段。
+- `kmodule/bpf/maps.h` 已有 per-CPU stats、inflight syscall maps、thread/bucket budget maps。
+- `kmodule/bpf/nodrop.bpf.c` 已在 `tp_btf/sys_enter` 和 `tp_btf/sys_exit` 做 syscall 参数采集和 tail call dispatch。
+- `kmodule/nodrop_bpf/kfunc.c` 已注册 typed kfunc，并把 begin/append/commit/abort 转给 threadlet。
+- `kmodule/nodrop_bpf/threadlet.c` 已有 per-CPU event builder、buffer watermark flush、exit flush、monitor task work。
+- `include/nodrop_bpf/nodrop_bpf_abi.h` 的 status 目前有 seen/emitted/drop/skipped/flush/active_threads，但没有资源 hint 或 policy 字段。
 
 ## 3. Capability Matrix
 

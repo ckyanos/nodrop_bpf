@@ -152,10 +152,11 @@ set(LIBBPF_INCLUDE_DIRS ${PROJECT_BINARY_DIR}/libbpf)
 set(LIBBPF_LIBRARIES ${PROJECT_BINARY_DIR}/libbpf/libbpf.a)
 find_package(BpfObject REQUIRED)
 
-set(BPF_KERNEL_DIR ${PROJECT_SOURCE_DIR}/kernel)
-set(BPF_USER_DIR ${PROJECT_SOURCE_DIR}/user)
-set(BPF_COMMON_DIR ${PROJECT_SOURCE_DIR}/common)
-set(BPF_LKM_DIR ${PROJECT_SOURCE_DIR}/lkm)
+set(BPF_KERNEL_DIR ${PROJECT_SOURCE_DIR}/kmodule/bpf)
+set(BPF_LOADER_SOURCE ${PROJECT_SOURCE_DIR}/scripts/nodrop.c)
+set(BPF_SHARED_INCLUDE_DIR ${PROJECT_SOURCE_DIR}/include/nodrop_bpf)
+set(BPF_KMODULE_DIR ${PROJECT_SOURCE_DIR}/kmodule/nodrop_bpf)
+set(BPF_CTL_SOURCE ${PROJECT_SOURCE_DIR}/scripts/ctrl/nodrop_bpf_ctl.c)
 find_program(NOD_BPF_PYTHON3 NAMES python3 REQUIRED)
 set(NOD_BPF_EXTRA_CFLAGS)
 if(NOD_BPF_ENABLE_NODROP_BPF_KFUNC)
@@ -186,9 +187,9 @@ add_custom_target(nodrop_bpf_active_check
         DEPENDS
                 ${PROJECT_SOURCE_DIR}/scripts/nodrop_bpf_active_check.py
                 ${BPF_KERNEL_DIR}/nodrop_bpf_active_fillers.h
-                ${BPF_KERNEL_DIR}/nodrop_bpf_tail_called/programs.h
+                ${BPF_KERNEL_DIR}/tailcalls/programs.h
                 ${BPF_KERNEL_DIR}/syscall_table.h
-                ${BPF_USER_DIR}/nodrop.c
+                ${BPF_LOADER_SOURCE}
                 /root/test/NoDrop/kmodule/fillers.h
                 /root/test/NoDrop/kmodule/fillers.c
                 /root/test/NoDrop/kmodule/fillers_table.c
@@ -196,17 +197,17 @@ add_custom_target(nodrop_bpf_active_check
         VERBATIM
 )
 
-add_subdirectory(${BPF_LKM_DIR}/kmodule ${PROJECT_BINARY_DIR}/lkm_kmodule)
+add_subdirectory(${BPF_KMODULE_DIR} ${PROJECT_BINARY_DIR}/lkm_kmodule)
 
 set(apps
-        kernel/nodrop.bpf.c
+        kmodule/bpf/nodrop.bpf.c
 )
 file(GLOB_RECURSE bpf_dep_headers RELATIVE ${PROJECT_SOURCE_DIR}
-        kernel/*.h
-        kernel/nodrop_bpf_tail_called/*.bpf.c
-        common/*.h
+        kmodule/bpf/*.h
+        kmodule/bpf/tailcalls/*.bpf.c
+        include/nodrop_bpf/*.h
 )
-list(FILTER bpf_dep_headers EXCLUDE REGEX "^kernel/reference/")
+list(FILTER bpf_dep_headers EXCLUDE REGEX "^kmodule/bpf/reference/")
 foreach(app ${apps})
         get_filename_component(app_stem ${app} NAME_WE)
 
@@ -217,20 +218,19 @@ foreach(app ${apps})
                 nodrop_bpf_table_check
                 nodrop_bpf_active_check)
 
-        add_executable(${app_stem} ${BPF_USER_DIR}/${app_stem}.c)
+        add_executable(${app_stem} ${BPF_LOADER_SOURCE})
         target_include_directories(${app_stem} PRIVATE
-                ${BPF_USER_DIR}
                 ${BPF_KERNEL_DIR}
-                ${BPF_COMMON_DIR}
+                ${BPF_SHARED_INCLUDE_DIR}
         )
         target_link_libraries(${app_stem} ${app_stem}_skel)
 endforeach()
 
 add_executable(nodrop_bpf_ctl
-        ${BPF_LKM_DIR}/nodrop_bpf_ctl.c
+        ${BPF_CTL_SOURCE}
 )
 target_include_directories(nodrop_bpf_ctl PRIVATE
-        ${BPF_LKM_DIR}
+        ${BPF_SHARED_INCLUDE_DIR}
         ${PROJECT_SOURCE_DIR}/include
 )
 

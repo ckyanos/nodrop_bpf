@@ -20,12 +20,12 @@
 #include <bpf/libbpf.h>
 
 #include "nodrop.skel.h"
-#include "../kernel/event_fillers.h"
-#include "../kernel/nodrop_bpf_active_fillers.h"
+#include "../kmodule/bpf/event_fillers.h"
+#include "../kmodule/bpf/nodrop_bpf_active_fillers.h"
 #include "../include/ioctl.h"
-#include "../common/shared_defs.h"
-#include "../lkm/threadlet_abi.h"
-#include "../lkm/nodrop_bpf_abi.h"
+#include "../include/nodrop_bpf/shared_defs.h"
+#include "../include/nodrop_bpf/threadlet_abi.h"
+#include "../include/nodrop_bpf/nodrop_bpf_abi.h"
 
 #define NOD_PROTECTED_SET_MAX NOD_BPF_PROTECTED_SET_MAX
 #define NOD_DEFAULT_TARGET_UID 1000U

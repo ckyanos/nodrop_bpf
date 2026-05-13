@@ -3,7 +3,7 @@
 #ifndef NODROP_BPF_TABLES_FLAGS_TABLE_H_
 #define NODROP_BPF_TABLES_FLAGS_TABLE_H_
 
-#include "../../common/shared_defs.h"
+#include "../../../include/nodrop_bpf/shared_defs.h"
 
 /* Flags are preserved by symbolic table references in table_audit.json.
  * Runtime BPF conversion helpers will add compact tables only when an

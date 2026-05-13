@@ -1,7 +1,7 @@
 #ifndef NODROP_BPF_KFUNC_H_
 #define NODROP_BPF_KFUNC_H_
 
-#include "../common/shared_defs.h"
+#include "../../include/nodrop_bpf/shared_defs.h"
 
 #define NOD_BPF_KFUNC_EAGAIN 11
 #define NOD_BPF_KFUNC_ENOSPC 28

@@ -21,7 +21,7 @@ def load_sync():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--nodrop-root", default="/root/test/NoDrop")
-    ap.add_argument("--out-dir", default="kernel/nodrop_bpf_tables")
+    ap.add_argument("--out-dir", default="kmodule/bpf/generated")
     args = ap.parse_args()
 
     sync = load_sync()

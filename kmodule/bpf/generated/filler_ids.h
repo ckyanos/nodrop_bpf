@@ -3,7 +3,7 @@
 #ifndef NODROP_BPF_TABLES_FILLER_IDS_H_
 #define NODROP_BPF_TABLES_FILLER_IDS_H_
 
-#include "../../common/shared_defs.h"
+#include "../../../include/nodrop_bpf/shared_defs.h"
 
 enum nodrop_bpf_filler_id {
 	NODROP_BPF_FILLER_sys_generic,

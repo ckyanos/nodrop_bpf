@@ -3,7 +3,7 @@
 #ifndef NODROP_BPF_TABLES_EVENT_FILLER_TABLE_H_
 #define NODROP_BPF_TABLES_EVENT_FILLER_TABLE_H_
 
-#include "../../common/shared_defs.h"
+#include "../../../include/nodrop_bpf/shared_defs.h"
 
 #include "filler_ids.h"
 

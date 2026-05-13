@@ -3,7 +3,7 @@
 #ifndef NODROP_BPF_TABLES_DYNAMIC_PARAMS_H_
 #define NODROP_BPF_TABLES_DYNAMIC_PARAMS_H_
 
-#include "../../common/shared_defs.h"
+#include "../../../include/nodrop_bpf/shared_defs.h"
 
 struct nodrop_bpf_dynamic_param_row {
 	unsigned char type;

@@ -3,7 +3,7 @@
 #ifndef NODROP_BPF_TABLES_TABLE_META_H_
 #define NODROP_BPF_TABLES_TABLE_META_H_
 
-#include "../../common/shared_defs.h"
+#include "../../../include/nodrop_bpf/shared_defs.h"
 
 #define NODROP_BPF_TABLE_SYNC_SHA256 "ff723f133dde62aed88d261214b0c929b225302dce6c232cbae989243f729a84"
 #define NODROP_BPF_TABLE_EVENT_COUNT 146

@@ -3,7 +3,7 @@
 #ifndef NODROP_BPF_TABLES_EVENT_SCHEMA_H_
 #define NODROP_BPF_TABLES_EVENT_SCHEMA_H_
 
-#include "../../common/shared_defs.h"
+#include "../../../include/nodrop_bpf/shared_defs.h"
 
 #define NODROP_BPF_MAX_EVENT_PARAMS 32
 

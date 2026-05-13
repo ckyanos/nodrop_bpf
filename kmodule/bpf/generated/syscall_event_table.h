@@ -3,7 +3,7 @@
 #ifndef NODROP_BPF_TABLES_SYSCALL_EVENT_TABLE_H_
 #define NODROP_BPF_TABLES_SYSCALL_EVENT_TABLE_H_
 
-#include "../../common/shared_defs.h"
+#include "../../../include/nodrop_bpf/shared_defs.h"
 
 #ifdef __TARGET_ARCH_x86
 #include <asm/unistd_64.h>

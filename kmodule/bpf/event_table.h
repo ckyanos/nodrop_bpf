@@ -1,10 +1,10 @@
 #ifndef NODROP_BPF_EVENT_TABLE_H_
 #define NODROP_BPF_EVENT_TABLE_H_
 
-#include "../common/shared_defs.h"
-#include "nodrop_bpf_tables/event_schema.h"
-#include "nodrop_bpf_tables/event_filler_table.h"
-#include "nodrop_bpf_tables/filler_ids.h"
+#include "../../include/nodrop_bpf/shared_defs.h"
+#include "generated/event_schema.h"
+#include "generated/event_filler_table.h"
+#include "generated/filler_ids.h"
 
 #define NOD_BPF_MAX_AUTOFILL_ARGS NODROP_BPF_MAX_AUTOFILL_ARGS
 #define NOD_BPF_APT_REG NODROP_BPF_APT_REG

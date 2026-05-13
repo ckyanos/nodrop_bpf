@@ -8,7 +8,7 @@ Nodrop is a provenance collector which addresses the “data integrity vs. effic
 
 ## Getting Started
 NoDrop BPF contains an eBPF collector, a `nodrop_bpf` kernel module data path, and the monitor.
-* **the kernel module**: active module code is under `lkm/kmodule/`. Shared event metadata lives under `include/` and `tables/`.
+* **the kernel module**: active module code is under `kmodule/nodrop_bpf/`, with eBPF programs under `kmodule/bpf/`. Shared event metadata lives under `include/` and `tables/`.
 * **the monitor**: codes under `monitor/`. 
 NoDrop is tested on Ubuntu 18.04 with unmodified Linux kernel 4.15.0-171.
 

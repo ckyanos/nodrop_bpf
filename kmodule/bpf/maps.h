@@ -2,7 +2,7 @@
 #define NODROP_BPF_MAPS_H_
 
 #include <bpf/bpf_helpers.h>
-#include "../common/shared_defs.h"
+#include "../../include/nodrop_bpf/shared_defs.h"
 #include "event_fillers.h"
 
 struct {

@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 NODROP_ROOT = Path("/root/test/NoDrop")
-OUT_DIR = Path("kernel/nodrop_bpf_tables")
+OUT_DIR = Path("kmodule/bpf/generated")
 MAX_PARAMS = 32
 MAX_AUTOFILL = 8
 
@@ -254,7 +254,7 @@ def emit_header_prelude(guard):
         f"#ifndef {guard}",
         f"#define {guard}",
         "",
-        '#include "../../common/shared_defs.h"',
+        '#include "../../../include/nodrop_bpf/shared_defs.h"',
         "",
     ]
 
