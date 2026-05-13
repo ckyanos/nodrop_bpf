@@ -8,15 +8,11 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-NODROP_ROOT = Path("/root/test/NoDrop")
 ACTIVE = REPO / "kmodule/bpf/nodrop_bpf_active_fillers.h"
 FILLER_IDS = REPO / "kmodule/bpf/generated/filler_ids.h"
 USER = REPO / "scripts/nodrop.c"
 SYSCALL_TABLE = REPO / "kmodule/bpf/syscall_table.h"
 THREADLET = REPO / "kmodule/nodrop_bpf/threadlet.c"
-NODROP_FILLERS_H = NODROP_ROOT / "kmodule/fillers.h"
-NODROP_FILLERS_C = NODROP_ROOT / "kmodule/fillers.c"
-NODROP_FILLERS_TABLE = NODROP_ROOT / "kmodule/fillers_table.c"
 BAD_PATTERNS = (
     "ringbuf__",
     "auxmap__",
@@ -132,36 +128,6 @@ def main() -> int:
     unknown = sorted(set(fillers) - known_fillers)
     if unknown:
         fail(f"active manifest contains non-NoDrop filler names: {','.join(unknown)}")
-    nodrop_fillers_h = NODROP_FILLERS_H.read_text()
-    nodrop_filler_order = set(re.findall(r"\bFN\(([A-Za-z0-9_]+)\)", nodrop_fillers_h))
-    not_in_nodrop_order = sorted(set(fillers) - nodrop_filler_order)
-    if not_in_nodrop_order:
-        fail(
-            "active manifest contains fillers outside NoDrop FILLER_LIST_MAPPER: "
-            f"{','.join(not_in_nodrop_order)}"
-        )
-
-    nodrop_fillers_c = NODROP_FILLERS_C.read_text()
-    missing_functions = sorted(
-        filler for filler in set(fillers)
-        if f"f_{filler}(struct event_filler_arguments *args)" not in nodrop_fillers_c
-    )
-    if missing_functions:
-        fail(
-            "active manifest contains fillers without NoDrop fillers.c implementation: "
-            f"{','.join(missing_functions)}"
-        )
-
-    nodrop_fillers_table = NODROP_FILLERS_TABLE.read_text()
-    unused_in_event_table = sorted(
-        filler for filler in set(fillers)
-        if f"FILLER_REF({filler})" not in nodrop_fillers_table
-    )
-    if unused_in_event_table:
-        fail(
-            "active manifest contains fillers not referenced by NoDrop fillers_table.c: "
-            f"{','.join(unused_in_event_table)}"
-        )
 
     stems = [row[1] for row in rows]
     includes = re.findall(r'#include "tailcalls/([A-Za-z0-9_]+)\.bpf\.c"', text)

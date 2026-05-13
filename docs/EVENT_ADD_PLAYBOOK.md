@@ -42,8 +42,9 @@ NoDrop BPF active filler / kfunc builder 流程为准。
 不要只 `make bpf`，要用：
 
 ```bash
-make -C /root/bpf2/nodrop_bpf clean
-make -C /root/bpf2/nodrop_bpf bpf
+rm -rf /root/nodrop_bpf/build
+cmake -S /root/nodrop_bpf -B /root/nodrop_bpf/build
+cmake --build /root/nodrop_bpf/build --target bpf -j"$(nproc)"
 ```
 
 原因：增量构建可能只重编用户态，导致“代码改了但 BPF 内核对象没更新”。
@@ -55,7 +56,7 @@ make -C /root/bpf2/nodrop_bpf bpf
 
 ```bash
 rm -rf /tmp/nodrop_bpf && mkdir -p /tmp/nodrop_bpf
-timeout 10 /root/bpf2/nodrop_bpf/build/nodrop --live --duration-sec 5 --format text
+timeout 10 /root/nodrop_bpf/build/nodrop --live --duration-sec 5 --format text
 ```
 
 3. 从测试程序输出提取 tid，检查对应日志：
@@ -92,7 +93,7 @@ rg -n 'eventA\\(|eventB\\(|eventC\\(' /tmp/nodrop_bpf/<tid>-*.buf
 python3 - <<'PY'
 import re
 from pathlib import Path
-p=Path('/root/bpf2/nodrop_bpf/kmodule/bpf/syscall_table.h').read_text()
+p=Path('/root/nodrop_bpf/kmodule/bpf/syscall_table.h').read_text()
 ev=set(re.findall(r'out->event_type\\s*=\\s*(NODE_[A-Z0-9_]+)\\s*;',p))
 print(len(ev))
 PY

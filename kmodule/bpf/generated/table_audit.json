@@ -8890,15 +8890,6 @@
     "sys_copy_file_range",
     "terminate_filler"
   ],
-  "source_sha256": "ff723f133dde62aed88d261214b0c929b225302dce6c232cbae989243f729a84",
-  "sources": {
-    "dynamic": "/root/test/NoDrop/kmodule/tables/dynamic_params_table.c",
-    "events": "/root/test/NoDrop/kmodule/tables/events_table.c",
-    "fillers_h": "/root/test/NoDrop/kmodule/fillers.h",
-    "fillers_table": "/root/test/NoDrop/kmodule/fillers_table.c",
-    "flags": "/root/test/NoDrop/kmodule/tables/flags_table.c",
-    "syscall_table": "/root/test/NoDrop/kmodule/syscall_table.c"
-  },
   "syscalls": [
     {
       "event": "NODE_SYSCALL_OPEN",

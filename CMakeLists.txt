@@ -170,12 +170,14 @@ add_custom_target(nodrop_bpf_table_check
         DEPENDS
                 ${PROJECT_SOURCE_DIR}/scripts/nodrop_bpf_table_check.py
                 ${PROJECT_SOURCE_DIR}/scripts/nodrop_bpf_table_sync.py
-                /root/test/NoDrop/kmodule/tables/events_table.c
-                /root/test/NoDrop/kmodule/tables/dynamic_params_table.c
-                /root/test/NoDrop/kmodule/tables/flags_table.c
-                /root/test/NoDrop/kmodule/fillers_table.c
-                /root/test/NoDrop/kmodule/syscall_table.c
-                /root/test/NoDrop/kmodule/fillers.h
+                ${BPF_KERNEL_DIR}/generated/table_audit.json
+                ${BPF_KERNEL_DIR}/generated/event_schema.h
+                ${BPF_KERNEL_DIR}/generated/event_filler_table.h
+                ${BPF_KERNEL_DIR}/generated/syscall_event_table.h
+                ${BPF_KERNEL_DIR}/generated/dynamic_params.h
+                ${BPF_KERNEL_DIR}/generated/flags_table.h
+                ${BPF_KERNEL_DIR}/generated/filler_ids.h
+                ${BPF_KERNEL_DIR}/generated/table_meta.h
         COMMENT "Validate generated NoDrop BPF event/syscall tables"
         VERBATIM
 )
@@ -187,12 +189,10 @@ add_custom_target(nodrop_bpf_active_check
         DEPENDS
                 ${PROJECT_SOURCE_DIR}/scripts/nodrop_bpf_active_check.py
                 ${BPF_KERNEL_DIR}/nodrop_bpf_active_fillers.h
+                ${BPF_KERNEL_DIR}/generated/filler_ids.h
                 ${BPF_KERNEL_DIR}/tailcalls/programs.h
                 ${BPF_KERNEL_DIR}/syscall_table.h
                 ${BPF_LOADER_SOURCE}
-                /root/test/NoDrop/kmodule/fillers.h
-                /root/test/NoDrop/kmodule/fillers.c
-                /root/test/NoDrop/kmodule/fillers_table.c
         COMMENT "Validate active NoDrop BPF filler manifest"
         VERBATIM
 )

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# Synchronize NoDrop kmod source tables into NoDrop BPF runtime tables.
+# Historical helper code for parsing NoDrop-style C initializer tables.
 # This is intentionally a small C-initializer parser, not a hand-written
 # projection table.
 
@@ -11,7 +11,6 @@ import re
 from pathlib import Path
 
 
-NODROP_ROOT = Path("/root/test/NoDrop")
 OUT_DIR = Path("kmodule/bpf/generated")
 MAX_PARAMS = 32
 MAX_AUTOFILL = 8
@@ -454,52 +453,12 @@ def emit_meta(paths, audit):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--nodrop-root", default=str(NODROP_ROOT))
     ap.add_argument("--out-dir", default=str(OUT_DIR))
-    args = ap.parse_args()
-
-    root = Path(args.nodrop_root)
-    out = Path(args.out_dir)
-    paths = {
-        "events": root / "kmodule/tables/events_table.c",
-        "dynamic": root / "kmodule/tables/dynamic_params_table.c",
-        "flags": root / "kmodule/tables/flags_table.c",
-        "fillers_table": root / "kmodule/fillers_table.c",
-        "syscall_table": root / "kmodule/syscall_table.c",
-        "fillers_h": root / "kmodule/fillers.h",
-    }
-    out.mkdir(parents=True, exist_ok=True)
-
-    events = parse_event_table(read(paths["events"]))
-    filler_rows = parse_filler_table(read(paths["fillers_table"]))
-    fillers = parse_fillers_h(read(paths["fillers_h"]))
-    syscalls = parse_syscall_table(read(paths["syscall_table"]))
-    dynamic_params = parse_dynamic_params(read(paths["dynamic"]))
-
-    missing_fillers = sorted(set(filler_rows) - set(events))
-    missing_events = sorted(set(events) - set(filler_rows))
-    if missing_fillers:
-        raise SystemExit(f"event/filler mismatch: filler rows without schema={missing_fillers}")
-
-    audit = {
-        "source_sha256": checksum(paths.values()),
-        "sources": {k: str(v) for k, v in paths.items()},
-        "fillers": fillers,
-        "events": [events[k] for k in sorted(events.keys())],
-        "event_fillers": [filler_rows[k] for k in sorted(filler_rows.keys())],
-        "events_without_filler": missing_events,
-        "syscalls": syscalls,
-        "dynamic_params": dynamic_params,
-    }
-
-    (out / "table_audit.json").write_text(json.dumps(audit, indent=2, sort_keys=True) + "\n")
-    (out / "filler_ids.h").write_text(emit_filler_ids(fillers))
-    (out / "event_schema.h").write_text(emit_event_schema(events))
-    (out / "event_filler_table.h").write_text(emit_event_filler_table(events, filler_rows))
-    (out / "syscall_event_table.h").write_text(emit_syscall_table(syscalls))
-    (out / "dynamic_params.h").write_text(emit_dynamic_params(dynamic_params))
-    (out / "flags_table.h").write_text(emit_flags_stub())
-    (out / "table_meta.h").write_text(emit_meta(paths.values(), audit))
+    ap.parse_args()
+    raise SystemExit(
+        "NoDrop reference-table synchronization is not wired into this repository. "
+        "The default build validates the bundled generated table snapshot instead."
+    )
 
 
 if __name__ == "__main__":

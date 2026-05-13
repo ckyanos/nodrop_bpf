@@ -7,7 +7,7 @@
 - 不糊弄: 表、filler、测试、文档必须对应真实 active path。不能用假表、占位 filler、空初始化或自造结构冒充完成。
 - 不生造结构: filler、tail-called、event table 的设计只能参考 NoDrop kmod 和 Sysdig BPF。没有参考依据的结构不得进入 active path。
 - 不绕过问题: 多线程、exit/restore、monitor/threadlet、drop/skip、ready 时序问题必须做根因修复，禁止用延长窗口、吞错误、保护性跳过代替修复。
-- 不动上游参考: `/root/test/NoDrop/kmodule/` 只作为 NoDrop kmod 参考源码，不参与当前 nodrop_bpf 构建和测试。
+- 不动上游参考: NoDrop kmod 只作为概念参考，不参与当前 nodrop_bpf 构建和测试。
 - 不危险重载: 默认测试和 benchmark 不卸载 `nodrop_bpf`。模块卸载只在明确维护窗口执行。
 - 不自动替换旧模块: 如果 `nodrop_hybrid` 已加载，`/usr/bin/nodrop_bpf load/start` 必须拒绝继续，不能自动 `rmmod`。
 
@@ -71,7 +71,7 @@ kmod 数据面:
 
 参考实现:
 
-- `/root/test/NoDrop/kmodule/`: 只作为 NoDrop upstream kmod 的 event table、filler、buffer 和 monitor 约束参考。
+- NoDrop upstream kmod: 只作为 event table、filler、buffer 和 monitor 约束的概念参考。
 - `/root/sysdig`: 只参考 Sysdig BPF 的 syscall 取参和 tail-called 组织，不采用其 ringbuf/auxmap 数据面。
 
 ## 已清理内容
