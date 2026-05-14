@@ -7,9 +7,7 @@
 #include <linux/slab.h>
 #include <linux/string.h>
 
-#include "kfunc.h"
-#include "threadlet.h"
-#include "threadlet_abi.h"
+#include "nodrop.h"
 
 BTF_SET8_START(kfunc_ids)
 BTF_ID_FLAGS(func, nod_bpf_event_begin)

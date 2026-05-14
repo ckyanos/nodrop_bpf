@@ -24,7 +24,6 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../../include/config.h.in src/config.
 set(NODROP_BPF_KMODULE_SOURCES
 	main.c
 	threadlet.c
-	threadlet.h
 	nodrop.h
 	procinfo.h
 	syscall.h
@@ -32,15 +31,10 @@ set(NODROP_BPF_KMODULE_SOURCES
 	privil.c
 	elf.c
 	proc.c
-	proc.h
 	runtime.c
-	runtime.h
 	trace.c
-	trace.h
 	exit_hook.c
-	exit_hook.h
 	kfunc.c
-	kfunc.h
 	../../include/nodrop_bpf/nodrop_bpf_abi.h
 	../../include/nodrop_bpf/threadlet_abi.h
 	../../include/fillers.h

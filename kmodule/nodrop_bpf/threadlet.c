@@ -17,13 +17,7 @@
 #include <linux/vmalloc.h>
 
 #include "config.h"
-#include "common.h"
-#include "events.h"
-#include "ioctl.h"
-#include "threadlet.h"
-#include "runtime.h"
 #include "nodrop.h"
-#include "procinfo.h"
 
 #define NOD_BPF_FLUSH_F_WATERMARK	(1UL << 0)
 #define NOD_BPF_FLUSH_F_FROM_EXIT	(1UL << 1)
@@ -901,16 +895,6 @@ int nod_share_procinfo(struct task_struct *task, struct nod_proc_info *p)
 	return NOD_SUCCESS;
 }
 
-int nod_event_from(struct nod_proc_info **p)
-{
-	struct nod_proc_info *found = nod_bpf_find_proc_info(current->pid);
-
-	if(p) {
-		*p = found;
-	}
-	return found ? found->status : NOD_OUT;
-}
-
 int nod_proc_check_mm(struct nod_proc_info *p, unsigned long addr, unsigned long length)
 {
 	(void)p;
@@ -928,20 +912,6 @@ void nod_free_procinfo(struct nod_proc_info *p)
 	}
 	free_buffer(&p->buffer);
 	kmem_cache_free(g_proc_cache, p);
-}
-
-int nod_daemon_submit_proc(struct nod_proc_info *p)
-{
-	nod_free_procinfo(p);
-	return 0;
-}
-
-int record_one_event(struct nod_proc_info *p, enum nod_event_type type, struct nod_event_data *event_datap)
-{
-	(void)p;
-	(void)type;
-	(void)event_datap;
-	return -ENOTSUPP;
 }
 
 static int nod_bpf_proc_open(struct inode *inode, struct file *filp)

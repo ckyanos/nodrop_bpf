@@ -1,11 +1,6 @@
 #include <linux/init.h>
 #include <linux/module.h>
 
-#include "proc.h"
-#include "trace.h"
-#include "runtime.h"
-#include "kfunc.h"
-#include "threadlet.h"
 #include "nodrop.h"
 
 MODULE_LICENSE("GPL");

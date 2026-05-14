@@ -3,12 +3,7 @@
 #include <linux/proc_fs.h>
 #include <linux/kernel.h>
 
-#include "ioctl.h"
-#include "nodrop_bpf_abi.h"
-#include "threadlet.h"
-#include "proc.h"
-#include "runtime.h"
-#include "trace.h"
+#include "nodrop.h"
 
 #define NODROP_BPF_IOCTL_NAME "nodrop_bpf"
 

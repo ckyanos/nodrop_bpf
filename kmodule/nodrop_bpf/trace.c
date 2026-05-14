@@ -6,11 +6,7 @@
 #include <linux/version.h>
 #include <linux/sched/signal.h>
 
-#include "trace.h"
-#include "runtime.h"
-#include "threadlet.h"
-#include "exit_hook.h"
-#include "threadlet_abi.h"
+#include "nodrop.h"
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(3, 15, 0))
 #define TRACEPOINT_PROBE_REGISTER(name, func) tracepoint_probe_register(name, func)

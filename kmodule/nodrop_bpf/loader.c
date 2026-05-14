@@ -583,8 +583,6 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
     uint64_t active_sp;
     uint64_t active_stack_info_addr;
     uint64_t phdr_addr = 0;
-    // nanoseconds start1, end1;
-    // nanoseconds start2, end2;
 
     char *argv[] = { MONITOR_PATH, NULL };
     const int argc = 1;
@@ -610,9 +608,7 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
     }
 
     if (!p->entry_addr) {
-        // start1 = nod_nsecs();
         retval = do_load_monitor(regs, &p->entry_addr, &p->load_addr, &phdr_addr, &p->interp_load_addr);
-        // end1 = nod_nsecs();
         if (retval != NOD_SUCCESS) {
             goto out;
         }
@@ -650,12 +646,8 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
 
     nod_proc_set_in(p);
 
-
-    // start1 = nod_nsecs();
     nod_prepare_security(p);
     nod_prepare_context(p, regs);
-    // end1 = nod_nsecs();
-    // pr_info("pre %llu\n", end1 - start1);
 
 	elf_reg_init(&current->thread, regs, 0);
 	regs->sp = active_sp;

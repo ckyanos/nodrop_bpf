@@ -169,7 +169,6 @@ add_custom_target(nodrop_bpf_table_check
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         DEPENDS
                 ${PROJECT_SOURCE_DIR}/scripts/nodrop_bpf_table_check.py
-                ${PROJECT_SOURCE_DIR}/scripts/nodrop_bpf_table_sync.py
                 ${BPF_KERNEL_DIR}/generated/table_audit.json
                 ${BPF_KERNEL_DIR}/generated/event_schema.h
                 ${BPF_KERNEL_DIR}/generated/event_filler_table.h

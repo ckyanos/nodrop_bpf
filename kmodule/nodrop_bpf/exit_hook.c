@@ -7,9 +7,6 @@
 #include <asm/syscall.h>
 #include <asm/unistd.h>
 
-#include "threadlet.h"
-#include "exit_hook.h"
-#include "runtime.h"
 #include "nodrop.h"
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)

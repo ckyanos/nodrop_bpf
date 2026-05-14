@@ -3,11 +3,15 @@
 
 #include <linux/ptrace.h>
 #include <linux/elf.h>
+#include <linux/sched.h>
+#include <linux/types.h>
 
 #include "common.h"
 #include "events.h"
 #include "procinfo.h"
 #include "ioctl.h"
+#include "nodrop_bpf_abi.h"
+#include "threadlet_abi.h"
 
 #define vpr_log(xxx, fmt, ...) pr_##xxx("(%d)%s[%d][%s:%d]: " fmt, smp_processor_id(), current->comm, current->pid, __func__, __LINE__, ##__VA_ARGS__)
 #define vpr_err(fmt, ...) vpr_log(err, fmt, ##__VA_ARGS__)
@@ -17,9 +21,6 @@
 // #define vpr_dbg(fmt, ...) vpr_log(info, fmt, ##__VA_ARGS__)
 
 #define NOD_TEST(task) if (!(task->cred->uid.val == 1000))
-// #define NOD_TEST(task) if (!(STR_EQU(current->comm, "stress")))
-// #define NOD_TEST(task) if (!(STR_EQU(current->comm, "helloworld")))
-#define STR_EQU(s1, s2) (strcmp(s1, s2) == 0)
 #define ASSERT(expr) BUG_ON(!(expr))
 
 #define NOD_SUCCESS 0
@@ -51,18 +52,79 @@
 
 typedef unsigned long syscall_arg_t;
 
-// exittrace.c
-int trace_register_init(void);
-void trace_register_destory(void);
-
 // proc.c
 int  proc_init(void);
 void proc_destroy(void);
 
+// runtime.c
+int runtime_enable(const struct nodrop_bpf_enable_req *req);
+int runtime_disable(void);
+int runtime_query(struct nodrop_bpf_status *status);
+int runtime_start_recording(void);
+int runtime_stop_recording(void);
+bool runtime_is_recording(void);
+bool runtime_should_trace_task(const struct task_struct *task);
+bool runtime_should_trace_ids(nodrop_bpf_u32 tgid, nodrop_bpf_u32 tid);
+bool runtime_tracepoint_debug_enabled(void);
+nodrop_bpf_u32 runtime_target_pid(void);
+nodrop_bpf_u32 runtime_mode(void);
+void runtime_note_seen(void);
+void runtime_note_emitted(void);
+void runtime_note_dropped_ring_full(void);
+void runtime_note_dropped_not_ready(void);
+void runtime_note_skipped(void);
+void runtime_note_isolated(void);
+void runtime_set_active_threads(nodrop_bpf_u32 active_threads);
+void runtime_note_flush(enum nod_threadlet_flush_reason reason);
+void runtime_set_last_error(int err);
+void runtime_set_invariant_violation(bool violated);
 
-int nod_daemon_init(void);
-void nod_daemon_destroy(void);
-int nod_daemon_submit_proc(struct nod_proc_info *p);
+// trace.c
+int trace_start(void);
+int trace_prepare_start(void);
+void trace_stop(void);
+void trace_flush_all(void);
+
+// exit_hook.c
+int exit_hook_start(void);
+void exit_hook_stop(void);
+
+// kfunc.c
+int kfunc_register(void);
+void kfunc_unregister(void);
+int nod_bpf_event_begin(u16 type, u64 flags);
+int nod_bpf_event_append_param(u16 idx, u16 param_type,
+			       const void *data, u32 data__sz);
+int nod_bpf_event_append_scalar(u16 idx, s64 value);
+int nod_bpf_event_commit(void);
+int nod_bpf_event_abort(u32 reason);
+
+// threadlet.c
+#define THREADLET_RAW_MAX_EVENT_SIZE 4096U
+
+struct threadlet_raw_submit {
+	const void *data;
+	u32 len;
+	u64 flags;
+};
+
+int threadlet_init(void);
+void threadlet_destroy(void);
+int threadlet_start(void);
+void threadlet_stop(void);
+int threadlet_seed_current(void);
+int threadlet_prepare_current(struct pt_regs *regs);
+void threadlet_release_task(struct task_struct *task);
+int threadlet_submit_raw(const struct threadlet_raw_submit *submit);
+int threadlet_event_begin(u16 type, u64 flags);
+int threadlet_event_append_param(u16 idx, u16 param_type,
+				 const void *data, u32 len);
+int threadlet_event_append_scalar(u16 idx, s64 value);
+int threadlet_event_commit(void);
+int threadlet_event_abort(u32 reason);
+bool threadlet_needs_flush_current(void);
+int threadlet_flush_current(struct pt_regs *regs);
+int threadlet_force_exit_flush_current(struct pt_regs *regs);
 
 // privil.c
 unsigned int nod_get_seccomp(void);
@@ -71,23 +133,14 @@ void nod_prepare_security(struct nod_proc_info *p);
 void nod_restore_context(struct nod_proc_info *p, struct pt_regs *regs);
 void nod_restore_security(struct nod_proc_info *p);
 
-// trace.c
-int trace_syscall(void);
-void untrace_syscall(void);
-int  tracepoint_init(void);
-void tracepoint_destory(void);
-
 // procinfo.c
-int procinfo_init(void);
-void procinfo_destroy(void);
 struct nod_proc_info * 
 nod_proc_acquire(enum nod_proc_status status, enum nod_proc_status *pre, 
-				int ioctl_fd, struct task_struct *task);
+					int ioctl_fd, struct task_struct *task);
 enum nod_proc_status nod_proc_release(struct task_struct *task);
 void nod_init_procinfo(struct task_struct *task, struct nod_proc_info *p);
 int nod_copy_procinfo(struct task_struct *task, struct nod_proc_info *p);
 int nod_share_procinfo(struct task_struct *task, struct nod_proc_info *p);
-int nod_event_from(struct nod_proc_info **p);
 int nod_proc_check_mm(struct nod_proc_info *p, unsigned long addr, unsigned long length);
 unsigned long nod_proc_traverse(int (*func)(struct nod_proc_info *, unsigned long *, va_list), ...);
 void nod_free_procinfo(struct nod_proc_info *p);
@@ -98,9 +151,6 @@ int nod_load_monitor(struct nod_proc_info *p);
 int nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs);
 int nod_mmap_check(unsigned long addr, unsigned long length);
 
-// event.c
-DECLARE_PER_CPU(struct nod_event_statistic, g_stat);
-int record_one_event(struct nod_proc_info *p, enum nod_event_type type, struct nod_event_data *event_datap);
 int init_buffer(struct nod_buffer *buffer);
 void free_buffer(struct nod_buffer *buffer);
 void reset_buffer(struct nod_buffer *buffer, int flags);
@@ -114,29 +164,6 @@ int elf_load_shstrtab(struct elfhdr *elf_ex, struct elf_shdr *elf_shdrs, struct 
 unsigned long elf_load_binary(struct elfhdr *elf_ex, struct file *binary, uint64_t *map_addr, unsigned long no_base, struct elf_phdr *elf_phdrs);
 unsigned long elf_load_binary_anon(struct elfhdr *elf_ex, struct file *binary, uint64_t *map_addr, unsigned long no_base, struct elf_phdr *elf_phdrs);
 void elf_reg_init(struct thread_struct *t, struct pt_regs *regs, const u16 ds);
-
-/*
- * fillers.c
- *
- * These are analogous to get_user(), copy_from_user() and strncpy_from_user(),
- * but they can't sleep, barf on page fault or be preempted
- */
-#define nod_get_user(x, ptr) (nod_copy_from_user(&x, ptr, sizeof(x)) ? -EFAULT : 0)
-unsigned long nod_copy_from_user(void *to, const void __user *from, unsigned long n);
-long nod_strncpy_from_user(char *to, const char __user *from, unsigned long n);
-int nod_filler_callback(struct event_filler_arguments *args);
-
-// syscall_table.c
-#define SYSCALL_TABLE_ID0 0
-struct syscall_evt_pair {
-	int flags;
-	enum nod_event_type event_type;
-} _packed;
-extern const struct syscall_evt_pair g_syscall_event_table[];
-
-
-// filler_table.c
-extern const struct nod_event_entry g_nod_events[];
 
 // kernel_hacks
 #include <linux/version.h>
@@ -210,24 +237,3 @@ static inline struct inode *file_inode(struct file *f)
 #endif
 
 #endif // NODROP_H_
-
-static void __attribute__((unused))
-memory_dump(char *p, size_t size)
-{
-    unsigned int j;
-	pr_info("memory dump at 0x%lx (%ld)\n", (unsigned long)p, size);
-    for (j = 0; j < size; j += 8)
-        pr_info("%*ph\n", 8, &p[j]);
-}
-
-__attribute__((unused))
-static inline nanoseconds nod_nsecs(void) {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 17, 0)
-	return ktime_get_real_ns();
-#else
-	/* Don't have ktime_get_real functions */
-	struct timespec ts;
-	getnstimeofday(&ts);
-	return SECOND_IN_NS * ts.tv_sec + ts.tv_nsec;
-#endif
-}
