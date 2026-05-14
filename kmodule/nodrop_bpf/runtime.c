@@ -12,10 +12,9 @@ struct runtime_ctx {
 	atomic64_t dropped_ring_full;
 	atomic64_t dropped_not_ready;
 	atomic64_t skipped;
-	atomic64_t isolated;
+	atomic64_t filtered;
 	atomic64_t attach_ok;
 	atomic64_t attach_fail;
-	atomic64_t dual_write_detected;
 	atomic64_t flush_event_exit;
 	atomic64_t flush_process_exit;
 	atomic64_t flush_stop;
@@ -39,10 +38,9 @@ static void __runtime_reset_counters(void)
 	atomic64_set(&g_runtime.dropped_ring_full, 0);
 	atomic64_set(&g_runtime.dropped_not_ready, 0);
 	atomic64_set(&g_runtime.skipped, 0);
-	atomic64_set(&g_runtime.isolated, 0);
+	atomic64_set(&g_runtime.filtered, 0);
 	atomic64_set(&g_runtime.attach_ok, 0);
 	atomic64_set(&g_runtime.attach_fail, 0);
-	atomic64_set(&g_runtime.dual_write_detected, 0);
 	atomic64_set(&g_runtime.flush_event_exit, 0);
 	atomic64_set(&g_runtime.flush_process_exit, 0);
 	atomic64_set(&g_runtime.flush_stop, 0);
@@ -241,9 +239,9 @@ void runtime_note_skipped(void)
 	atomic64_inc(&g_runtime.skipped);
 }
 
-void runtime_note_isolated(void)
+void runtime_note_filtered(void)
 {
-	atomic64_inc(&g_runtime.isolated);
+	atomic64_inc(&g_runtime.filtered);
 }
 
 void runtime_set_active_threads(nodrop_bpf_u32 active_threads)
@@ -292,7 +290,7 @@ int runtime_query(struct nodrop_bpf_status *status)
 	nodrop_bpf_u64 dropped_ring_full;
 	nodrop_bpf_u64 dropped_not_ready;
 	nodrop_bpf_u64 skipped;
-	nodrop_bpf_u64 isolated;
+	nodrop_bpf_u64 filtered;
 	nodrop_bpf_u64 dropped_total;
 	bool enabled;
 	nodrop_bpf_u32 runtime_state;
@@ -315,7 +313,7 @@ int runtime_query(struct nodrop_bpf_status *status)
 	dropped_ring_full = (nodrop_bpf_u64)atomic64_read(&g_runtime.dropped_ring_full);
 	dropped_not_ready = (nodrop_bpf_u64)atomic64_read(&g_runtime.dropped_not_ready);
 	skipped = (nodrop_bpf_u64)atomic64_read(&g_runtime.skipped);
-	isolated = (nodrop_bpf_u64)atomic64_read(&g_runtime.isolated);
+	filtered = (nodrop_bpf_u64)atomic64_read(&g_runtime.filtered);
 	dropped_total = dropped_ring_full + dropped_not_ready;
 
 	memset(status, 0, sizeof(*status));
@@ -329,23 +327,15 @@ int runtime_query(struct nodrop_bpf_status *status)
 	status->dropped_not_ready = dropped_not_ready;
 	status->dropped_total = dropped_total;
 	status->skipped = skipped;
-	status->isolated = isolated;
+	status->filtered = filtered;
 	status->attach_ok = (nodrop_bpf_u64)atomic64_read(&g_runtime.attach_ok);
 	status->attach_fail = (nodrop_bpf_u64)atomic64_read(&g_runtime.attach_fail);
-	status->dual_write_detected =
-		atomic64_read(&g_runtime.dual_write_detected) ? 1U : 0U;
 	status->active_threads = (nodrop_bpf_u32)atomic_read(&g_runtime.active_threads);
 	status->threadlet_active_threads = status->active_threads;
-	status->threadlet_mode = req.threadlet_mode;
-	status->nodrop_bpf_threadlet_enable = req.nodrop_bpf_threadlet_enable;
 	status->runtime_state = runtime_state;
 	status->kfunc_ready = trace_ready ? 1U : 0U;
-	status->threadlet_ready = (enabled &&
-			       req.threadlet_mode == NODROP_BPF_THREADLET_MODE_FULL &&
-			       req.nodrop_bpf_threadlet_enable != 0 &&
-			       trace_ready) ? 1U : 0U;
-	status->nodrop_bpf_gate = (status->kfunc_ready && status->threadlet_ready &&
-				    status->dual_write_detected == 0U) ? 1U : 0U;
+	status->threadlet_ready = (enabled && trace_ready) ? 1U : 0U;
+	status->nodrop_bpf_gate = (status->kfunc_ready && status->threadlet_ready) ? 1U : 0U;
 	status->flush_event_exit =
 		(nodrop_bpf_u64)atomic64_read(&g_runtime.flush_event_exit);
 	status->flush_process_exit =

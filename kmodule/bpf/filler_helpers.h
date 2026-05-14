@@ -349,15 +349,6 @@ static __always_inline void nod_bpf_count_tail_call_miss(void)
 	}
 }
 
-static __always_inline void nod_bpf_count_fallback_exit_regs(void)
-{
-	struct nod_bpf_stats *stats = nod_bpf_get_stats();
-
-	if(stats) {
-		__sync_fetch_and_add(&stats->fallback_exit_regs, 1);
-	}
-}
-
 static __always_inline int nod_bpf_builder_emit(struct nod_bpf_event_builder *builder)
 {
 #ifdef NOD_BPF_HAVE_NODROP_BPF_KFUNC

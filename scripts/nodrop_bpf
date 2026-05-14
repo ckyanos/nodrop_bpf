@@ -117,11 +117,6 @@ load_module()
 		check_loaded_module_matches
 		return 0
 	fi
-	if lsmod | awk '{print $1}' | grep -qx nodrop_hybrid; then
-		echo "legacy module nodrop_hybrid is loaded; not unloading it automatically" >&2
-		echo "stop current workloads and use a maintenance window before replacing it with nodrop_bpf" >&2
-		exit 1
-	fi
 	need_file "${KO}" "nodrop_bpf kernel module"
 	insmod "${KO}"
 }
@@ -219,12 +214,6 @@ doctor)
 		echo no
 	fi
 	printf 'installed_srcversion: %s\n' "$(modinfo -F srcversion "${KO}" 2>/dev/null || true)"
-	printf 'legacy_loaded: '
-	if lsmod | awk '{print $1}' | grep -qx nodrop_hybrid; then
-		echo nodrop_hybrid
-	else
-		echo no
-	fi
 	if loaded_module_matches; then
 		[[ -x "${CTL}" ]] && "${CTL}" status --state-file "${STATE_FILE}" --json || true
 	else

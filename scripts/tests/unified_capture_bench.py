@@ -49,7 +49,7 @@ RAW_COLUMNS = [
     "ebpf_seen",
     "threadlet_seen",
     "skipped",
-    "isolated",
+    "filtered",
     "attach_ok",
     "attach_fail",
     "active_threads",
@@ -413,7 +413,7 @@ class UnifiedBench:
 
     def _parse_nodrop_stats(self, stderr_text: str) -> Dict[str, Optional[float]]:
         m = re.search(
-            r"nodrop-final stats seen=(\d+) emitted=(\d+) dropped=(\d+) dropped_ring_full=(\d+) dropped_not_ready=(\d+) skipped=(\d+) isolated=(\d+) attach_ok=(\d+) attach_fail=(\d+) active_threads=(\d+)",
+            r"nodrop-final stats seen=(\d+) emitted=(\d+) dropped=(\d+) dropped_ring_full=(\d+) dropped_not_ready=(\d+) skipped=(\d+) filtered=(\d+) attach_ok=(\d+) attach_fail=(\d+) active_threads=(\d+)",
             stderr_text,
         )
         if not m:
@@ -424,7 +424,7 @@ class UnifiedBench:
         dropped_ring_full = int(m.group(4))
         dropped_not_ready = int(m.group(5))
         skipped = int(m.group(6))
-        isolated = int(m.group(7))
+        filtered = int(m.group(7))
         attach_ok = int(m.group(8))
         attach_fail = int(m.group(9))
         active_threads = int(m.group(10))
@@ -437,7 +437,7 @@ class UnifiedBench:
             "dropped_not_ready": float(dropped_not_ready),
             "capture_success_ratio": ratio,
             "skipped": float(skipped),
-            "isolated": float(isolated),
+            "filtered": float(filtered),
             "attach_ok": float(attach_ok),
             "attach_fail": float(attach_fail),
             "active_threads": float(active_threads),
@@ -475,7 +475,7 @@ class UnifiedBench:
             "dropped_not_ready": float(raw.get("dropped_not_ready", 0.0)),
             "capture_success_ratio": ratio,
             "skipped": float(raw.get("skipped", 0.0)),
-            "isolated": float(raw.get("isolated", 0.0)),
+            "filtered": float(raw.get("filtered", 0.0)),
             "attach_ok": float(raw.get("attach_ok", 0.0)),
             "attach_fail": float(raw.get("attach_fail", 0.0)),
             "active_threads": float(raw.get("active_threads", 0.0)),
@@ -634,7 +634,7 @@ class UnifiedBench:
             "dropped_ring_full",
             "dropped_not_ready",
             "skipped",
-            "isolated",
+            "filtered",
             "attach_ok",
             "attach_fail",
             "active_threads",
@@ -683,7 +683,7 @@ class UnifiedBench:
             "dropped_ring_full",
             "dropped_not_ready",
             "skipped",
-            "isolated",
+            "filtered",
             "attach_ok",
             "attach_fail",
             "active_threads",
@@ -692,7 +692,6 @@ class UnifiedBench:
             "nodrop_bpf_gate",
             "kfunc_ready",
             "threadlet_ready",
-            "dual_write_detected",
         ):
             if key in obj:
                 try:
@@ -731,7 +730,7 @@ class UnifiedBench:
             "ebpf_seen": ebpf_seen,
             "threadlet_seen": threadlet_seen,
             "skipped": stats.get("skipped"),
-            "isolated": stats.get("isolated"),
+            "filtered": stats.get("filtered"),
             "attach_ok": stats.get("attach_ok"),
             "attach_fail": stats.get("attach_fail"),
             "active_threads": stats.get("active_threads"),
@@ -793,7 +792,6 @@ class UnifiedBench:
                     f"nodrop_bpf_gate check failed: "
                     f"kfunc_ready={int(gate.get('kfunc_ready', 0.0))} "
                     f"threadlet_ready={int(gate.get('threadlet_ready', 0.0))} "
-                    f"dual_write_detected={int(gate.get('dual_write_detected', 0.0))} "
                     f"nodrop_bpf_gate={int(gate.get('nodrop_bpf_gate', 0.0))}"
                 )
             raise RuntimeError(
@@ -961,7 +959,7 @@ class UnifiedBench:
             "dropped_not_ready": None,
             "capture_success_ratio": ratio,
             "skipped": None,
-            "isolated": None,
+            "filtered": None,
             "attach_ok": None,
             "attach_fail": None,
             "active_threads": None,
@@ -1041,7 +1039,7 @@ class UnifiedBench:
             "ebpf_seen",
             "threadlet_seen",
             "skipped",
-            "isolated",
+            "filtered",
             "attach_ok",
             "attach_fail",
             "active_threads",

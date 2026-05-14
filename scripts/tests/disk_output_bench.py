@@ -274,15 +274,15 @@ def parse_nodrop_stats(text):
     match = re.search(
         r"nodrop-final stats seen=([0-9]+) emitted=([0-9]+) dropped=([0-9]+) "
         r"dropped_ring_full=([0-9]+) dropped_not_ready=([0-9]+) skipped=([0-9]+) "
-        r"isolated=([0-9]+).*drop_output_full=([0-9]+)",
+        r"filtered=([0-9]+).*drop_output_full=([0-9]+)",
         text,
     )
     if not match:
         raise RuntimeError(f"failed to parse nodrop stats:\n{text}")
-    seen, emitted, dropped, ring_full, not_ready, skipped, isolated, output_full = map(
+    seen, emitted, dropped, ring_full, not_ready, skipped, filtered, output_full = map(
         int, match.groups()
     )
-    return seen, emitted, dropped, ring_full, not_ready, skipped, isolated, output_full
+    return seen, emitted, dropped, ring_full, not_ready, skipped, filtered, output_full
 
 
 def run_sysdig(args, mode, workload, run_idx):
@@ -416,7 +416,7 @@ def run_nodrop(args, workload, run_idx, mode_label="nodrop-bpf"):
         output_bytes = dir_size(output_dir) + dir_size(monitor_dir)
         if rc not in (0, -signal.SIGINT):
             raise RuntimeError(text.strip() or f"nodrop exited with rc={rc}")
-        seen, emitted, dropped, ring_full, not_ready, skipped, isolated, output_full = parse_nodrop_stats(text)
+        seen, emitted, dropped, ring_full, not_ready, skipped, filtered, output_full = parse_nodrop_stats(text)
         return {
             "workload_units": units,
             "throughput_per_sec": throughput,
@@ -430,7 +430,7 @@ def run_nodrop(args, workload, run_idx, mode_label="nodrop-bpf"):
             "dropped_ring_full": ring_full,
             "dropped_not_ready": not_ready,
             "skipped": skipped,
-            "isolated": isolated,
+            "filtered": filtered,
             "drop_output_full": output_full,
         }
     finally:
@@ -455,7 +455,7 @@ def error_row(exc):
         "dropped_ring_full": "",
         "dropped_not_ready": "",
         "skipped": "",
-        "isolated": "",
+        "filtered": "",
         "drop_output_full": "",
         "error": str(exc).replace("\n", " ")[:700],
     }
@@ -608,7 +608,7 @@ def main():
         "dropped_ring_full",
         "dropped_not_ready",
         "skipped",
-        "isolated",
+        "filtered",
         "drop_output_full",
         "error",
     ]

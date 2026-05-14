@@ -73,7 +73,7 @@ void runtime_note_emitted(void);
 void runtime_note_dropped_ring_full(void);
 void runtime_note_dropped_not_ready(void);
 void runtime_note_skipped(void);
-void runtime_note_isolated(void);
+void runtime_note_filtered(void);
 void runtime_set_active_threads(nodrop_bpf_u32 active_threads);
 void runtime_note_flush(enum nod_threadlet_flush_reason reason);
 void runtime_set_last_error(int err);

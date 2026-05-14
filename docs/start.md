@@ -237,10 +237,6 @@ ls -l /root/nodrop_bpf/build/monitor/monitor
 
 不要在 monitor 路径未修复时反复 `insmod`。
 
-### `legacy module nodrop_hybrid is loaded`
-
-说明旧模块还在内核里。`nodrop_bpf` 不会自动卸载它。先停止 workload 和 collector，再在维护窗口切换模块。
-
 ### `loaded nodrop_bpf module does not match installed`
 
 说明 `/usr/bin/nodrop_bpf_ctl` 和当前已加载的 `nodrop_bpf.ko` ABI 不一致。执行:

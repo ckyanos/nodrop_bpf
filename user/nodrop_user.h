@@ -42,12 +42,11 @@ struct nod_runtime_stats {
 	uint64_t skipped;
 	uint64_t skip_tail_call_miss;
 	uint64_t skip_filler_internal;
-	uint64_t isolated;
+	uint64_t filtered;
 	uint64_t drop_build_fail;
 	uint64_t drop_submit_enospc;
 	uint64_t drop_submit_not_ready;
 	uint64_t drop_output_full;
-	uint64_t fallback_exit_regs;
 };
 
 #endif

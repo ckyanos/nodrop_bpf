@@ -26,8 +26,6 @@ struct ctl_config {
 	uint32_t mode;
 	uint32_t target_pid;
 	uint32_t ring_size_mb;
-	uint32_t threadlet_mode;
-	uint32_t flags;
 	bool status_json;
 	char target_comm[NODROP_BPF_COMM_LEN];
 	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
@@ -43,8 +41,6 @@ struct ctl_state_file {
 	uint32_t mode;
 	uint32_t target_pid;
 	uint32_t ring_size_mb;
-	uint32_t threadlet_mode;
-	uint32_t flags;
 	char target_comm[NODROP_BPF_COMM_LEN];
 	char stats_file[PATH_MAX];
 	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
@@ -59,7 +55,7 @@ struct ctl_stats_file {
 	uint64_t dropped_ring_full;
 	uint64_t dropped_not_ready;
 	uint64_t skipped;
-	uint64_t isolated;
+	uint64_t filtered;
 	uint64_t attach_ok;
 	uint64_t attach_fail;
 	uint64_t active_threads;
@@ -165,9 +161,6 @@ static void init_default_config(struct ctl_config *cfg)
 	memset(cfg, 0, sizeof(*cfg));
 	cfg->mode = NODROP_BPF_MODE_TARGETED;
 	cfg->ring_size_mb = 1;
-	cfg->threadlet_mode = NODROP_BPF_THREADLET_MODE_FULL;
-	cfg->flags = NODROP_BPF_FLAG_THREADLET_FULL | NODROP_BPF_FLAG_NO_FALLBACK |
-		     NODROP_BPF_FLAG_NO_DUAL_WRITE;
 	cfg->status_json = false;
 	snprintf(cfg->bpffs_dir, sizeof(cfg->bpffs_dir), "%s", NODROP_BPF_DEFAULT_BPFFS_DIR);
 	snprintf(cfg->state_file, sizeof(cfg->state_file), "%s", NODROP_BPF_DEFAULT_STATE_FILE);
@@ -218,8 +211,6 @@ static int write_state_file(const char *path, const struct ctl_state_file *state
 	fprintf(fp, "mode=%u\n", state->mode);
 	fprintf(fp, "target_pid=%u\n", state->target_pid);
 	fprintf(fp, "ring_size_mb=%u\n", state->ring_size_mb);
-	fprintf(fp, "threadlet_mode=%u\n", state->threadlet_mode);
-	fprintf(fp, "flags=%u\n", state->flags);
 	fprintf(fp, "target_comm=%s\n", state->target_comm);
 	fprintf(fp, "stats_file=%s\n", state->stats_file);
 	fprintf(fp, "bpffs_dir=%s\n", state->bpffs_dir);
@@ -259,10 +250,6 @@ static int read_state_file(const char *path, struct ctl_state_file *state)
 			state->target_pid = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "ring_size_mb") == 0) {
 			state->ring_size_mb = (uint32_t)strtoul(value, NULL, 10);
-		} else if(strcmp(key, "threadlet_mode") == 0) {
-			state->threadlet_mode = (uint32_t)strtoul(value, NULL, 10);
-		} else if(strcmp(key, "flags") == 0) {
-			state->flags = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "target_comm") == 0) {
 			snprintf(state->target_comm, sizeof(state->target_comm), "%s", value);
 		} else if(strcmp(key, "stats_file") == 0) {
@@ -315,8 +302,8 @@ static int read_stats_file(const char *path, struct ctl_stats_file *stats)
 			stats->dropped_not_ready = val;
 		} else if(strcmp(key, "skipped") == 0) {
 			stats->skipped = val;
-		} else if(strcmp(key, "isolated") == 0) {
-			stats->isolated = val;
+		} else if(strcmp(key, "filtered") == 0) {
+			stats->filtered = val;
 		} else if(strcmp(key, "attach_ok") == 0) {
 			stats->attach_ok = val;
 		} else if(strcmp(key, "attach_fail") == 0) {
@@ -421,9 +408,6 @@ static int parse_start_args(int argc, char **argv, struct ctl_config *cfg)
 	if(cfg->ring_size_mb == 0) {
 		return -1;
 	}
-	cfg->threadlet_mode = NODROP_BPF_THREADLET_MODE_FULL;
-	cfg->flags |= NODROP_BPF_FLAG_THREADLET_FULL | NODROP_BPF_FLAG_NO_FALLBACK |
-		      NODROP_BPF_FLAG_NO_DUAL_WRITE;
 	return 0;
 }
 
@@ -557,10 +541,6 @@ static int do_start(const struct ctl_config *cfg)
 	req.target_pid = cfg->target_pid;
 	snprintf(req.target_comm, sizeof(req.target_comm), "%s", cfg->target_comm);
 	req.ring_size_mb = cfg->ring_size_mb;
-	req.max_channels = 1;
-	req.threadlet_mode = cfg->threadlet_mode;
-	req.nodrop_bpf_threadlet_enable = 1;
-	req.flags = cfg->flags;
 	snprintf(req.bpffs_dir, sizeof(req.bpffs_dir), "%s", cfg->bpffs_dir);
 
 	rc = ioctl(fd, NOD_IOCTL_NODROP_BPF_ENABLE, &req);
@@ -677,13 +657,12 @@ static int do_start(const struct ctl_config *cfg)
 		}
 		close(fd);
 	}
-	if(!gate_status.nodrop_bpf_gate || gate_status.dual_write_detected ||
+	if(!gate_status.nodrop_bpf_gate ||
 	   gate_status.runtime_state != NODROP_BPF_RUNTIME_RECORDING ||
 	   gate_status.invariant_violation != 0U) {
 		fprintf(stderr,
-			"nodrop_bpf gate check failed (nodrop_bpf_gate=%u dual_write_detected=%u runtime_state=%u invariant_violation=%u)\n",
+			"nodrop_bpf gate check failed (nodrop_bpf_gate=%u runtime_state=%u invariant_violation=%u)\n",
 			gate_status.nodrop_bpf_gate,
-			gate_status.dual_write_detected,
 			gate_status.runtime_state,
 			gate_status.invariant_violation);
 		(void)kill(collector_pid, SIGTERM);
@@ -711,8 +690,6 @@ static int do_start(const struct ctl_config *cfg)
 	state.mode = cfg->mode;
 	state.target_pid = cfg->target_pid;
 	state.ring_size_mb = cfg->ring_size_mb;
-	state.threadlet_mode = cfg->threadlet_mode;
-	state.flags = cfg->flags;
 	snprintf(state.target_comm, sizeof(state.target_comm), "%s", cfg->target_comm);
 	snprintf(state.stats_file, sizeof(state.stats_file), "%s", cfg->stats_file);
 	snprintf(state.bpffs_dir, sizeof(state.bpffs_dir), "%s", cfg->bpffs_dir);
@@ -785,7 +762,7 @@ static int do_status(const char *state_file, bool as_json)
 	unsigned long long out_dropped_ring_full;
 	unsigned long long out_dropped_not_ready;
 	unsigned long long out_skipped;
-	unsigned long long out_isolated;
+	unsigned long long out_filtered;
 	unsigned long long out_attach_ok;
 	unsigned long long out_attach_fail;
 	unsigned long long out_ebpf_seen = 0;
@@ -836,10 +813,9 @@ static int do_status(const char *state_file, bool as_json)
 			       "\"ebpf_seen\":%llu,\"ebpf_emitted\":%llu,\"ebpf_dropped\":%llu,"
 			       "\"threadlet_seen\":%llu,\"threadlet_emitted\":%llu,\"threadlet_dropped\":%llu,"
 			       "\"dropped_ring_full\":%llu,\"dropped_not_ready\":%llu,"
-			       "\"skipped\":%llu,\"isolated\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
-			       "\"threadlet_mode\":%u,\"nodrop_bpf_threadlet_enable\":%u,\"kfunc_ready\":%u,"
-			       "\"threadlet_ready\":%u,\"collector_alive\":%u,\"threadlet_active_threads\":%u,"
-			       "\"dual_write_detected\":%u,\"nodrop_bpf_gate\":%u,"
+			       "\"skipped\":%llu,\"filtered\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
+			       "\"kfunc_ready\":%u,\"threadlet_ready\":%u,\"collector_alive\":%u,"
+			       "\"threadlet_active_threads\":%u,\"nodrop_bpf_gate\":%u,"
 			       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
 			       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
 			       "\"last_error_code\":%d,\"invariant_violation\":%u,"
@@ -862,16 +838,13 @@ static int do_status(const char *state_file, bool as_json)
 			       (unsigned long long)kstatus.dropped_ring_full,
 			       (unsigned long long)kstatus.dropped_not_ready,
 			       (unsigned long long)kstatus.skipped,
-			       (unsigned long long)kstatus.isolated,
+			       (unsigned long long)kstatus.filtered,
 			       (unsigned long long)kstatus.attach_ok,
 			       (unsigned long long)kstatus.attach_fail,
-			       kstatus.threadlet_mode,
-			       kstatus.nodrop_bpf_threadlet_enable,
 			       kstatus.kfunc_ready,
 			       kstatus.threadlet_ready,
 			       collector_alive,
 			       kstatus.threadlet_active_threads,
-			       kstatus.dual_write_detected,
 			       kstatus.nodrop_bpf_gate,
 			       (unsigned long long)kstatus.flush_event_exit,
 			       (unsigned long long)kstatus.flush_process_exit,
@@ -881,7 +854,7 @@ static int do_status(const char *state_file, bool as_json)
 			       kstatus.invariant_violation,
 			       note);
 		} else {
-			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu threadlet_mode=%u nodrop_bpf_threadlet=%u kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
 			       status_label,
 			       kstatus.enabled,
 			       kstatus.mode,
@@ -893,16 +866,13 @@ static int do_status(const char *state_file, bool as_json)
 			       (unsigned long long)kstatus.dropped_ring_full,
 			       (unsigned long long)kstatus.dropped_not_ready,
 			       (unsigned long long)kstatus.skipped,
-			       (unsigned long long)kstatus.isolated,
+			       (unsigned long long)kstatus.filtered,
 			       (unsigned long long)kstatus.attach_ok,
 			       (unsigned long long)kstatus.attach_fail,
-			       kstatus.threadlet_mode,
-			       kstatus.nodrop_bpf_threadlet_enable,
 			       kstatus.kfunc_ready,
 			       kstatus.threadlet_ready,
 			       collector_alive,
 			       kstatus.threadlet_active_threads,
-			       kstatus.dual_write_detected,
 			       kstatus.nodrop_bpf_gate,
 			       (unsigned long long)kstatus.flush_event_exit,
 			       (unsigned long long)kstatus.flush_process_exit,
@@ -934,7 +904,7 @@ static int do_status(const char *state_file, bool as_json)
 	out_dropped_ring_full = (unsigned long long)kstatus.dropped_ring_full;
 	out_dropped_not_ready = (unsigned long long)kstatus.dropped_not_ready;
 	out_skipped = (unsigned long long)kstatus.skipped;
-	out_isolated = (unsigned long long)kstatus.isolated;
+	out_filtered = (unsigned long long)kstatus.filtered;
 	out_attach_ok = (unsigned long long)kstatus.attach_ok;
 	out_attach_fail = (unsigned long long)kstatus.attach_fail;
 	out_threadlet_seen = (unsigned long long)kstatus.seen;
@@ -958,10 +928,9 @@ static int do_status(const char *state_file, bool as_json)
 		       "\"ebpf_seen\":%llu,\"ebpf_emitted\":%llu,\"ebpf_dropped\":%llu,"
 		       "\"threadlet_seen\":%llu,\"threadlet_emitted\":%llu,\"threadlet_dropped\":%llu,"
 		       "\"dropped_ring_full\":%llu,\"dropped_not_ready\":%llu,"
-		       "\"skipped\":%llu,\"isolated\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
-		       "\"threadlet_mode\":%u,\"nodrop_bpf_threadlet_enable\":%u,\"kfunc_ready\":%u,"
-		       "\"threadlet_ready\":%u,\"collector_alive\":%u,\"threadlet_active_threads\":%u,"
-		       "\"dual_write_detected\":%u,\"nodrop_bpf_gate\":%u,"
+		       "\"skipped\":%llu,\"filtered\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
+		       "\"kfunc_ready\":%u,\"threadlet_ready\":%u,\"collector_alive\":%u,"
+		       "\"threadlet_active_threads\":%u,\"nodrop_bpf_gate\":%u,"
 		       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
 		       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
 		       "\"last_error_code\":%d,\"invariant_violation\":%u,"
@@ -985,16 +954,13 @@ static int do_status(const char *state_file, bool as_json)
 		       out_dropped_ring_full,
 		       out_dropped_not_ready,
 		       out_skipped,
-		       out_isolated,
+		       out_filtered,
 		       out_attach_ok,
 		       out_attach_fail,
-		       kstatus.threadlet_mode,
-		       kstatus.nodrop_bpf_threadlet_enable,
 		       kstatus.kfunc_ready,
 		       kstatus.threadlet_ready,
 		       collector_alive,
 		       kstatus.threadlet_active_threads,
-		       kstatus.dual_write_detected,
 		       kstatus.nodrop_bpf_gate,
 		       (unsigned long long)kstatus.flush_event_exit,
 		       (unsigned long long)kstatus.flush_process_exit,
@@ -1004,7 +970,7 @@ static int do_status(const char *state_file, bool as_json)
 		       kstatus.invariant_violation,
 		       note);
 	} else {
-		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu isolated=%llu attach_ok=%llu attach_fail=%llu threadlet_mode=%u nodrop_bpf_threadlet=%u kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u dual_write_detected=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
 		       status_label,
 		       kstatus.enabled,
 		       state.mode,
@@ -1023,16 +989,13 @@ static int do_status(const char *state_file, bool as_json)
 		       out_dropped_ring_full,
 		       out_dropped_not_ready,
 		       out_skipped,
-		       out_isolated,
+		       out_filtered,
 		       out_attach_ok,
 		       out_attach_fail,
-		       kstatus.threadlet_mode,
-		       kstatus.nodrop_bpf_threadlet_enable,
 		       kstatus.kfunc_ready,
 		       kstatus.threadlet_ready,
 		       collector_alive,
 		       kstatus.threadlet_active_threads,
-		       kstatus.dual_write_detected,
 		       kstatus.nodrop_bpf_gate,
 		       (unsigned long long)kstatus.flush_event_exit,
 		       (unsigned long long)kstatus.flush_process_exit,

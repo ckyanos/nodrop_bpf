@@ -15,7 +15,6 @@
 
 - 顶层 `kmodule/` 构建目标。
 - `nodrop_kmodule` benchmark 模式。
-- 旧 `nodrop_hybrid` 模块名或控制工具。
 
 ## 2. NoDrop BPF 架构边界
 
@@ -105,7 +104,7 @@ df -h /root /tmp
 - `dropped_ring_full`
 - `dropped_not_ready`
 - `skipped`
-- `isolated`
+- `filtered`
 - `bytes`
 - `throughput_metric`
 - `throughput_value`

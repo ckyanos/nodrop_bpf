@@ -30,13 +30,13 @@ WORKLOAD_FILTERS = {
         "sysdig": "proc.name=nodrop-io-bench and evt.type!=page_fault",
         "nodrop": f"uid={TARGET_UID}; workload_comm=nodrop-io-bench",
         "scope_sysdig": "sinsp_proc_filter",
-        "scope_nodrop": "ebpf_uid_filter_workload_isolated",
+        "scope_nodrop": "ebpf_uid_filter_workload_scoped",
     },
     "redis": {
         "sysdig": "(proc.name=redis-server or proc.name=redis-benchmark) and evt.type!=page_fault",
         "nodrop": f"uid={TARGET_UID}; workload_comm=redis-server|redis-benchmark",
         "scope_sysdig": "sinsp_proc_filter",
-        "scope_nodrop": "ebpf_uid_filter_workload_isolated",
+        "scope_nodrop": "ebpf_uid_filter_workload_scoped",
     },
 }
 SYSDIG_OUTPUT_FIELDS = "*%evt.num %evt.time %evt.type %proc.name %evt.args"
@@ -444,7 +444,7 @@ def main():
         f.write("- Sysdig uses workload process-name filters: I/O `proc.name=nodrop-io-bench`, Redis `proc.name=redis-server or proc.name=redis-benchmark`.\n")
         f.write("- Main comparison columns are `seen/emitted/dropped/skipped`.\n")
         f.write("- For sysdig, main `seen/emitted` come from filtered `sinsp-example --bench-stats`; filtered drop/skip are unavailable and left empty.\n")
-        f.write("- For NoDrop, main `seen/emitted/dropped/skipped` come from target uid final stats; workload is isolated by running benchmark processes as uid 1000.\n")
+        f.write("- For NoDrop, main `seen/emitted/dropped/skipped` come from target uid final stats; workload is scoped by running benchmark processes as uid 1000.\n")
         f.write("- Shared `target_*` columns are filtered landing-output metrics. They are the only cross-mode event-volume columns.\n")
         f.write("- `nodrop_target_*` columns are NoDrop eBPF target-path counters after uid filtering.\n")
         f.write("- `sysdig_driver_*_global` columns are sysdig driver global counters before sinsp filter; do not compare them with NoDrop target counters.\n")

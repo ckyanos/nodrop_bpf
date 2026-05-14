@@ -31,11 +31,6 @@ enum nodrop_bpf_mode {
 	NODROP_BPF_MODE_COMM = 3,
 };
 
-enum nodrop_bpf_threadlet_mode {
-	NODROP_BPF_THREADLET_MODE_NONE = 0,
-	NODROP_BPF_THREADLET_MODE_FULL = 1,
-};
-
 enum nodrop_bpf_runtime_state {
 	NODROP_BPF_RUNTIME_DISABLED = 0,
 	NODROP_BPF_RUNTIME_ENABLED = 1,
@@ -43,18 +38,10 @@ enum nodrop_bpf_runtime_state {
 	NODROP_BPF_RUNTIME_STOPPING = 3,
 };
 
-#define NODROP_BPF_FLAG_THREADLET_FULL (1U << 0)
-#define NODROP_BPF_FLAG_NO_FALLBACK (1U << 1)
-#define NODROP_BPF_FLAG_NO_DUAL_WRITE (1U << 2)
-
 struct nodrop_bpf_enable_req {
 	nodrop_bpf_u32 mode;
 	nodrop_bpf_u32 target_pid;
 	nodrop_bpf_u32 ring_size_mb;
-	nodrop_bpf_u32 max_channels;
-	nodrop_bpf_u32 threadlet_mode;
-	nodrop_bpf_u32 nodrop_bpf_threadlet_enable;
-	nodrop_bpf_u32 flags;
 	char target_comm[NODROP_BPF_COMM_LEN];
 	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
 };
@@ -71,15 +58,12 @@ struct nodrop_bpf_status {
 	nodrop_bpf_u64 dropped_ring_full;
 	nodrop_bpf_u64 dropped_not_ready;
 	nodrop_bpf_u64 skipped;
-	nodrop_bpf_u64 isolated;
+	nodrop_bpf_u64 filtered;
 	nodrop_bpf_u64 attach_ok;
 	nodrop_bpf_u64 attach_fail;
-	nodrop_bpf_u32 threadlet_mode;
-	nodrop_bpf_u32 nodrop_bpf_threadlet_enable;
 	nodrop_bpf_u32 kfunc_ready;
 	nodrop_bpf_u32 threadlet_ready;
 	nodrop_bpf_u32 threadlet_active_threads;
-	nodrop_bpf_u32 dual_write_detected;
 	nodrop_bpf_u32 nodrop_bpf_gate;
 	nodrop_bpf_u32 runtime_state;
 	nodrop_bpf_u64 flush_event_exit;

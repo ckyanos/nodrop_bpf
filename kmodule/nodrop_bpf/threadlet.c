@@ -416,7 +416,7 @@ int threadlet_submit_raw(const struct threadlet_raw_submit *submit)
 		return -EINVAL;
 	}
 	if(!runtime_should_trace_task(current)) {
-		runtime_note_isolated();
+		runtime_note_filtered();
 		return -EAGAIN;
 	}
 
@@ -499,7 +499,7 @@ int threadlet_event_begin(u16 type, u64 flags)
 		return -EAGAIN;
 	}
 	if(!runtime_should_trace_task(current)) {
-		runtime_note_isolated();
+		runtime_note_filtered();
 		return -EAGAIN;
 	}
 
