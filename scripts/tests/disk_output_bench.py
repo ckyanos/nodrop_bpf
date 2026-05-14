@@ -285,17 +285,6 @@ def parse_nodrop_stats(text):
     return seen, emitted, dropped, ring_full, not_ready, skipped, isolated, output_full
 
 
-def parse_nodrop_bpf_status(text):
-    match = re.search(
-        r"nodrop-hybrid-status-final seen=([0-9]+) emitted=([0-9]+) dropped=([0-9]+) "
-        r"dropped_ring_full=([0-9]+) dropped_not_ready=([0-9]+)",
-        text,
-    )
-    if not match:
-        return None
-    return tuple(map(int, match.groups()))
-
-
 def run_sysdig(args, mode, workload, run_idx):
     log_dir = args.out_dir / "logs" / safe_name(workload) / f"sysdig_{mode}_run{run_idx}"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -392,7 +381,7 @@ def run_scap_open_bpf(args, workload, run_idx):
         run(["pkill", "-f", "scap-open"])
 
 
-def run_nodrop(args, workload, run_idx, mode_label="nodrop-hybrid-full-buf"):
+def run_nodrop(args, workload, run_idx, mode_label="nodrop-bpf"):
     safe_mode = safe_name(mode_label)
     log_dir = args.out_dir / "logs" / safe_name(workload) / f"{safe_mode}_run{run_idx}"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -428,31 +417,18 @@ def run_nodrop(args, workload, run_idx, mode_label="nodrop-hybrid-full-buf"):
         if rc not in (0, -signal.SIGINT):
             raise RuntimeError(text.strip() or f"nodrop exited with rc={rc}")
         seen, emitted, dropped, ring_full, not_ready, skipped, isolated, output_full = parse_nodrop_stats(text)
-        hybrid_status = parse_nodrop_bpf_status(text)
-        drain_match = re.search(r"nodrop-hybrid-drain-final events=([0-9]+)(?: lost=([0-9]+))?", text)
-        success = int(drain_match.group(1)) if drain_match else emitted
-        drain_lost = int(drain_match.group(2) or 0) if drain_match else 0
-        if hybrid_status:
-            _status_seen, _status_emitted, status_dropped, status_ring_full, status_not_ready = hybrid_status
-            dropped_total = dropped + status_dropped + drain_lost
-            ring_full_total = ring_full + status_ring_full + drain_lost
-            not_ready_total = not_ready + status_not_ready
-        else:
-            dropped_total = dropped + drain_lost
-            ring_full_total = ring_full + drain_lost
-            not_ready_total = not_ready
         return {
             "workload_units": units,
             "throughput_per_sec": throughput,
             "throughput_metric": metric,
             "seen": seen,
-            "success": success,
-            "dropped": dropped_total,
-            "loss_gap": max(0, seen - success),
-            "delivery_ratio": success / float(seen) if seen else 0.0,
+            "success": emitted,
+            "dropped": dropped,
+            "loss_gap": max(0, seen - emitted),
+            "delivery_ratio": emitted / float(seen) if seen else 0.0,
             "output_bytes": output_bytes,
-            "dropped_ring_full": ring_full_total,
-            "dropped_not_ready": not_ready_total,
+            "dropped_ring_full": ring_full,
+            "dropped_not_ready": not_ready,
             "skipped": skipped,
             "isolated": isolated,
             "drop_output_full": output_full,
@@ -517,7 +493,7 @@ def main():
     parser.add_argument("--out-dir", type=Path, default=default_out)
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--workloads", default="io,nginx,redis")
-    parser.add_argument("--modes", default="sysdig-kmod,sysdig-bpf,nodrop-hybrid-full-buf")
+    parser.add_argument("--modes", default="sysdig-kmod,sysdig-bpf,nodrop-bpf")
     parser.add_argument("--workload-sec", type=int, default=6)
     parser.add_argument("--capture-sec", type=int, default=8)
     parser.add_argument("--producer", type=Path, default=repo / "scripts/tests/bpf_super_producer.sh")
@@ -558,7 +534,8 @@ def main():
     parser.add_argument("--sysdig-bpf-buffer-dim", default="8388608")
     parser.add_argument("--nodrop-bin", type=Path, default=repo / "build/nodrop")
     parser.add_argument(
-        "--nodrop-hybrid-ko",
+        "--nodrop-bpf-ko",
+        dest="nodrop_bpf_ko",
         type=Path,
         default=repo / "build/nodrop_bpf.ko",
     )
@@ -574,11 +551,7 @@ def main():
             args.syscall_storm_bin.parent.mkdir(parents=True, exist_ok=True)
             run(["gcc", "-O2", "-Wall", "-Wextra", str(src), "-o", str(args.syscall_storm_bin)], check=True)
     workloads = [w.strip() for w in args.workloads.split(",") if w.strip()]
-    mode_aliases = {
-        "nodrop-bpf": "nodrop-bpf",
-        "nodrop-hybrid-full-buf": "nodrop-bpf",
-    }
-    modes = [mode_aliases.get(m.strip(), m.strip()) for m in args.modes.split(",") if m.strip()]
+    modes = [m.strip() for m in args.modes.split(",") if m.strip()]
 
     run(["rmmod", "nodrop_bpf"])
     run(["rmmod", "scap"])

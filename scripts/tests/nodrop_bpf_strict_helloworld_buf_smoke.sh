@@ -6,10 +6,12 @@ BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 CTL_BIN="${CTL_BIN:-${BUILD_DIR}/nodrop_bpf_ctl}"
-TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-nodrop_bpf-strict-helloworld-target}"
+NODROP_BPF_KO="${NODROP_BPF_KO:-${BUILD_DIR}/nodrop_bpf.ko}"
+TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-bpf-strict-helloworld-target}"
 DURATION_SEC="${DURATION_SEC:-0}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-8}"
 TARGET_UID="${TARGET_UID:-1000}"
+NODROP_BPF_ALLOW_MODULE_RELOAD="${NODROP_BPF_ALLOW_MODULE_RELOAD:-0}"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
 BUF_BAD_RE='[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
 
@@ -36,6 +38,7 @@ marker_file=""
 target_bin_built=0
 hello_out=""
 nodrop_log=""
+inserted_module=0
 cleanup()
 {
 	if [[ -n "${nodrop_pid}" ]] && kill -0 "${nodrop_pid}" 2>/dev/null; then
@@ -51,6 +54,9 @@ cleanup()
 	[[ -z "${hello_out}" ]] || rm -f "${hello_out}"
 	if [[ "${target_bin_built}" == "1" ]]; then
 		rm -f "${TARGET_BIN}"
+	fi
+	if [[ "${inserted_module}" == "1" ]]; then
+		rmmod nodrop_bpf 2>/dev/null || true
 	fi
 }
 trap cleanup EXIT
@@ -74,16 +80,28 @@ cc -O2 -Wall -Wextra -static \
 		-o "${TARGET_BIN}"
 target_bin_built=1
 
-lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
-	fail "nodrop_bpf module is not loaded; this smoke will not insmod/rmmod"
-
 [[ -x "${NODROP_BIN}" ]] || fail "missing nodrop binary: ${NODROP_BIN}"
 [[ -x "${CTL_BIN}" ]] || fail "missing nodrop_bpf_ctl binary: ${CTL_BIN}"
+[[ -f "${NODROP_BPF_KO}" ]] || fail "missing nodrop_bpf kernel module: ${NODROP_BPF_KO}"
 [[ -x "${TARGET_BIN}" ]] || fail "missing target binary: ${TARGET_BIN}"
+
+if lsmod | awk '{print $1}' | grep -qx nodrop_bpf; then
+	if [[ "${NODROP_BPF_ALLOW_MODULE_RELOAD}" == "1" ]]; then
+		rmmod nodrop_bpf
+		cmake --build "${BUILD_DIR}" --target nodrop_bpf_kmodule -j"$(nproc)" >/dev/null
+		insmod "${NODROP_BPF_KO}"
+		inserted_module=1
+	fi
+else
+	cmake --build "${BUILD_DIR}" --target nodrop_bpf_kmodule -j"$(nproc)" >/dev/null
+	insmod "${NODROP_BPF_KO}"
+	inserted_module=1
+fi
+
 [[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
-marker_file="$(mktemp /tmp/nodrop-nodrop_bpf-strict-helloworld.XXXXXX)"
+marker_file="$(mktemp /tmp/nodrop-bpf-strict-helloworld.XXXXXX)"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 nodrop_log="$(mktemp /tmp/nodrop-strict-helloworld-smoke.XXXXXX.log)"
 hello_out="$(mktemp /tmp/nodrop-strict-helloworld-smoke.XXXXXX.out)"

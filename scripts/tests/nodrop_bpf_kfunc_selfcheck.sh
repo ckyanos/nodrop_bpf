@@ -55,7 +55,7 @@ fi
 
 before_json="$("${HYBRID_CTL}" status --json)"
 before_status="$(printf '%s\n' "${before_json}" | sed -n 's/.*"status":"\([^"]*\)".*/\1/p')"
-[[ -n "${before_status}" ]] || fail "hybrid_ctl status --json did not return a status field"
+[[ -n "${before_status}" ]] || fail "nodrop_bpf_ctl status --json did not return a status field"
 
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 nodrop_log="$(mktemp /tmp/nodrop-kfunc-selfcheck.XXXXXX.log)"
@@ -111,7 +111,7 @@ nodrop_bpf_gate="$(json_num nodrop_bpf_gate "${during_json}")"
 threadlet_seen="$(json_num threadlet_seen "${during_json}")"
 threadlet_emitted="$(json_num threadlet_emitted "${during_json}")"
 
-[[ "${enabled:-0}" -eq 1 ]] || fail "hybrid status was not enabled during nodrop run: ${during_json}"
+[[ "${enabled:-0}" -eq 1 ]] || fail "nodrop_bpf status was not enabled during nodrop run: ${during_json}"
 [[ "${kfunc_ready:-0}" -eq 1 ]] || fail "kfunc_ready was not 1 during nodrop run: ${during_json}"
 [[ "${threadlet_ready:-0}" -eq 1 ]] || fail "threadlet_ready was not 1 during nodrop run: ${during_json}"
 [[ "${nodrop_bpf_gate:-0}" -eq 1 ]] || fail "nodrop_bpf_gate was not 1 during nodrop run: ${during_json}"
@@ -128,7 +128,7 @@ if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
 	exit 1
 fi
 
-echo "PASS: hybrid kfunc selfcheck verified"
+echo "PASS: nodrop_bpf kfunc selfcheck verified"
 echo "before_status=${before_status}"
 echo "during_threadlet_seen=${threadlet_seen}"
 echo "during_threadlet_emitted=${threadlet_emitted}"

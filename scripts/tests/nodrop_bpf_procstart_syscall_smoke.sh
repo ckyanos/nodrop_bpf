@@ -6,7 +6,7 @@ BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 CTL_BIN="${CTL_BIN:-${BUILD_DIR}/nodrop_bpf_ctl}"
-TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-hybrid-procstart-target}"
+TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-bpf-procstart-target}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-10}"
 TARGET_UID="${TARGET_UID:-1000}"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
@@ -71,7 +71,7 @@ run_mode()
 
 	nodrop_pid=""
 	target_pid=""
-	marker_file="$(mktemp "/tmp/nodrop-hybrid-${mode}.XXXXXX")"
+	marker_file="$(mktemp "/tmp/nodrop-bpf-${mode}.XXXXXX")"
 	target_out="$(mktemp "/tmp/nodrop-${mode}-smoke.XXXXXX.out")"
 	nodrop_log="$(mktemp "/tmp/nodrop-${mode}-smoke.XXXXXX.log")"
 	dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
@@ -126,7 +126,7 @@ run_mode()
 	[[ "$(json_num kfunc_ready "${status_json}")" == "1" ]] ||
 		fail "kfunc path is not ready before ${mode} target resume"
 	[[ "$(json_num nodrop_bpf_gate "${status_json}")" == "1" ]] ||
-		fail "hybrid full gate is not ready before ${mode} target resume"
+		fail "nodrop_bpf gate is not ready before ${mode} target resume"
 
 	kill -CONT "${target_pid}"
 
@@ -178,7 +178,7 @@ run_mode()
 		LC_ALL=C perl -ne "if(/${BUF_BAD_RE}/){print STDERR \"FAIL: nonprintable control byte in ${event_log} at line $.\\n\"; exit 1}" "${event_log}"
 	done
 
-	event_re="^[0-9]+ ${captured_pid} \\([0-9]+\\): ${event_name}\\(res=${child_pid}, exe=.*nodrop-hybrid-procstart-target, args=${mode}, tid=${captured_pid}, pid=${captured_pid}, ptid=[0-9]+, cwd=, fdlimit=[0-9]+, pgft_maj=[0-9]+, pgft_min=[0-9]+, vm_size=[0-9]+, vm_rss=[0-9]+, vm_swap=[0-9]+, comm=nodrop-hybrid-p, cgroups=.*flags=0x[0-9a-fA-F]+, uid=${TARGET_UID}, gid=${TARGET_UID}, vtid=${captured_pid}, vpid=${captured_pid}\\)"
+	event_re="^[0-9]+ ${captured_pid} \\([0-9]+\\): ${event_name}\\(res=${child_pid}, exe=.*nodrop-bpf-procstart-target, args=${mode}, tid=${captured_pid}, pid=${captured_pid}, ptid=[0-9]+, cwd=, fdlimit=[0-9]+, pgft_maj=[0-9]+, pgft_min=[0-9]+, vm_size=[0-9]+, vm_rss=[0-9]+, vm_swap=[0-9]+, comm=nodrop-bpf-p, cgroups=.*flags=0x[0-9a-fA-F]+, uid=${TARGET_UID}, gid=${TARGET_UID}, vtid=${captured_pid}, vpid=${captured_pid}\\)"
 	if ! rg -q "${event_re}" "${event_logs[@]}"; then
 		printf 'new .buf files:\n' >&2
 		printf '  %s\n' "${event_logs[@]}" >&2
@@ -220,10 +220,10 @@ fi
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 cc -O2 -Wall -Wextra -static \
-	"${ROOT_DIR}/scripts/tests/hybrid_procstart_syscall_target.c" \
+	"${ROOT_DIR}/scripts/tests/nodrop_bpf_procstart_syscall_target.c" \
 	-o "${TARGET_BIN}" 2>/dev/null ||
 	cc -O2 -Wall -Wextra \
-		"${ROOT_DIR}/scripts/tests/hybrid_procstart_syscall_target.c" \
+		"${ROOT_DIR}/scripts/tests/nodrop_bpf_procstart_syscall_target.c" \
 		-o "${TARGET_BIN}"
 target_bin_built=1
 

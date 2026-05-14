@@ -6,7 +6,7 @@ BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 CTL_BIN="${CTL_BIN:-${BUILD_DIR}/nodrop_bpf_ctl}"
-TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-hybrid-fd-vector-poll-target}"
+TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-bpf-clone-target}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-10}"
 TARGET_UID="${TARGET_UID:-1000}"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
@@ -34,7 +34,6 @@ captured_pid=""
 marker_file=""
 target_out=""
 nodrop_log=""
-base_dir=""
 target_bin_built=0
 cleanup()
 {
@@ -49,7 +48,6 @@ cleanup()
 	fi
 	[[ -z "${marker_file}" ]] || rm -f "${marker_file}"
 	[[ -z "${target_out}" ]] || rm -f "${target_out}"
-	[[ -z "${base_dir}" ]] || rm -rf "${base_dir}"
 	if [[ "${target_bin_built}" == "1" ]]; then
 		rm -f "${TARGET_BIN}"
 	fi
@@ -68,10 +66,10 @@ fi
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 cc -O2 -Wall -Wextra -static \
-	"${ROOT_DIR}/scripts/tests/hybrid_fd_vector_poll_target.c" \
+	"${ROOT_DIR}/scripts/tests/nodrop_bpf_clone_target.c" \
 	-o "${TARGET_BIN}" 2>/dev/null ||
 	cc -O2 -Wall -Wextra \
-		"${ROOT_DIR}/scripts/tests/hybrid_fd_vector_poll_target.c" \
+		"${ROOT_DIR}/scripts/tests/nodrop_bpf_clone_target.c" \
 		-o "${TARGET_BIN}"
 target_bin_built=1
 
@@ -84,19 +82,16 @@ lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
 [[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
-marker_file="$(mktemp /tmp/nodrop-hybrid-fd-vector-poll.XXXXXX)"
-target_out="$(mktemp /tmp/nodrop-fd-vector-poll.XXXXXX.out)"
-nodrop_log="$(mktemp /tmp/nodrop-fd-vector-poll.XXXXXX.log)"
-base_dir="$(mktemp -d /tmp/nodrop-fd-vector-poll.XXXXXX)"
-chown "${TARGET_UID}:${TARGET_UID}" "${base_dir}" 2>/dev/null || true
-chmod 0700 "${base_dir}"
+marker_file="$(mktemp /tmp/nodrop-bpf-clone.XXXXXX)"
+target_out="$(mktemp /tmp/nodrop-clone-smoke.XXXXXX.out)"
+nodrop_log="$(mktemp /tmp/nodrop-clone-smoke.XXXXXX.log)"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 
 if [[ "$(id -u)" -eq 0 ]]; then
 	setpriv --reuid "${TARGET_UID}" --regid "${TARGET_UID}" --init-groups \
-		"${TARGET_BIN}" "${base_dir}" >"${target_out}" 2>&1 &
+		"${TARGET_BIN}" >"${target_out}" 2>&1 &
 else
-	"${TARGET_BIN}" "${base_dir}" >"${target_out}" 2>&1 &
+	"${TARGET_BIN}" >"${target_out}" 2>&1 &
 fi
 target_pid=$!
 captured_pid="${target_pid}"
@@ -107,7 +102,7 @@ for _ in $(seq 1 50); do
 	sleep 0.02
 done
 state="$(awk '/^State:/ {print $2}' "/proc/${target_pid}/status" 2>/dev/null || true)"
-[[ "${state}" == "T" ]] || fail "fd/vector/poll target did not stop before capture"
+[[ "${state}" == "T" ]] || fail "clone target did not stop before capture"
 
 timeout "${TIMEOUT_SEC}s" \
 	"${NODROP_BIN}" \
@@ -138,11 +133,11 @@ done
 
 status_json="$("${CTL_BIN}" status --json || true)"
 [[ "$(json_num enabled "${status_json}")" == "1" ]] ||
-	fail "nodrop did not enable before fd/vector/poll target resume"
+	fail "nodrop did not enable before clone target resume"
 [[ "$(json_num kfunc_ready "${status_json}")" == "1" ]] ||
-	fail "kfunc path is not ready before fd/vector/poll target resume"
+	fail "kfunc path is not ready before clone target resume"
 [[ "$(json_num nodrop_bpf_gate "${status_json}")" == "1" ]] ||
-	fail "hybrid full gate is not ready before fd/vector/poll target resume"
+	fail "nodrop_bpf gate is not ready before clone target resume"
 
 kill -CONT "${target_pid}"
 
@@ -150,20 +145,21 @@ wait "${target_pid}" || {
 	rc=$?
 	target_pid=""
 	cat "${target_out}" >&2
-	fail "fd/vector/poll target exited with ${rc}"
+	fail "clone target exited with ${rc}"
 }
 target_pid=""
 
-grep -Eq '^creat=0 pipe=0 eventfd=0 futex=[0-9-]+ poll=1 lseek=0 pread=5 pwrite=2 readv=6 writev=4 preadv=4 pwritev=4 nanosleep=0 getrlimit=0 setrlimit=0 prlimit=0 fcntl=[0-9-]+$' "${target_out}" || {
+child_pid="$(sed -n 's/^child=\([0-9][0-9]*\) status=7$/\1/p' "${target_out}" | head -n1)"
+[[ -n "${child_pid}" ]] || {
 	cat "${target_out}" >&2
-	fail "fd/vector/poll target did not report expected results"
+	fail "clone target did not report expected child/status"
 }
 
 wait "${nodrop_pid}" || {
 	rc=$?
 	nodrop_pid=""
 	cat "${nodrop_log}" >&2
-	fail "nodrop fd/vector/poll smoke exited with ${rc}"
+	fail "nodrop clone smoke exited with ${rc}"
 }
 nodrop_pid=""
 
@@ -186,28 +182,17 @@ for event_log in "${event_logs[@]}"; do
 	LC_ALL=C perl -ne "if(/${BUF_BAD_RE}/){print STDERR \"FAIL: nonprintable control byte in ${event_log} at line $.\\n\"; exit 1}" "${event_log}"
 done
 
-required_events=(creat pipe eventfd futex poll lseek pread pwrite readv writev preadv pwritev nanosleep getrlimit setrlimit prlimit fcntl)
-for evt in "${required_events[@]}"; do
-	rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): ${evt}\\(" "${event_logs[@]}" ||
-		fail "${evt} event not found for pid ${captured_pid}"
-done
-
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): creat\\(fd=[0-9]+, name=${base_dir}/creat-file, mode=0600" "${event_logs[@]}" ||
-	fail "creat fd/name/mode event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): pwrite\\(fd=[0-9]+, size=2, pos=6, res=2, data=PW\\)" "${event_logs[@]}" ||
-	fail "pwrite fd/size/pos/res/data event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): readv\\(fd=[0-9]+, res=6, size=6, data=" "${event_logs[@]}" ||
-	fail "readv fd/size/res/data event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): writev\\(fd=[0-9]+, size=4, res=4, data=WV\\)" "${event_logs[@]}" ||
-	fail "writev fd/size/res/data event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): preadv\\(fd=[0-9]+, pos=0, res=4, size=4, data=" "${event_logs[@]}" ||
-	fail "preadv fd/size/pos/res/data event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): pwritev\\(fd=[0-9]+, size=4, pos=8, res=4, data=PV\\)" "${event_logs[@]}" ||
-	fail "pwritev fd/size/pos/res/data event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): fcntl\\(fd=[0-9]+, cmd=[0-9]+, res=[0-9-]+\\)" "${event_logs[@]}" ||
-	fail "fcntl fd/cmd/res event not found"
-rg -q "nodrop-final stats seen=[0-9]+ emitted=[0-9]+ dropped=0 .*drop_build_fail=0" "${nodrop_log}" ||
-	fail "nodrop final stats report drops/build failures"
+clone_re="^[0-9]+ ${captured_pid} \\([0-9]+\\): clone\\(res=${child_pid}, exe=.*nodrop-bpf-clone-target, args=.*tid=${captured_pid}, pid=${captured_pid}, ptid=[0-9]+, cwd=, fdlimit=[0-9]+, pgft_maj=[0-9]+, pgft_min=[0-9]+, vm_size=[0-9]+, vm_rss=[0-9]+, vm_swap=[0-9]+, comm=nodrop-bpf-c, cgroups=.*flags=0x[0-9a-fA-F]+, uid=${TARGET_UID}, gid=${TARGET_UID}, vtid=${captured_pid}, vpid=${captured_pid}\\)"
+if ! rg -q "${clone_re}" "${event_logs[@]}"; then
+	printf 'new .buf files:\n' >&2
+	printf '  %s\n' "${event_logs[@]}" >&2
+	printf 'contents:\n' >&2
+	cat "${event_logs[@]}" >&2
+	cat "${nodrop_log}" >&2
+	fail "clone event with NoDrop 20-parameter semantics not found"
+fi
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): exit_group\\(code=0\\)" "${event_logs[@]}" ||
+	fail "parent exit_group(code=0) event not found"
 
 dmesg_delta="$(dmesg --since "${dmesg_since}" || true)"
 if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
@@ -216,7 +201,8 @@ if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
 	exit 1
 fi
 
-echo "PASS: hybrid fd/vector/poll .buf smoke verified"
+echo "PASS: nodrop_bpf clone .buf smoke verified"
+echo "child_pid=${child_pid}"
 echo "event_logs=${event_logs[*]}"
 echo "nodrop_log=${nodrop_log}"
 echo "dmesg_since=${dmesg_since}"

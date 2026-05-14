@@ -6,7 +6,7 @@ BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 CTL_BIN="${CTL_BIN:-${BUILD_DIR}/nodrop_bpf_ctl}"
-TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-hybrid-socket-sockopt-msg-target}"
+TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-bpf-access-unshare-bpf-fs-target}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-10}"
 TARGET_UID="${TARGET_UID:-1000}"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
@@ -34,6 +34,7 @@ captured_pid=""
 marker_file=""
 target_out=""
 nodrop_log=""
+base_dir=""
 target_bin_built=0
 cleanup()
 {
@@ -48,6 +49,7 @@ cleanup()
 	fi
 	[[ -z "${marker_file}" ]] || rm -f "${marker_file}"
 	[[ -z "${target_out}" ]] || rm -f "${target_out}"
+	[[ -z "${base_dir}" ]] || rm -rf "${base_dir}"
 	if [[ "${target_bin_built}" == "1" ]]; then
 		rm -f "${TARGET_BIN}"
 	fi
@@ -66,10 +68,10 @@ fi
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 cc -O2 -Wall -Wextra -static \
-	"${ROOT_DIR}/scripts/tests/hybrid_socket_sockopt_msg_target.c" \
+	"${ROOT_DIR}/scripts/tests/nodrop_bpf_access_unshare_bpf_fs_target.c" \
 	-o "${TARGET_BIN}" 2>/dev/null ||
 	cc -O2 -Wall -Wextra \
-		"${ROOT_DIR}/scripts/tests/hybrid_socket_sockopt_msg_target.c" \
+		"${ROOT_DIR}/scripts/tests/nodrop_bpf_access_unshare_bpf_fs_target.c" \
 		-o "${TARGET_BIN}"
 target_bin_built=1
 
@@ -82,16 +84,19 @@ lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
 [[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
-marker_file="$(mktemp /tmp/nodrop-hybrid-socket-sockopt-msg.XXXXXX)"
-target_out="$(mktemp /tmp/nodrop-socket-sockopt-msg.XXXXXX.out)"
-nodrop_log="$(mktemp /tmp/nodrop-socket-sockopt-msg.XXXXXX.log)"
+marker_file="$(mktemp /tmp/nodrop-bpf-access-unshare-bpf-fs.XXXXXX)"
+target_out="$(mktemp /tmp/nodrop-access-unshare-bpf-fs.XXXXXX.out)"
+nodrop_log="$(mktemp /tmp/nodrop-access-unshare-bpf-fs.XXXXXX.log)"
+base_dir="$(mktemp -d /tmp/nodrop-access-unshare-bpf-fs.XXXXXX)"
+chown "${TARGET_UID}:${TARGET_UID}" "${base_dir}" 2>/dev/null || true
+chmod 0700 "${base_dir}"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 
 if [[ "$(id -u)" -eq 0 ]]; then
 	setpriv --reuid "${TARGET_UID}" --regid "${TARGET_UID}" --init-groups \
-		"${TARGET_BIN}" >"${target_out}" 2>&1 &
+		"${TARGET_BIN}" "${base_dir}" >"${target_out}" 2>&1 &
 else
-	"${TARGET_BIN}" >"${target_out}" 2>&1 &
+	"${TARGET_BIN}" "${base_dir}" >"${target_out}" 2>&1 &
 fi
 target_pid=$!
 captured_pid="${target_pid}"
@@ -102,7 +107,7 @@ for _ in $(seq 1 50); do
 	sleep 0.02
 done
 state="$(awk '/^State:/ {print $2}' "/proc/${target_pid}/status" 2>/dev/null || true)"
-[[ "${state}" == "T" ]] || fail "socket/sockopt/msg target did not stop before capture"
+[[ "${state}" == "T" ]] || fail "access/unshare/bpf/fs target did not stop before capture"
 
 timeout "${TIMEOUT_SEC}s" \
 	"${NODROP_BIN}" \
@@ -133,11 +138,11 @@ done
 
 status_json="$("${CTL_BIN}" status --json || true)"
 [[ "$(json_num enabled "${status_json}")" == "1" ]] ||
-	fail "nodrop did not enable before socket/sockopt/msg target resume"
+	fail "nodrop did not enable before access/unshare/bpf/fs target resume"
 [[ "$(json_num kfunc_ready "${status_json}")" == "1" ]] ||
-	fail "kfunc path is not ready before socket/sockopt/msg target resume"
+	fail "kfunc path is not ready before access/unshare/bpf/fs target resume"
 [[ "$(json_num nodrop_bpf_gate "${status_json}")" == "1" ]] ||
-	fail "hybrid full gate is not ready before socket/sockopt/msg target resume"
+	fail "nodrop_bpf gate is not ready before access/unshare/bpf/fs target resume"
 
 kill -CONT "${target_pid}"
 
@@ -145,20 +150,20 @@ wait "${target_pid}" || {
 	rc=$?
 	target_pid=""
 	cat "${target_out}" >&2
-	fail "socket/sockopt/msg target exited with ${rc}"
+	fail "access/unshare/bpf/fs target exited with ${rc}"
 }
 target_pid=""
 
-grep -Eq '^socket_recv=0 socket_send=0 setsockopt=0 getsockopt=0 bind=0 connect=0 sendto=14 recvfrom=14 socketpair=0 sendmsg=15 recvmsg=15 shutdown=0 sock_type=2 recv_buf=sendto-payload msg_buf=sendmsg-payload$' "${target_out}" || {
+grep -Eq '^access=0 unshare=-1 bpf=-1 mkdirat=0 unlinkat=0$' "${target_out}" || {
 	cat "${target_out}" >&2
-	fail "socket/sockopt/msg target did not report expected results"
+	fail "access/unshare/bpf/fs target did not report expected results"
 }
 
 wait "${nodrop_pid}" || {
 	rc=$?
 	nodrop_pid=""
 	cat "${nodrop_log}" >&2
-	fail "nodrop socket/sockopt/msg smoke exited with ${rc}"
+	fail "nodrop access/unshare/bpf/fs smoke exited with ${rc}"
 }
 nodrop_pid=""
 
@@ -181,22 +186,16 @@ for event_log in "${event_logs[@]}"; do
 	LC_ALL=C perl -ne "if(/${BUF_BAD_RE}/){print STDERR \"FAIL: nonprintable control byte in ${event_log} at line $.\\n\"; exit 1}" "${event_log}"
 done
 
-required_events=(socket setsockopt getsockopt bind connect sendto recvfrom socketpair sendmsg recvmsg shutdown)
-for evt in "${required_events[@]}"; do
-	rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): ${evt}\\(" "${event_logs[@]}" ||
-		fail "${evt} event not found for pid ${captured_pid}"
-done
-
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): sendto\\(fd=[0-9]+, size=14, tuple=<unknown>, res=14, data=sendto-payload\\)" "${event_logs[@]}" ||
-	fail "sendto fd/size/tuple/res/data event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): recvfrom\\(fd=[0-9]+, size=64, res=14, data=sendto-payload, tuple=<unknown>\\)" "${event_logs[@]}" ||
-	fail "recvfrom fd/size/tuple/res/data event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): sendmsg\\(fd=[0-9]+, size=15, tuple=<unknown>, res=15, data=sendmsg-payload\\)" "${event_logs[@]}" ||
-	fail "sendmsg fd/size/tuple/res/data event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): recvmsg\\(fd=[0-9]+, res=15, size=15, data=sendmsg-payload, tuple=<unknown>\\)" "${event_logs[@]}" ||
-	fail "recvmsg fd/size/tuple/res/data event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): shutdown\\(fd=[0-9]+, how=0x[0-9a-fA-F]+, res=0\\)" "${event_logs[@]}" ||
-	fail "shutdown fd/how/res event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): access\\(mode=0x6, res=0, name=${base_dir}/access-file\\)" "${event_logs[@]}" ||
+	fail "access mode/res/name event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): unshare\\(flags=0x20, res=-[0-9]+\\)" "${event_logs[@]}" ||
+	fail "unshare flags/res event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): bpf\\(cmd=-1, res_or_fd=<unknown>\\)" "${event_logs[@]}" ||
+	fail "bpf cmd/dynamic result event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): mkdirat\\(res=0, dirfd=[0-9]+, path=newdir, mode=0x1ed\\)" "${event_logs[@]}" ||
+	fail "mkdirat res/dirfd/path/mode event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): unlinkat\\(res=0, dirfd=[0-9]+, name=victim, flags=0x0\\)" "${event_logs[@]}" ||
+	fail "unlinkat res/dirfd/name/flags event not found"
 rg -q "nodrop-final stats seen=[0-9]+ emitted=[0-9]+ dropped=0 .*drop_build_fail=0" "${nodrop_log}" ||
 	fail "nodrop final stats report drops/build failures"
 
@@ -207,7 +206,7 @@ if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
 	exit 1
 fi
 
-echo "PASS: hybrid socket/sockopt/msg .buf smoke verified"
+echo "PASS: nodrop_bpf access/unshare/bpf/unlinkat/mkdirat .buf smoke verified"
 echo "event_logs=${event_logs[*]}"
 echo "nodrop_log=${nodrop_log}"
 echo "dmesg_since=${dmesg_since}"

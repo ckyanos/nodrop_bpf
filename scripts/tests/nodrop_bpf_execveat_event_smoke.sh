@@ -6,9 +6,8 @@ BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 CTL_BIN="${CTL_BIN:-${BUILD_DIR}/nodrop_bpf_ctl}"
-TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-hybrid-exec-target}"
-DURATION_SEC="${DURATION_SEC:-1}"
-TIMEOUT_SEC="$((DURATION_SEC + 8))"
+TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-bpf-execveat-target}"
+TIMEOUT_SEC="${TIMEOUT_SEC:-10}"
 TARGET_UID="${TARGET_UID:-1000}"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
 BUF_BAD_RE='[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
@@ -67,10 +66,10 @@ fi
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 cc -O2 -Wall -Wextra -static \
-	"${ROOT_DIR}/scripts/tests/hybrid_exec_target.c" \
+	"${ROOT_DIR}/scripts/tests/nodrop_bpf_execveat_target.c" \
 	-o "${TARGET_BIN}" 2>/dev/null ||
 	cc -O2 -Wall -Wextra \
-		"${ROOT_DIR}/scripts/tests/hybrid_exec_target.c" \
+		"${ROOT_DIR}/scripts/tests/nodrop_bpf_execveat_target.c" \
 		-o "${TARGET_BIN}"
 target_bin_built=1
 
@@ -83,9 +82,9 @@ lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
 [[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
-marker_file="$(mktemp /tmp/nodrop-hybrid-exec.XXXXXX)"
-target_out="$(mktemp /tmp/nodrop-exec-smoke.XXXXXX.out)"
-nodrop_log="$(mktemp /tmp/nodrop-exec-smoke.XXXXXX.log)"
+marker_file="$(mktemp /tmp/nodrop-bpf-execveat.XXXXXX)"
+target_out="$(mktemp /tmp/nodrop-execveat.XXXXXX.out)"
+nodrop_log="$(mktemp /tmp/nodrop-execveat.XXXXXX.log)"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 
 if [[ "$(id -u)" -eq 0 ]]; then
@@ -103,7 +102,7 @@ for _ in $(seq 1 50); do
 	sleep 0.02
 done
 state="$(awk '/^State:/ {print $2}' "/proc/${target_pid}/status" 2>/dev/null || true)"
-[[ "${state}" == "T" ]] || fail "exec target did not stop before capture"
+[[ "${state}" == "T" ]] || fail "execveat target did not stop before capture"
 
 timeout "${TIMEOUT_SEC}s" \
 	"${NODROP_BIN}" \
@@ -134,11 +133,11 @@ done
 
 status_json="$("${CTL_BIN}" status --json || true)"
 [[ "$(json_num enabled "${status_json}")" == "1" ]] ||
-	fail "nodrop did not enable before exec target resume"
+	fail "nodrop did not enable before execveat target resume"
 [[ "$(json_num kfunc_ready "${status_json}")" == "1" ]] ||
-	fail "kfunc path is not ready before exec target resume"
+	fail "kfunc path is not ready before execveat target resume"
 [[ "$(json_num nodrop_bpf_gate "${status_json}")" == "1" ]] ||
-	fail "hybrid full gate is not ready before exec target resume"
+	fail "nodrop_bpf gate is not ready before execveat target resume"
 
 kill -CONT "${target_pid}"
 
@@ -146,17 +145,20 @@ wait "${target_pid}" || {
 	rc=$?
 	target_pid=""
 	cat "${target_out}" >&2
-	fail "exec target exited with ${rc}"
+	fail "execveat target exited with ${rc}"
 }
 target_pid=""
-grep -qx "nodrop-execve-payload" "${target_out}" ||
-	fail "exec target did not produce expected stdout"
+
+grep -qx 'nodrop-execveat-payload' "${target_out}" || {
+	cat "${target_out}" >&2
+	fail "execveat target did not produce expected echo output"
+}
 
 wait "${nodrop_pid}" || {
 	rc=$?
 	nodrop_pid=""
 	cat "${nodrop_log}" >&2
-	fail "nodrop exec smoke exited with ${rc}"
+	fail "nodrop execveat smoke exited with ${rc}"
 }
 nodrop_pid=""
 
@@ -179,18 +181,14 @@ for event_log in "${event_logs[@]}"; do
 	LC_ALL=C perl -ne "if(/${BUF_BAD_RE}/){print STDERR \"FAIL: nonprintable control byte in ${event_log} at line $.\\n\"; exit 1}" "${event_log}"
 done
 
-if ! rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): execve\\(filename=/bin/echo, res=0, exe=/bin/echo, args=.*nodrop-execve-payload" "${event_logs[@]}"; then
-	printf 'new .buf files:\n' >&2
-	printf '  %s\n' "${event_logs[@]}" >&2
-	printf 'contents:\n' >&2
-	cat "${event_logs[@]}" >&2
-	cat "${nodrop_log}" >&2
-	fail "execve success event with expected filename/exe/args not found"
-fi
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): write\\(fd=1, size=22, res=22, data=nodrop-execve-payload\\\\n\\)" "${event_logs[@]}" ||
-	fail "post-exec write event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): exit_group\\(code=0\\)" "${event_logs[@]}" ||
-	fail "post-exec exit_group(code=0) event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): execveat\\(dirfd=-100, pathname=/bin/echo, flags=0x0, res=0, exe=echo, args=nodrop-execveat-payload" "${event_logs[@]}" ||
+	fail "execveat dirfd/pathname/flags/res/exe/args event not found"
+rg -q "env=NODROP_EXECVEAT_SMOKE=1" "${event_logs[@]}" ||
+	fail "execveat env field not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): write\\(fd=1, size=24, res=24, data=nodrop-execveat-payload\\\\n\\)" "${event_logs[@]}" ||
+	fail "post-execveat echo write event not found"
+rg -q "nodrop-final stats seen=[0-9]+ emitted=[0-9]+ dropped=0 .*drop_build_fail=0" "${nodrop_log}" ||
+	fail "nodrop final stats report drops/build failures"
 
 dmesg_delta="$(dmesg --since "${dmesg_since}" || true)"
 if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
@@ -199,7 +197,7 @@ if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
 	exit 1
 fi
 
-echo "PASS: hybrid execve .buf smoke verified"
+echo "PASS: nodrop_bpf execveat .buf smoke verified"
 echo "event_logs=${event_logs[*]}"
 echo "nodrop_log=${nodrop_log}"
 echo "dmesg_since=${dmesg_since}"

@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
-WORKLOAD_BIN="${WORKLOAD_BIN:-/tmp/nodrop-hybrid-process-workload}"
+WORKLOAD_BIN="${WORKLOAD_BIN:-/tmp/nodrop-bpf-process-workload}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 DURATION_SEC="${DURATION_SEC:-5}"
 TARGET_UID="${TARGET_UID:-1000}"
@@ -61,7 +61,7 @@ if [[ "$(id -u)" -ne 0 && "$(id -u)" -ne "${TARGET_UID}" ]]; then
 	fail "run as root or as target uid ${TARGET_UID}"
 fi
 
-cc -O2 -Wall -Wextra "${ROOT_DIR}/scripts/tests/hybrid_process_workload.c" -o "${WORKLOAD_BIN}"
+cc -O2 -Wall -Wextra "${ROOT_DIR}/scripts/tests/nodrop_bpf_process_workload.c" -o "${WORKLOAD_BIN}"
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 
@@ -71,8 +71,8 @@ lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
 [[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
-marker_file="$(mktemp /tmp/nodrop-hybrid-process-smoke.XXXXXX)"
-trigger_file="$(mktemp /tmp/nodrop-hybrid-process-trigger.XXXXXX)"
+marker_file="$(mktemp /tmp/nodrop-bpf-process-smoke.XXXXXX)"
+trigger_file="$(mktemp /tmp/nodrop-bpf-process-trigger.XXXXXX)"
 rm -f "${trigger_file}"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 
@@ -144,6 +144,6 @@ if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
 	exit 1
 fi
 
-echo "PASS: hybrid process/cred/signal .buf event smoke verified"
+echo "PASS: nodrop_bpf process/cred/signal .buf event smoke verified"
 printf 'event_log=%s\n' "${event_logs[@]}"
 echo "dmesg_since=${dmesg_since}"

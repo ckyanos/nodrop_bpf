@@ -178,7 +178,7 @@ DURATION_SEC=1 \
 ```bash
 BUILD_DIR=/root/nodrop_bpf/build \
 TARGET_UID=1000 \
-  sudo -E scripts/tests/hybrid_helloworld_buf_smoke.sh
+  sudo -E scripts/tests/nodrop_bpf_helloworld_buf_smoke.sh
 ```
 
 ## 8. 日志和状态文件

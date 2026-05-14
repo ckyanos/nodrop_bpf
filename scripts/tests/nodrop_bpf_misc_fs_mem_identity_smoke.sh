@@ -6,7 +6,7 @@ BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 CTL_BIN="${CTL_BIN:-${BUILD_DIR}/nodrop_bpf_ctl}"
-TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-hybrid-clone-target}"
+TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-bpf-misc-fs-mem-identity-target}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-10}"
 TARGET_UID="${TARGET_UID:-1000}"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
@@ -34,6 +34,7 @@ captured_pid=""
 marker_file=""
 target_out=""
 nodrop_log=""
+base_dir=""
 target_bin_built=0
 cleanup()
 {
@@ -48,6 +49,7 @@ cleanup()
 	fi
 	[[ -z "${marker_file}" ]] || rm -f "${marker_file}"
 	[[ -z "${target_out}" ]] || rm -f "${target_out}"
+	[[ -z "${base_dir}" ]] || rm -rf "${base_dir}"
 	if [[ "${target_bin_built}" == "1" ]]; then
 		rm -f "${TARGET_BIN}"
 	fi
@@ -66,10 +68,10 @@ fi
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 cc -O2 -Wall -Wextra -static \
-	"${ROOT_DIR}/scripts/tests/hybrid_clone_target.c" \
+	"${ROOT_DIR}/scripts/tests/nodrop_bpf_misc_fs_mem_identity_target.c" \
 	-o "${TARGET_BIN}" 2>/dev/null ||
 	cc -O2 -Wall -Wextra \
-		"${ROOT_DIR}/scripts/tests/hybrid_clone_target.c" \
+		"${ROOT_DIR}/scripts/tests/nodrop_bpf_misc_fs_mem_identity_target.c" \
 		-o "${TARGET_BIN}"
 target_bin_built=1
 
@@ -82,16 +84,19 @@ lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
 [[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
-marker_file="$(mktemp /tmp/nodrop-hybrid-clone.XXXXXX)"
-target_out="$(mktemp /tmp/nodrop-clone-smoke.XXXXXX.out)"
-nodrop_log="$(mktemp /tmp/nodrop-clone-smoke.XXXXXX.log)"
+marker_file="$(mktemp /tmp/nodrop-bpf-misc-fs-mem-identity.XXXXXX)"
+target_out="$(mktemp /tmp/nodrop-misc-fs-mem-identity.XXXXXX.out)"
+nodrop_log="$(mktemp /tmp/nodrop-misc-fs-mem-identity.XXXXXX.log)"
+base_dir="$(mktemp -d /tmp/nodrop-misc-fs-mem-identity.XXXXXX)"
+chown "${TARGET_UID}:${TARGET_UID}" "${base_dir}" 2>/dev/null || true
+chmod 0700 "${base_dir}"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 
 if [[ "$(id -u)" -eq 0 ]]; then
 	setpriv --reuid "${TARGET_UID}" --regid "${TARGET_UID}" --init-groups \
-		"${TARGET_BIN}" >"${target_out}" 2>&1 &
+		"${TARGET_BIN}" "${base_dir}" >"${target_out}" 2>&1 &
 else
-	"${TARGET_BIN}" >"${target_out}" 2>&1 &
+	"${TARGET_BIN}" "${base_dir}" >"${target_out}" 2>&1 &
 fi
 target_pid=$!
 captured_pid="${target_pid}"
@@ -102,7 +107,7 @@ for _ in $(seq 1 50); do
 	sleep 0.02
 done
 state="$(awk '/^State:/ {print $2}' "/proc/${target_pid}/status" 2>/dev/null || true)"
-[[ "${state}" == "T" ]] || fail "clone target did not stop before capture"
+[[ "${state}" == "T" ]] || fail "misc fs/mem/identity target did not stop before capture"
 
 timeout "${TIMEOUT_SEC}s" \
 	"${NODROP_BIN}" \
@@ -133,11 +138,11 @@ done
 
 status_json="$("${CTL_BIN}" status --json || true)"
 [[ "$(json_num enabled "${status_json}")" == "1" ]] ||
-	fail "nodrop did not enable before clone target resume"
+	fail "nodrop did not enable before misc fs/mem/identity target resume"
 [[ "$(json_num kfunc_ready "${status_json}")" == "1" ]] ||
-	fail "kfunc path is not ready before clone target resume"
+	fail "kfunc path is not ready before misc fs/mem/identity target resume"
 [[ "$(json_num nodrop_bpf_gate "${status_json}")" == "1" ]] ||
-	fail "hybrid full gate is not ready before clone target resume"
+	fail "nodrop_bpf gate is not ready before misc fs/mem/identity target resume"
 
 kill -CONT "${target_pid}"
 
@@ -145,21 +150,20 @@ wait "${target_pid}" || {
 	rc=$?
 	target_pid=""
 	cat "${target_out}" >&2
-	fail "clone target exited with ${rc}"
+	fail "misc fs/mem/identity target exited with ${rc}"
 }
 target_pid=""
 
-child_pid="$(sed -n 's/^child=\([0-9][0-9]*\) status=7$/\1/p' "${target_out}" | head -n1)"
-[[ -n "${child_pid}" ]] || {
+grep -Eq '^getresuid=0 getresgid=0 brk=0 mmap=0 munmap=0 ptrace=-1 renameat=0 symlinkat=0 sendfile=4 quotactl=-1 uid=1000 gid=1000 off=4$' "${target_out}" || {
 	cat "${target_out}" >&2
-	fail "clone target did not report expected child/status"
+	fail "misc fs/mem/identity target did not report expected results"
 }
 
 wait "${nodrop_pid}" || {
 	rc=$?
 	nodrop_pid=""
 	cat "${nodrop_log}" >&2
-	fail "nodrop clone smoke exited with ${rc}"
+	fail "nodrop misc fs/mem/identity smoke exited with ${rc}"
 }
 nodrop_pid=""
 
@@ -182,17 +186,26 @@ for event_log in "${event_logs[@]}"; do
 	LC_ALL=C perl -ne "if(/${BUF_BAD_RE}/){print STDERR \"FAIL: nonprintable control byte in ${event_log} at line $.\\n\"; exit 1}" "${event_log}"
 done
 
-clone_re="^[0-9]+ ${captured_pid} \\([0-9]+\\): clone\\(res=${child_pid}, exe=.*nodrop-hybrid-clone-target, args=.*tid=${captured_pid}, pid=${captured_pid}, ptid=[0-9]+, cwd=, fdlimit=[0-9]+, pgft_maj=[0-9]+, pgft_min=[0-9]+, vm_size=[0-9]+, vm_rss=[0-9]+, vm_swap=[0-9]+, comm=nodrop-hybrid-c, cgroups=.*flags=0x[0-9a-fA-F]+, uid=${TARGET_UID}, gid=${TARGET_UID}, vtid=${captured_pid}, vpid=${captured_pid}\\)"
-if ! rg -q "${clone_re}" "${event_logs[@]}"; then
-	printf 'new .buf files:\n' >&2
-	printf '  %s\n' "${event_logs[@]}" >&2
-	printf 'contents:\n' >&2
-	cat "${event_logs[@]}" >&2
-	cat "${nodrop_log}" >&2
-	fail "clone event with NoDrop 20-parameter semantics not found"
-fi
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): exit_group\\(code=0\\)" "${event_logs[@]}" ||
-	fail "parent exit_group(code=0) event not found"
+required_events=(getresuid getresgid brk mmap munmap ptrace renameat symlinkat sendfile quotactl)
+for evt in "${required_events[@]}"; do
+	rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): ${evt}\\(" "${event_logs[@]}" ||
+		fail "${evt} event not found for pid ${captured_pid}"
+done
+
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): getresuid\\(res=0, ruid=1000, euid=1000, suid=1000\\)" "${event_logs[@]}" ||
+	fail "getresuid res/uid fields not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): getresgid\\(res=0, rgid=1000, egid=1000, sgid=1000\\)" "${event_logs[@]}" ||
+	fail "getresgid res/gid fields not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): renameat\\(res=0, olddirfd=[0-9]+, oldpath=oldname, newdirfd=[0-9]+, newpath=newname\\)" "${event_logs[@]}" ||
+	fail "renameat fields not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): symlinkat\\(res=0, target=target-value, linkdirfd=[0-9]+, linkpath=linkname\\)" "${event_logs[@]}" ||
+	fail "symlinkat fields not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): sendfile\\(out_fd=[0-9]+, in_fd=[0-9]+, offset=4, size=4, res=4, offset=4\\)" "${event_logs[@]}" ||
+	fail "sendfile fields not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): ptrace\\(request=[0-9]+, pid=-1, res=-[0-9]+, addr=<unknown>, data=<unknown>\\)" "${event_logs[@]}" ||
+	fail "ptrace fields not found"
+rg -q "nodrop-final stats seen=[0-9]+ emitted=[0-9]+ dropped=0 .*drop_build_fail=0" "${nodrop_log}" ||
+	fail "nodrop final stats report drops/build failures"
 
 dmesg_delta="$(dmesg --since "${dmesg_since}" || true)"
 if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
@@ -201,8 +214,7 @@ if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
 	exit 1
 fi
 
-echo "PASS: hybrid clone .buf smoke verified"
-echo "child_pid=${child_pid}"
+echo "PASS: nodrop_bpf misc fs/mem/identity .buf smoke verified"
 echo "event_logs=${event_logs[*]}"
 echo "nodrop_log=${nodrop_log}"
 echo "dmesg_since=${dmesg_since}"

@@ -6,8 +6,9 @@ BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 CTL_BIN="${CTL_BIN:-${BUILD_DIR}/nodrop_bpf_ctl}"
-TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-hybrid-renameat2-openat2-mprotect-copy-target}"
-TIMEOUT_SEC="${TIMEOUT_SEC:-10}"
+TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-bpf-open-read-write-target}"
+DURATION_SEC="${DURATION_SEC:-1}"
+TIMEOUT_SEC="$((DURATION_SEC + 8))"
 TARGET_UID="${TARGET_UID:-1000}"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
 BUF_BAD_RE='[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
@@ -32,9 +33,9 @@ nodrop_pid=""
 target_pid=""
 captured_pid=""
 marker_file=""
+input_file=""
 target_out=""
 nodrop_log=""
-base_dir=""
 target_bin_built=0
 cleanup()
 {
@@ -48,8 +49,8 @@ cleanup()
 		wait "${target_pid}" 2>/dev/null || true
 	fi
 	[[ -z "${marker_file}" ]] || rm -f "${marker_file}"
+	[[ -z "${input_file}" ]] || rm -f "${input_file}"
 	[[ -z "${target_out}" ]] || rm -f "${target_out}"
-	[[ -z "${base_dir}" ]] || rm -rf "${base_dir}"
 	if [[ "${target_bin_built}" == "1" ]]; then
 		rm -f "${TARGET_BIN}"
 	fi
@@ -68,10 +69,10 @@ fi
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 cc -O2 -Wall -Wextra -static \
-	"${ROOT_DIR}/scripts/tests/hybrid_renameat2_openat2_mprotect_copy_target.c" \
+	"${ROOT_DIR}/scripts/tests/nodrop_bpf_open_read_write_target.c" \
 	-o "${TARGET_BIN}" 2>/dev/null ||
 	cc -O2 -Wall -Wextra \
-		"${ROOT_DIR}/scripts/tests/hybrid_renameat2_openat2_mprotect_copy_target.c" \
+		"${ROOT_DIR}/scripts/tests/nodrop_bpf_open_read_write_target.c" \
 		-o "${TARGET_BIN}"
 target_bin_built=1
 
@@ -84,19 +85,21 @@ lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
 [[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
-marker_file="$(mktemp /tmp/nodrop-hybrid-renameat2-openat2-mprotect-copy.XXXXXX)"
-target_out="$(mktemp /tmp/nodrop-renameat2-openat2-mprotect-copy.XXXXXX.out)"
-nodrop_log="$(mktemp /tmp/nodrop-renameat2-openat2-mprotect-copy.XXXXXX.log)"
-base_dir="$(mktemp -d /tmp/nodrop-renameat2-openat2-mprotect-copy.XXXXXX)"
-chown "${TARGET_UID}:${TARGET_UID}" "${base_dir}" 2>/dev/null || true
-chmod 0700 "${base_dir}"
+marker_file="$(mktemp /tmp/nodrop-bpf-open-read-write.XXXXXX)"
+input_file="$(mktemp /tmp/nodrop-open-read-write-input.XXXXXX)"
+target_out="$(mktemp /tmp/nodrop-open-read-write-output.XXXXXX)"
+nodrop_log="$(mktemp /tmp/nodrop-open-read-write-smoke.XXXXXX.log)"
+payload="nodrop-open-read-write-payload"
+printf '%s' "${payload}" >"${input_file}"
+chown "${TARGET_UID}:${TARGET_UID}" "${input_file}" 2>/dev/null || true
+chmod 0644 "${input_file}"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 
 if [[ "$(id -u)" -eq 0 ]]; then
 	setpriv --reuid "${TARGET_UID}" --regid "${TARGET_UID}" --init-groups \
-		"${TARGET_BIN}" "${base_dir}" >"${target_out}" 2>&1 &
+		"${TARGET_BIN}" "${input_file}" >"${target_out}" 2>&1 &
 else
-	"${TARGET_BIN}" "${base_dir}" >"${target_out}" 2>&1 &
+	"${TARGET_BIN}" "${input_file}" >"${target_out}" 2>&1 &
 fi
 target_pid=$!
 captured_pid="${target_pid}"
@@ -107,14 +110,14 @@ for _ in $(seq 1 50); do
 	sleep 0.02
 done
 state="$(awk '/^State:/ {print $2}' "/proc/${target_pid}/status" 2>/dev/null || true)"
-[[ "${state}" == "T" ]] || fail "renameat2/openat2/mprotect/copy target did not stop before capture"
+[[ "${state}" == "T" ]] || fail "open/read/write target did not stop before capture"
 
 timeout "${TIMEOUT_SEC}s" \
 	"${NODROP_BIN}" \
 	--live \
 	--pid "${target_pid}" \
 	--uid "${TARGET_UID}" \
-	--duration-sec 0 \
+	--duration-sec "${DURATION_SEC}" \
 	--stats-interval-sec 0 \
 	>"${nodrop_log}" 2>&1 &
 nodrop_pid=$!
@@ -138,11 +141,11 @@ done
 
 status_json="$("${CTL_BIN}" status --json || true)"
 [[ "$(json_num enabled "${status_json}")" == "1" ]] ||
-	fail "nodrop did not enable before renameat2/openat2/mprotect/copy target resume"
+	fail "nodrop did not enable before target resume"
 [[ "$(json_num kfunc_ready "${status_json}")" == "1" ]] ||
-	fail "kfunc path is not ready before renameat2/openat2/mprotect/copy target resume"
+	fail "kfunc path is not ready before target resume"
 [[ "$(json_num nodrop_bpf_gate "${status_json}")" == "1" ]] ||
-	fail "hybrid full gate is not ready before renameat2/openat2/mprotect/copy target resume"
+	fail "nodrop_bpf gate is not ready before target resume"
 
 kill -CONT "${target_pid}"
 
@@ -150,23 +153,17 @@ wait "${target_pid}" || {
 	rc=$?
 	target_pid=""
 	cat "${target_out}" >&2
-	fail "renameat2/openat2/mprotect/copy target exited with ${rc}"
+	fail "open/read/write target exited with ${rc}"
 }
 target_pid=""
-
-grep -Eq '^renameat2=0 openat2=0 mprotect=0 copy=4 page=0x[0-9a-f]+$' "${target_out}" || {
-	cat "${target_out}" >&2
-	fail "renameat2/openat2/mprotect/copy target did not report expected results"
-}
-
-page_addr="$(sed -n 's/^.* page=\(0x[0-9a-f][0-9a-f]*\)$/\1/p' "${target_out}" | head -n1)"
-[[ -n "${page_addr}" ]] || fail "failed to parse mmap address"
+grep -qx "${payload}" "${target_out}" ||
+	fail "open/read/write target did not echo expected payload"
 
 wait "${nodrop_pid}" || {
 	rc=$?
 	nodrop_pid=""
 	cat "${nodrop_log}" >&2
-	fail "nodrop renameat2/openat2/mprotect/copy smoke exited with ${rc}"
+	fail "nodrop open/read/write smoke exited with ${rc}"
 }
 nodrop_pid=""
 
@@ -189,16 +186,16 @@ for event_log in "${event_logs[@]}"; do
 	LC_ALL=C perl -ne "if(/${BUF_BAD_RE}/){print STDERR \"FAIL: nonprintable control byte in ${event_log} at line $.\\n\"; exit 1}" "${event_log}"
 done
 
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): renameat2\\(res=0, olddirfd=[0-9]+, oldpath=oldname, newdirfd=[0-9]+, newpath=newname, flags=0x1\\)" "${event_logs[@]}" ||
-	fail "renameat2 res/dirs/paths/flags event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): openat2\\(fd=[0-9]+, dirfd=[0-9]+, name=openat2-created, flags=0x1007, mode=0644, resolve=0x1\\)" "${event_logs[@]}" ||
-	fail "openat2 fd/dirfd/name/flags/mode/resolve event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): mprotect\\(addr=${page_addr}, length=4096, prot=0x1, res=0\\)" "${event_logs[@]}" ||
-	fail "mprotect addr/length/prot/res event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): copy_file_range\\(fdin=[0-9]+, offin=0, len=4, res=4, fdout=[0-9]+, offout=0\\)" "${event_logs[@]}" ||
-	fail "copy_file_range fd/off/len/res event not found"
-rg -q "nodrop-final stats seen=[0-9]+ emitted=[0-9]+ dropped=0 .*drop_build_fail=0" "${nodrop_log}" ||
-	fail "nodrop final stats report drops/build failures"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): open\\(fd=[0-9]+, name=${input_file}, flags=0x[0-9a-fA-F]+, mode=0*, dev=0x[0-9a-fA-F]+\\)" "${event_logs[@]}" ||
+	fail "open event for ${input_file} not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): read\\(fd=[0-9]+, size=32, res=${#payload}, data=${payload}\\)" "${event_logs[@]}" ||
+	fail "read event with expected payload not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): write\\(fd=1, size=${#payload}, res=${#payload}, data=${payload}\\)" "${event_logs[@]}" ||
+	fail "write event with expected payload not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): close\\(fd=[0-9]+, res=0\\)" "${event_logs[@]}" ||
+	fail "close event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): exit_group\\(code=0\\)" "${event_logs[@]}" ||
+	fail "exit_group(code=0) event not found"
 
 dmesg_delta="$(dmesg --since "${dmesg_since}" || true)"
 if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
@@ -207,7 +204,7 @@ if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
 	exit 1
 fi
 
-echo "PASS: hybrid renameat2/openat2/mprotect/copy_file_range .buf smoke verified"
+echo "PASS: nodrop_bpf open/read/write .buf smoke verified"
 echo "event_logs=${event_logs[*]}"
 echo "nodrop_log=${nodrop_log}"
 echo "dmesg_since=${dmesg_since}"

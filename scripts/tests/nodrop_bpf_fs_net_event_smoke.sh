@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
-WORKLOAD_BIN="${WORKLOAD_BIN:-/tmp/nodrop-hybrid-fs-net-workload}"
+WORKLOAD_BIN="${WORKLOAD_BIN:-/tmp/nodrop-bpf-fs-net-workload}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 DURATION_SEC="${DURATION_SEC:-5}"
 WORKLOAD_LOOPS="${WORKLOAD_LOOPS:-3}"
@@ -54,13 +54,13 @@ if [[ "$(id -u)" -ne 0 && "$(id -u)" -ne "${TARGET_UID}" ]]; then
 fi
 
 mkdir -p "${STORE_DIR}"
-marker_file="$(mktemp /tmp/nodrop-hybrid-fs-net-smoke.XXXXXX)"
-trigger_file="$(mktemp /tmp/nodrop-hybrid-fs-net-trigger.XXXXXX)"
+marker_file="$(mktemp /tmp/nodrop-bpf-fs-net-smoke.XXXXXX)"
+trigger_file="$(mktemp /tmp/nodrop-bpf-fs-net-trigger.XXXXXX)"
 rm -f "${trigger_file}"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 
 cc -O2 -Wall -Wextra -Wno-format-truncation \
-	"${ROOT_DIR}/scripts/tests/hybrid_fs_net_workload.c" \
+	"${ROOT_DIR}/scripts/tests/nodrop_bpf_fs_net_workload.c" \
 	-o "${WORKLOAD_BIN}"
 
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
@@ -178,6 +178,6 @@ if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
 	exit 1
 fi
 
-echo "PASS: hybrid fs/net .buf event smoke verified"
+echo "PASS: nodrop_bpf fs/net .buf event smoke verified"
 printf 'event_log=%s\n' "${event_logs[@]}"
 echo "dmesg_since=${dmesg_since}"

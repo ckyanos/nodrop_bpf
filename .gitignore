@@ -29,3 +29,4 @@ bench/
 *.out*
 results*
 postmark.pmrc
+compact_seen_compare.csv

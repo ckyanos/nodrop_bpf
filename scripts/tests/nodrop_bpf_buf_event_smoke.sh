@@ -90,6 +90,6 @@ if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
 	exit 1
 fi
 
-echo "PASS: hybrid .buf event smoke verified"
+echo "PASS: nodrop_bpf .buf event smoke verified"
 echo "event_log=${event_log}"
 echo "dmesg_since=${dmesg_since}"

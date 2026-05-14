@@ -6,7 +6,7 @@ BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 CTL_BIN="${CTL_BIN:-${BUILD_DIR}/nodrop_bpf_ctl}"
-TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-hybrid-misc-fs-mem-identity-target}"
+TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-bpf-fd-vector-poll-target}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-10}"
 TARGET_UID="${TARGET_UID:-1000}"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
@@ -68,10 +68,10 @@ fi
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 cc -O2 -Wall -Wextra -static \
-	"${ROOT_DIR}/scripts/tests/hybrid_misc_fs_mem_identity_target.c" \
+	"${ROOT_DIR}/scripts/tests/nodrop_bpf_fd_vector_poll_target.c" \
 	-o "${TARGET_BIN}" 2>/dev/null ||
 	cc -O2 -Wall -Wextra \
-		"${ROOT_DIR}/scripts/tests/hybrid_misc_fs_mem_identity_target.c" \
+		"${ROOT_DIR}/scripts/tests/nodrop_bpf_fd_vector_poll_target.c" \
 		-o "${TARGET_BIN}"
 target_bin_built=1
 
@@ -84,10 +84,10 @@ lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
 [[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
-marker_file="$(mktemp /tmp/nodrop-hybrid-misc-fs-mem-identity.XXXXXX)"
-target_out="$(mktemp /tmp/nodrop-misc-fs-mem-identity.XXXXXX.out)"
-nodrop_log="$(mktemp /tmp/nodrop-misc-fs-mem-identity.XXXXXX.log)"
-base_dir="$(mktemp -d /tmp/nodrop-misc-fs-mem-identity.XXXXXX)"
+marker_file="$(mktemp /tmp/nodrop-bpf-fd-vector-poll.XXXXXX)"
+target_out="$(mktemp /tmp/nodrop-fd-vector-poll.XXXXXX.out)"
+nodrop_log="$(mktemp /tmp/nodrop-fd-vector-poll.XXXXXX.log)"
+base_dir="$(mktemp -d /tmp/nodrop-fd-vector-poll.XXXXXX)"
 chown "${TARGET_UID}:${TARGET_UID}" "${base_dir}" 2>/dev/null || true
 chmod 0700 "${base_dir}"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
@@ -107,7 +107,7 @@ for _ in $(seq 1 50); do
 	sleep 0.02
 done
 state="$(awk '/^State:/ {print $2}' "/proc/${target_pid}/status" 2>/dev/null || true)"
-[[ "${state}" == "T" ]] || fail "misc fs/mem/identity target did not stop before capture"
+[[ "${state}" == "T" ]] || fail "fd/vector/poll target did not stop before capture"
 
 timeout "${TIMEOUT_SEC}s" \
 	"${NODROP_BIN}" \
@@ -138,11 +138,11 @@ done
 
 status_json="$("${CTL_BIN}" status --json || true)"
 [[ "$(json_num enabled "${status_json}")" == "1" ]] ||
-	fail "nodrop did not enable before misc fs/mem/identity target resume"
+	fail "nodrop did not enable before fd/vector/poll target resume"
 [[ "$(json_num kfunc_ready "${status_json}")" == "1" ]] ||
-	fail "kfunc path is not ready before misc fs/mem/identity target resume"
+	fail "kfunc path is not ready before fd/vector/poll target resume"
 [[ "$(json_num nodrop_bpf_gate "${status_json}")" == "1" ]] ||
-	fail "hybrid full gate is not ready before misc fs/mem/identity target resume"
+	fail "nodrop_bpf gate is not ready before fd/vector/poll target resume"
 
 kill -CONT "${target_pid}"
 
@@ -150,20 +150,20 @@ wait "${target_pid}" || {
 	rc=$?
 	target_pid=""
 	cat "${target_out}" >&2
-	fail "misc fs/mem/identity target exited with ${rc}"
+	fail "fd/vector/poll target exited with ${rc}"
 }
 target_pid=""
 
-grep -Eq '^getresuid=0 getresgid=0 brk=0 mmap=0 munmap=0 ptrace=-1 renameat=0 symlinkat=0 sendfile=4 quotactl=-1 uid=1000 gid=1000 off=4$' "${target_out}" || {
+grep -Eq '^creat=0 pipe=0 eventfd=0 futex=[0-9-]+ poll=1 lseek=0 pread=5 pwrite=2 readv=6 writev=4 preadv=4 pwritev=4 nanosleep=0 getrlimit=0 setrlimit=0 prlimit=0 fcntl=[0-9-]+$' "${target_out}" || {
 	cat "${target_out}" >&2
-	fail "misc fs/mem/identity target did not report expected results"
+	fail "fd/vector/poll target did not report expected results"
 }
 
 wait "${nodrop_pid}" || {
 	rc=$?
 	nodrop_pid=""
 	cat "${nodrop_log}" >&2
-	fail "nodrop misc fs/mem/identity smoke exited with ${rc}"
+	fail "nodrop fd/vector/poll smoke exited with ${rc}"
 }
 nodrop_pid=""
 
@@ -186,24 +186,26 @@ for event_log in "${event_logs[@]}"; do
 	LC_ALL=C perl -ne "if(/${BUF_BAD_RE}/){print STDERR \"FAIL: nonprintable control byte in ${event_log} at line $.\\n\"; exit 1}" "${event_log}"
 done
 
-required_events=(getresuid getresgid brk mmap munmap ptrace renameat symlinkat sendfile quotactl)
+required_events=(creat pipe eventfd futex poll lseek pread pwrite readv writev preadv pwritev nanosleep getrlimit setrlimit prlimit fcntl)
 for evt in "${required_events[@]}"; do
 	rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): ${evt}\\(" "${event_logs[@]}" ||
 		fail "${evt} event not found for pid ${captured_pid}"
 done
 
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): getresuid\\(res=0, ruid=1000, euid=1000, suid=1000\\)" "${event_logs[@]}" ||
-	fail "getresuid res/uid fields not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): getresgid\\(res=0, rgid=1000, egid=1000, sgid=1000\\)" "${event_logs[@]}" ||
-	fail "getresgid res/gid fields not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): renameat\\(res=0, olddirfd=[0-9]+, oldpath=oldname, newdirfd=[0-9]+, newpath=newname\\)" "${event_logs[@]}" ||
-	fail "renameat fields not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): symlinkat\\(res=0, target=target-value, linkdirfd=[0-9]+, linkpath=linkname\\)" "${event_logs[@]}" ||
-	fail "symlinkat fields not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): sendfile\\(out_fd=[0-9]+, in_fd=[0-9]+, offset=4, size=4, res=4, offset=4\\)" "${event_logs[@]}" ||
-	fail "sendfile fields not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): ptrace\\(request=[0-9]+, pid=-1, res=-[0-9]+, addr=<unknown>, data=<unknown>\\)" "${event_logs[@]}" ||
-	fail "ptrace fields not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): creat\\(fd=[0-9]+, name=${base_dir}/creat-file, mode=0600" "${event_logs[@]}" ||
+	fail "creat fd/name/mode event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): pwrite\\(fd=[0-9]+, size=2, pos=6, res=2, data=PW\\)" "${event_logs[@]}" ||
+	fail "pwrite fd/size/pos/res/data event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): readv\\(fd=[0-9]+, res=6, size=6, data=" "${event_logs[@]}" ||
+	fail "readv fd/size/res/data event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): writev\\(fd=[0-9]+, size=4, res=4, data=WV\\)" "${event_logs[@]}" ||
+	fail "writev fd/size/res/data event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): preadv\\(fd=[0-9]+, pos=0, res=4, size=4, data=" "${event_logs[@]}" ||
+	fail "preadv fd/size/pos/res/data event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): pwritev\\(fd=[0-9]+, size=4, pos=8, res=4, data=PV\\)" "${event_logs[@]}" ||
+	fail "pwritev fd/size/pos/res/data event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): fcntl\\(fd=[0-9]+, cmd=[0-9]+, res=[0-9-]+\\)" "${event_logs[@]}" ||
+	fail "fcntl fd/cmd/res event not found"
 rg -q "nodrop-final stats seen=[0-9]+ emitted=[0-9]+ dropped=0 .*drop_build_fail=0" "${nodrop_log}" ||
 	fail "nodrop final stats report drops/build failures"
 
@@ -214,7 +216,7 @@ if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
 	exit 1
 fi
 
-echo "PASS: hybrid misc fs/mem/identity .buf smoke verified"
+echo "PASS: nodrop_bpf fd/vector/poll .buf smoke verified"
 echo "event_logs=${event_logs[*]}"
 echo "nodrop_log=${nodrop_log}"
 echo "dmesg_since=${dmesg_since}"

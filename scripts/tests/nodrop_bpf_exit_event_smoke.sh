@@ -6,8 +6,9 @@ BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 CTL_BIN="${CTL_BIN:-${BUILD_DIR}/nodrop_bpf_ctl}"
-TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-hybrid-openat-linkat-chmod-target}"
-TIMEOUT_SEC="${TIMEOUT_SEC:-10}"
+TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-bpf-exit-target}"
+DURATION_SEC="${DURATION_SEC:-1}"
+TIMEOUT_SEC="$((DURATION_SEC + 8))"
 TARGET_UID="${TARGET_UID:-1000}"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
 BUF_BAD_RE='[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
@@ -32,10 +33,8 @@ nodrop_pid=""
 target_pid=""
 captured_pid=""
 marker_file=""
-target_out=""
-nodrop_log=""
-base_dir=""
 target_bin_built=0
+nodrop_log=""
 cleanup()
 {
 	if [[ -n "${nodrop_pid}" ]] && kill -0 "${nodrop_pid}" 2>/dev/null; then
@@ -48,8 +47,6 @@ cleanup()
 		wait "${target_pid}" 2>/dev/null || true
 	fi
 	[[ -z "${marker_file}" ]] || rm -f "${marker_file}"
-	[[ -z "${target_out}" ]] || rm -f "${target_out}"
-	[[ -z "${base_dir}" ]] || rm -rf "${base_dir}"
 	if [[ "${target_bin_built}" == "1" ]]; then
 		rm -f "${TARGET_BIN}"
 	fi
@@ -68,10 +65,10 @@ fi
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 cc -O2 -Wall -Wextra -static \
-	"${ROOT_DIR}/scripts/tests/hybrid_openat_linkat_chmod_target.c" \
+	"${ROOT_DIR}/scripts/tests/nodrop_bpf_exit_target.c" \
 	-o "${TARGET_BIN}" 2>/dev/null ||
 	cc -O2 -Wall -Wextra \
-		"${ROOT_DIR}/scripts/tests/hybrid_openat_linkat_chmod_target.c" \
+		"${ROOT_DIR}/scripts/tests/nodrop_bpf_exit_target.c" \
 		-o "${TARGET_BIN}"
 target_bin_built=1
 
@@ -84,19 +81,15 @@ lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
 [[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
-marker_file="$(mktemp /tmp/nodrop-hybrid-openat-linkat-chmod.XXXXXX)"
-target_out="$(mktemp /tmp/nodrop-openat-linkat-chmod.XXXXXX.out)"
-nodrop_log="$(mktemp /tmp/nodrop-openat-linkat-chmod.XXXXXX.log)"
-base_dir="$(mktemp -d /tmp/nodrop-openat-linkat-chmod.XXXXXX)"
-chown "${TARGET_UID}:${TARGET_UID}" "${base_dir}" 2>/dev/null || true
-chmod 0700 "${base_dir}"
+marker_file="$(mktemp /tmp/nodrop-bpf-exit.XXXXXX)"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
+nodrop_log="$(mktemp /tmp/nodrop-exit-smoke.XXXXXX.log)"
 
 if [[ "$(id -u)" -eq 0 ]]; then
 	setpriv --reuid "${TARGET_UID}" --regid "${TARGET_UID}" --init-groups \
-		"${TARGET_BIN}" "${base_dir}" >"${target_out}" 2>&1 &
+		"${TARGET_BIN}" &
 else
-	"${TARGET_BIN}" "${base_dir}" >"${target_out}" 2>&1 &
+	"${TARGET_BIN}" &
 fi
 target_pid=$!
 captured_pid="${target_pid}"
@@ -107,14 +100,14 @@ for _ in $(seq 1 50); do
 	sleep 0.02
 done
 state="$(awk '/^State:/ {print $2}' "/proc/${target_pid}/status" 2>/dev/null || true)"
-[[ "${state}" == "T" ]] || fail "openat/linkat/chmod target did not stop before capture"
+[[ "${state}" == "T" ]] || fail "exit target did not stop before capture"
 
 timeout "${TIMEOUT_SEC}s" \
 	"${NODROP_BIN}" \
 	--live \
 	--pid "${target_pid}" \
 	--uid "${TARGET_UID}" \
-	--duration-sec 0 \
+	--duration-sec "${DURATION_SEC}" \
 	--stats-interval-sec 0 \
 	>"${nodrop_log}" 2>&1 &
 nodrop_pid=$!
@@ -138,32 +131,26 @@ done
 
 status_json="$("${CTL_BIN}" status --json || true)"
 [[ "$(json_num enabled "${status_json}")" == "1" ]] ||
-	fail "nodrop did not enable before openat/linkat/chmod target resume"
+	fail "nodrop did not enable before exit target resume"
 [[ "$(json_num kfunc_ready "${status_json}")" == "1" ]] ||
-	fail "kfunc path is not ready before openat/linkat/chmod target resume"
+	fail "kfunc path is not ready before exit target resume"
 [[ "$(json_num nodrop_bpf_gate "${status_json}")" == "1" ]] ||
-	fail "hybrid full gate is not ready before openat/linkat/chmod target resume"
+	fail "nodrop_bpf gate is not ready before exit target resume"
 
 kill -CONT "${target_pid}"
 
-wait "${target_pid}" || {
-	rc=$?
-	target_pid=""
-	cat "${target_out}" >&2
-	fail "openat/linkat/chmod target exited with ${rc}"
-}
+set +e
+wait "${target_pid}"
+target_rc=$?
+set -e
 target_pid=""
-
-grep -Eq '^openat=0 linkat=0 fchmodat=0 chmod=0 fchmod=0$' "${target_out}" || {
-	cat "${target_out}" >&2
-	fail "openat/linkat/chmod target did not report expected results"
-}
+[[ "${target_rc}" -eq 42 ]] || fail "exit target returned ${target_rc}, expected 42"
 
 wait "${nodrop_pid}" || {
 	rc=$?
 	nodrop_pid=""
 	cat "${nodrop_log}" >&2
-	fail "nodrop openat/linkat/chmod smoke exited with ${rc}"
+	fail "nodrop exit smoke exited with ${rc}"
 }
 nodrop_pid=""
 
@@ -186,18 +173,14 @@ for event_log in "${event_logs[@]}"; do
 	LC_ALL=C perl -ne "if(/${BUF_BAD_RE}/){print STDERR \"FAIL: nonprintable control byte in ${event_log} at line $.\\n\"; exit 1}" "${event_log}"
 done
 
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): openat\\(fd=[0-9]+, dirfd=[0-9]+, name=open-created, flags=0x1007, mode=0644, dev=0x[0-9a-fA-F]+\\)" "${event_logs[@]}" ||
-	fail "openat fd/dirfd/name/flags/mode/dev event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): linkat\\(res=0, olddir=[0-9]+, oldpath=source, newdir=[0-9]+, newpath=hardlink, flags=0x0\\)" "${event_logs[@]}" ||
-	fail "linkat res/dirs/paths/flags event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): fchmodat\\(res=0, dirfd=[0-9]+, filename=source, mode=0640\\)" "${event_logs[@]}" ||
-	fail "fchmodat res/dirfd/filename/mode event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): chmod\\(res=0, filename=${base_dir}/chmod-file, mode=0600\\)" "${event_logs[@]}" ||
-	fail "chmod res/filename/mode event not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): fchmod\\(res=0, fd=[0-9]+, mode=0666\\)" "${event_logs[@]}" ||
-	fail "fchmod res/fd/mode event not found"
-rg -q "nodrop-final stats seen=[0-9]+ emitted=[0-9]+ dropped=0 .*drop_build_fail=0" "${nodrop_log}" ||
-	fail "nodrop final stats report drops/build failures"
+if ! rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): exit(_group)?\\(code=42\\)" "${event_logs[@]}"; then
+	printf 'new .buf files:\n' >&2
+	printf '  %s\n' "${event_logs[@]}" >&2
+	printf 'contents:\n' >&2
+	cat "${event_logs[@]}" >&2
+	cat "${nodrop_log}" >&2
+	fail "exit/exit_group(code=42) event not found"
+fi
 
 dmesg_delta="$(dmesg --since "${dmesg_since}" || true)"
 if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
@@ -206,7 +189,7 @@ if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
 	exit 1
 fi
 
-echo "PASS: hybrid openat/linkat/fchmodat/chmod/fchmod .buf smoke verified"
+echo "PASS: nodrop_bpf exit/exit_group .buf smoke verified"
 echo "event_logs=${event_logs[*]}"
 echo "nodrop_log=${nodrop_log}"
 echo "dmesg_since=${dmesg_since}"

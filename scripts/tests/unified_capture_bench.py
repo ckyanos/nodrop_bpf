@@ -186,11 +186,9 @@ class UnifiedBench:
         self.modes = [
             Mode("sysdig", "kmod", "global"),
             Mode("sysdig", "bpf", "global"),
-            Mode("nodrop_ebpf", "noiso", "global"),
-            Mode("nodrop_ebpf", "iso", "global"),
-            Mode("nodrop_ebpf", "hybrid_global", "global"),
+            Mode("nodrop_ebpf", "global", "global"),
             Mode("nodrop_ebpf", "strict", "targeted"),
-            Mode("nodrop_ebpf", "hybrid_targeted", "targeted"),
+            Mode("nodrop_ebpf", "targeted", "targeted"),
         ]
         if args.modes:
             selected = set()
@@ -253,7 +251,7 @@ class UnifiedBench:
         self.cleanup_capture_artifacts()
 
     def cleanup_capture_artifacts(self) -> None:
-        patterns = ["*.buf", "*.scap", "hybrid_*.state", "hybrid_*.env", "hybrid_*.log"]
+        patterns = ["*.buf", "*.scap", "nodrop_bpf_*.state", "nodrop_bpf_*.env", "nodrop_bpf_*.log"]
         for p in patterns:
             for f in self.out_dir.rglob(p):
                 try:
@@ -262,7 +260,7 @@ class UnifiedBench:
                     pass
         tmp_root = Path("/tmp/nodrop_bpf")
         if tmp_root.exists():
-            for p in ["hybrid_*", "*.buf", "*.scap"]:
+            for p in ["nodrop_bpf_*", "*.buf", "*.scap"]:
                 for f in tmp_root.rglob(p):
                     try:
                         f.unlink()
@@ -386,11 +384,7 @@ class UnifiedBench:
                 "--stats-file",
                 str(stats_path),
             ]
-        if mode == "noiso":
-            pass
-        elif mode == "iso":
-            pass
-        elif mode == "strict":
+        if mode == "strict":
             if target_pid is None:
                 raise RuntimeError("strict mode requires target pid")
             cmd += [
@@ -631,7 +625,7 @@ class UnifiedBench:
                 continue
         return out
 
-    def _parse_hybrid_status_line(self, text: str) -> Dict[str, float]:
+    def _parse_nodrop_bpf_status_line(self, text: str) -> Dict[str, float]:
         out: Dict[str, float] = {}
         needed = {
             "seen",
@@ -656,7 +650,7 @@ class UnifiedBench:
             out["threadlet_seen"] = out["seen"]
         return out
 
-    def _parse_hybrid_status_json(self, text: str) -> Dict[str, float]:
+    def _parse_nodrop_bpf_status_json(self, text: str) -> Dict[str, float]:
         text = text.strip()
         if not text:
             return {}
@@ -707,19 +701,19 @@ class UnifiedBench:
                     continue
         return out
 
-    def _finalize_hybrid_metrics(
+    def _finalize_nodrop_bpf_metrics(
         self,
         stats_path: Path,
         status_text: str,
         throughput: float,
     ) -> Dict[str, Optional[float]]:
-        stats = self._parse_hybrid_status_json(status_text)
+        stats = self._parse_nodrop_bpf_status_json(status_text)
         if not stats:
             stats = self._read_stats_env_file(stats_path)
         if not stats:
-            stats = self._parse_hybrid_status_line(status_text)
+            stats = self._parse_nodrop_bpf_status_line(status_text)
         if not stats:
-            raise RuntimeError(f"failed to parse hybrid stats from {stats_path} and status output")
+            raise RuntimeError(f"failed to parse nodrop_bpf stats from {stats_path} and status output")
 
         seen = stats.get("seen", 0.0)
         emitted = stats.get("emitted", 0.0)
@@ -747,7 +741,7 @@ class UnifiedBench:
             "throughput_value": throughput,
         }
 
-    def _hybrid_start(
+    def _nodrop_bpf_start(
         self,
         mode: str,
         target_pid: Optional[int],
@@ -760,7 +754,7 @@ class UnifiedBench:
             str(self.nodrop_bpf_ctl),
             "start",
             "--mode",
-            "global" if mode == "hybrid_global" else "targeted",
+            "global" if mode == "global" else "targeted",
             "--ring-size-mb",
             str(self.args.thread_ring_size_mb),
             "--state-file",
@@ -774,9 +768,9 @@ class UnifiedBench:
             "--nodrop-bin",
             str(self.nodrop_ebpf_bin),
         ]
-        if mode == "hybrid_targeted":
+        if mode == "targeted":
             if not target_pid:
-                raise RuntimeError("hybrid_targeted requires a target pid")
+                raise RuntimeError("targeted mode requires a target pid")
             cmd += ["--pid", str(target_pid)]
         run_cmd(cmd, check=True)
         gate: Dict[str, float] = {}
@@ -787,9 +781,9 @@ class UnifiedBench:
                 [str(self.nodrop_bpf_ctl), "status", "--state-file", str(state_path), "--json"],
                 check=False,
             )
-            gate = self._parse_hybrid_status_json(status_proc.stdout or "")
+            gate = self._parse_nodrop_bpf_status_json(status_proc.stdout or "")
             if not gate:
-                gate = self._parse_hybrid_status_json((status_proc.stdout or "") + "\n" + (status_proc.stderr or ""))
+                gate = self._parse_nodrop_bpf_status_json((status_proc.stdout or "") + "\n" + (status_proc.stderr or ""))
             if int(gate.get("nodrop_bpf_gate", 0.0)) == 1 and int(gate.get("collector_alive", 0.0)) == 1:
                 ok = True
                 break
@@ -803,10 +797,10 @@ class UnifiedBench:
                     f"nodrop_bpf_gate={int(gate.get('nodrop_bpf_gate', 0.0))}"
                 )
             raise RuntimeError(
-                f"hybrid collector gate failed: collector_alive={int(gate.get('collector_alive', 0.0))}"
+                f"nodrop_bpf collector gate failed: collector_alive={int(gate.get('collector_alive', 0.0))}"
             )
 
-    def _hybrid_stop_and_status(self, state_path: Path) -> str:
+    def _nodrop_bpf_stop_and_status(self, state_path: Path) -> str:
         status_proc = run_cmd(
             [str(self.nodrop_bpf_ctl), "status", "--state-file", str(state_path), "--json"],
             check=False,
@@ -816,21 +810,21 @@ class UnifiedBench:
 
     def run_nodrop_bpf(self, mode: str, workload: Workload) -> Dict[str, Optional[float]]:
         tag = f"{mode}_{workload.name}_{int(time.time() * 1000000)}"
-        state_path = self.out_dir / f"hybrid_{tag}.state"
-        stats_path = self.out_dir / f"hybrid_{tag}.env"
-        log_path = self.out_dir / f"hybrid_{tag}.log"
+        state_path = self.out_dir / f"nodrop_bpf_{tag}.state"
+        stats_path = self.out_dir / f"nodrop_bpf_{tag}.env"
+        log_path = self.out_dir / f"nodrop_bpf_{tag}.log"
 
         run_cmd(["insmod", str(self.nodrop_bpf_ko)], check=False)
 
-        if mode == "hybrid_global":
-            self._hybrid_start(mode, None, state_path, stats_path, log_path, self.out_dir)
+        if mode == "global":
+            self._nodrop_bpf_start(mode, None, state_path, stats_path, log_path, self.out_dir)
             throughput = self.run_workload_sync(workload)
-            status_text = self._hybrid_stop_and_status(state_path)
+            status_text = self._nodrop_bpf_stop_and_status(state_path)
             run_cmd(["rmmod", "nodrop_bpf"], check=False)
-            return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
+            return self._finalize_nodrop_bpf_metrics(stats_path, status_text, throughput)
 
-        if mode != "hybrid_targeted":
-            raise RuntimeError(f"unsupported hybrid mode: {mode}")
+        if mode != "targeted":
+            raise RuntimeError(f"unsupported nodrop_bpf mode: {mode}")
 
         if workload.name == "io_super_producer_6s":
             wp = subprocess.Popen(
@@ -840,12 +834,12 @@ class UnifiedBench:
                 text=True,
             )
             time.sleep(0.2)
-            self._hybrid_start(mode, wp.pid, state_path, stats_path, log_path, self.out_dir)
+            self._nodrop_bpf_start(mode, wp.pid, state_path, stats_path, log_path, self.out_dir)
             wout, _ = wp.communicate(timeout=25)
-            status_text = self._hybrid_stop_and_status(state_path)
+            status_text = self._nodrop_bpf_stop_and_status(state_path)
             throughput = self._parse_io_loops(wout)
             run_cmd(["rmmod", "nodrop_bpf"], check=False)
-            return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
+            return self._finalize_nodrop_bpf_metrics(stats_path, status_text, throughput)
 
         if workload.name == "nginx_wrk_6s":
             run_cmd([str(self.nginx_bin)], check=False)
@@ -858,14 +852,14 @@ class UnifiedBench:
                     text=True,
                 )
                 time.sleep(0.2)
-                self._hybrid_start(mode, wp.pid, state_path, stats_path, log_path, self.out_dir)
+                self._nodrop_bpf_start(mode, wp.pid, state_path, stats_path, log_path, self.out_dir)
                 wout, _ = wp.communicate(timeout=25)
-                status_text = self._hybrid_stop_and_status(state_path)
+                status_text = self._nodrop_bpf_stop_and_status(state_path)
             finally:
                 run_cmd([str(self.nginx_bin), "-s", "quit"], check=False)
             throughput = self._parse_wrk_rps(wout)
             run_cmd(["rmmod", "nodrop_bpf"], check=False)
-            return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
+            return self._finalize_nodrop_bpf_metrics(stats_path, status_text, throughput)
 
         if workload.name == "redis_benchmark_300k":
             run_cmd(
@@ -904,16 +898,16 @@ class UnifiedBench:
                     text=True,
                 )
                 time.sleep(0.2)
-                self._hybrid_start(mode, wp.pid, state_path, stats_path, log_path, self.out_dir)
+                self._nodrop_bpf_start(mode, wp.pid, state_path, stats_path, log_path, self.out_dir)
                 wout, _ = wp.communicate(timeout=35)
-                status_text = self._hybrid_stop_and_status(state_path)
+                status_text = self._nodrop_bpf_stop_and_status(state_path)
             finally:
                 run_cmd(["pkill", "-x", "redis-server"], check=False)
             throughput = self._parse_redis_avg_rps(wout)
             run_cmd(["rmmod", "nodrop_bpf"], check=False)
-            return self._finalize_hybrid_metrics(stats_path, status_text, throughput)
+            return self._finalize_nodrop_bpf_metrics(stats_path, status_text, throughput)
 
-        raise RuntimeError(f"unsupported hybrid workload: {workload.name}")
+        raise RuntimeError(f"unsupported nodrop_bpf workload: {workload.name}")
 
     def run_sysdig(self, mode: str, workload: Workload) -> Dict[str, Optional[float]]:
         scap_path = self.out_dir / f"sysdig_{mode}_{workload.name}_{int(time.time() * 1000000)}.scap"
@@ -994,7 +988,7 @@ class UnifiedBench:
             attempt += 1
             try:
                 if mode.tool == "nodrop_ebpf":
-                    if mode.mode in ("hybrid_global", "hybrid_targeted"):
+                    if mode.mode in ("global", "targeted"):
                         metrics = self.run_nodrop_bpf(mode.mode, workload)
                     else:
                         metrics = self.run_nodrop_ebpf(mode.mode, workload)
@@ -1345,8 +1339,8 @@ def parse_args() -> argparse.Namespace:
     )
 
     p.add_argument("--nodrop-ebpf-bin", default=f"{build_dir}/nodrop")
-    p.add_argument("--nodrop-hybrid-ctl", default=f"{build_dir}/nodrop_bpf_ctl")
-    p.add_argument("--nodrop-hybrid-ko", default=f"{build_dir}/nodrop_bpf.ko")
+    p.add_argument("--nodrop-bpf-ctl", dest="nodrop_bpf_ctl", default=f"{build_dir}/nodrop_bpf_ctl")
+    p.add_argument("--nodrop-bpf-ko", dest="nodrop_bpf_ko", default=f"{build_dir}/nodrop_bpf.ko")
     p.add_argument("--sysdig-bin", default="/usr/bin/sysdig")
 
     p.add_argument("--io-producer", default=io_default)

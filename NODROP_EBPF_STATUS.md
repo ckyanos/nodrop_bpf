@@ -140,6 +140,6 @@ dmesg --ctime | tail -120
 
 ## 仍需关注
 
-- 脚本文件名中仍有历史 `hybrid_` 前缀。这是命名债，不代表 active 模块名；后续可做脚本批量改名，但必须同步文档和调用方。
-- 废弃 userspace ringbuf/thread isolation 参数已从 active CLI 中移除；当前路径固定为 eBPF -> kfunc -> nodrop_bpf threadlet。
+- 脚本文件名已切换到 `nodrop_bpf_*` 口径；旧 `hybrid_` 前缀不再作为 active 脚本命名使用。
+- 废弃 userspace ringbuf/thread isolation 参数已从 active CLI 和脚本入口中移除；当前路径固定为 eBPF -> kfunc -> nodrop_bpf threadlet。
 - 每次新增事件时必须同时更新 event table、tail-called filler、manifest、smoke workload 和 active check。

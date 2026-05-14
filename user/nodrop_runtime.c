@@ -11,7 +11,7 @@
 #include "../include/nodrop_bpf/threadlet_abi.h"
 #include "nodrop_runtime.h"
 
-static int g_hybrid_ctl_fd = -1;
+static int g_nodrop_bpf_ctl_fd = -1;
 
 int enable_nodrop_bpf_threadlet_runtime(const struct nod_runtime_config *runtime,
 					const struct nod_filter_config *filter)
@@ -51,16 +51,16 @@ int enable_nodrop_bpf_threadlet_runtime(const struct nod_runtime_config *runtime
 		close(fd);
 		return -saved;
 	}
-	g_hybrid_ctl_fd = fd;
+	g_nodrop_bpf_ctl_fd = fd;
 	return 0;
 }
 
 int start_nodrop_bpf_threadlet_recording(void)
 {
-	if(g_hybrid_ctl_fd < 0) {
+	if(g_nodrop_bpf_ctl_fd < 0) {
 		return -EINVAL;
 	}
-	if(ioctl(g_hybrid_ctl_fd, NOD_IOCTL_START_RECORDING) != 0) {
+	if(ioctl(g_nodrop_bpf_ctl_fd, NOD_IOCTL_START_RECORDING) != 0) {
 		int saved = errno;
 		fprintf(stderr, "failed to start nodrop_bpf recording: %s\n", strerror(saved));
 		return -saved;
@@ -70,11 +70,11 @@ int start_nodrop_bpf_threadlet_recording(void)
 
 void stop_nodrop_bpf_threadlet_runtime(void)
 {
-	if(g_hybrid_ctl_fd < 0) {
+	if(g_nodrop_bpf_ctl_fd < 0) {
 		return;
 	}
-	(void)ioctl(g_hybrid_ctl_fd, NOD_IOCTL_STOP_RECORDING);
-	(void)ioctl(g_hybrid_ctl_fd, NOD_IOCTL_NODROP_BPF_DISABLE);
-	close(g_hybrid_ctl_fd);
-	g_hybrid_ctl_fd = -1;
+	(void)ioctl(g_nodrop_bpf_ctl_fd, NOD_IOCTL_STOP_RECORDING);
+	(void)ioctl(g_nodrop_bpf_ctl_fd, NOD_IOCTL_NODROP_BPF_DISABLE);
+	close(g_nodrop_bpf_ctl_fd);
+	g_nodrop_bpf_ctl_fd = -1;
 }

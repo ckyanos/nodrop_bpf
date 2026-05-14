@@ -6,7 +6,7 @@ BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 CTL_BIN="${CTL_BIN:-${BUILD_DIR}/nodrop_bpf_ctl}"
-TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-hybrid-execveat-target}"
+TARGET_BIN="${TARGET_BIN:-/tmp/nodrop-bpf-ipc-ppoll-mount-target}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-10}"
 TARGET_UID="${TARGET_UID:-1000}"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
@@ -34,6 +34,7 @@ captured_pid=""
 marker_file=""
 target_out=""
 nodrop_log=""
+mount_dir=""
 target_bin_built=0
 cleanup()
 {
@@ -48,6 +49,7 @@ cleanup()
 	fi
 	[[ -z "${marker_file}" ]] || rm -f "${marker_file}"
 	[[ -z "${target_out}" ]] || rm -f "${target_out}"
+	[[ -z "${mount_dir}" ]] || rmdir "${mount_dir}" 2>/dev/null || true
 	if [[ "${target_bin_built}" == "1" ]]; then
 		rm -f "${TARGET_BIN}"
 	fi
@@ -66,10 +68,10 @@ fi
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 cc -O2 -Wall -Wextra -static \
-	"${ROOT_DIR}/scripts/tests/hybrid_execveat_target.c" \
+	"${ROOT_DIR}/scripts/tests/nodrop_bpf_ipc_ppoll_mount_target.c" \
 	-o "${TARGET_BIN}" 2>/dev/null ||
 	cc -O2 -Wall -Wextra \
-		"${ROOT_DIR}/scripts/tests/hybrid_execveat_target.c" \
+		"${ROOT_DIR}/scripts/tests/nodrop_bpf_ipc_ppoll_mount_target.c" \
 		-o "${TARGET_BIN}"
 target_bin_built=1
 
@@ -82,16 +84,18 @@ lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
 [[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
 
-marker_file="$(mktemp /tmp/nodrop-hybrid-execveat.XXXXXX)"
-target_out="$(mktemp /tmp/nodrop-execveat.XXXXXX.out)"
-nodrop_log="$(mktemp /tmp/nodrop-execveat.XXXXXX.log)"
+marker_file="$(mktemp /tmp/nodrop-bpf-ipc-ppoll-mount.XXXXXX)"
+target_out="$(mktemp /tmp/nodrop-ipc-ppoll-mount.XXXXXX.out)"
+nodrop_log="$(mktemp /tmp/nodrop-ipc-ppoll-mount.XXXXXX.log)"
+mount_dir="$(mktemp -d /tmp/nodrop-mount-target.XXXXXX)"
+chown "${TARGET_UID}:${TARGET_UID}" "${mount_dir}" 2>/dev/null || true
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
 
 if [[ "$(id -u)" -eq 0 ]]; then
 	setpriv --reuid "${TARGET_UID}" --regid "${TARGET_UID}" --init-groups \
-		"${TARGET_BIN}" >"${target_out}" 2>&1 &
+		"${TARGET_BIN}" "${mount_dir}" >"${target_out}" 2>&1 &
 else
-	"${TARGET_BIN}" >"${target_out}" 2>&1 &
+	"${TARGET_BIN}" "${mount_dir}" >"${target_out}" 2>&1 &
 fi
 target_pid=$!
 captured_pid="${target_pid}"
@@ -102,7 +106,7 @@ for _ in $(seq 1 50); do
 	sleep 0.02
 done
 state="$(awk '/^State:/ {print $2}' "/proc/${target_pid}/status" 2>/dev/null || true)"
-[[ "${state}" == "T" ]] || fail "execveat target did not stop before capture"
+[[ "${state}" == "T" ]] || fail "ipc/ppoll/mount target did not stop before capture"
 
 timeout "${TIMEOUT_SEC}s" \
 	"${NODROP_BIN}" \
@@ -133,11 +137,11 @@ done
 
 status_json="$("${CTL_BIN}" status --json || true)"
 [[ "$(json_num enabled "${status_json}")" == "1" ]] ||
-	fail "nodrop did not enable before execveat target resume"
+	fail "nodrop did not enable before ipc/ppoll/mount target resume"
 [[ "$(json_num kfunc_ready "${status_json}")" == "1" ]] ||
-	fail "kfunc path is not ready before execveat target resume"
+	fail "kfunc path is not ready before ipc/ppoll/mount target resume"
 [[ "$(json_num nodrop_bpf_gate "${status_json}")" == "1" ]] ||
-	fail "hybrid full gate is not ready before execveat target resume"
+	fail "nodrop_bpf gate is not ready before ipc/ppoll/mount target resume"
 
 kill -CONT "${target_pid}"
 
@@ -145,20 +149,23 @@ wait "${target_pid}" || {
 	rc=$?
 	target_pid=""
 	cat "${target_out}" >&2
-	fail "execveat target exited with ${rc}"
+	fail "ipc/ppoll/mount target exited with ${rc}"
 }
 target_pid=""
 
-grep -qx 'nodrop-execveat-payload' "${target_out}" || {
+grep -Eq '^semid=[0-9]+ semctl_set=0 semop=0 ppoll=1 mount=-1 semctl_rm=0$' "${target_out}" || {
 	cat "${target_out}" >&2
-	fail "execveat target did not produce expected echo output"
+	fail "ipc/ppoll/mount target did not report expected results"
 }
+
+semid="$(sed -n 's/^semid=\([0-9][0-9]*\) .*/\1/p' "${target_out}" | head -n1)"
+[[ -n "${semid}" ]] || fail "failed to parse semid"
 
 wait "${nodrop_pid}" || {
 	rc=$?
 	nodrop_pid=""
 	cat "${nodrop_log}" >&2
-	fail "nodrop execveat smoke exited with ${rc}"
+	fail "nodrop ipc/ppoll/mount smoke exited with ${rc}"
 }
 nodrop_pid=""
 
@@ -181,12 +188,16 @@ for event_log in "${event_logs[@]}"; do
 	LC_ALL=C perl -ne "if(/${BUF_BAD_RE}/){print STDERR \"FAIL: nonprintable control byte in ${event_log} at line $.\\n\"; exit 1}" "${event_log}"
 done
 
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): execveat\\(dirfd=-100, pathname=/bin/echo, flags=0x0, res=0, exe=echo, args=nodrop-execveat-payload" "${event_logs[@]}" ||
-	fail "execveat dirfd/pathname/flags/res/exe/args event not found"
-rg -q "env=NODROP_EXECVEAT_SMOKE=1" "${event_logs[@]}" ||
-	fail "execveat env field not found"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): write\\(fd=1, size=24, res=24, data=nodrop-execveat-payload\\\\n\\)" "${event_logs[@]}" ||
-	fail "post-execveat echo write event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): semget\\(key=0x0, nsems=1, semflg=0x6000, res=${semid}\\)" "${event_logs[@]}" ||
+	fail "semget key/nsems/flags/res event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): semctl\\(semid=${semid}, semnum=0, cmd=0x1000, val=1, res=0\\)" "${event_logs[@]}" ||
+	fail "semctl SETVAL event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): semop\\(semid=${semid}, res=0, nsops=2, sem_num_0=0, sem_op_0=-1, sem_flg_0=0x3, sem_num_1=0, sem_op_1=1, sem_flg_1=0x0\\)" "${event_logs[@]}" ||
+	fail "semop two-op event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): ppoll\\(fds=<unknown>, timeout=[1-9][0-9]*, sigmask=0, res=1, fds=<unknown>\\)" "${event_logs[@]}" ||
+	fail "ppoll timeout/sigmask/res event not found"
+rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): mount\\(flags=0x3, res=-[0-9]+, dev=none, dir=${mount_dir}, type=tmpfs\\)" "${event_logs[@]}" ||
+	fail "mount flags/res/dev/dir/type event not found"
 rg -q "nodrop-final stats seen=[0-9]+ emitted=[0-9]+ dropped=0 .*drop_build_fail=0" "${nodrop_log}" ||
 	fail "nodrop final stats report drops/build failures"
 
@@ -197,7 +208,8 @@ if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
 	exit 1
 fi
 
-echo "PASS: hybrid execveat .buf smoke verified"
+echo "PASS: nodrop_bpf ipc/ppoll/mount .buf smoke verified"
+echo "semid=${semid}"
 echo "event_logs=${event_logs[*]}"
 echo "nodrop_log=${nodrop_log}"
 echo "dmesg_since=${dmesg_since}"
