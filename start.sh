@@ -3,8 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${ROOT_DIR}/build"
-NODROP_BIN="${BUILD_DIR}/bpf_framework/nodrop"
+NODROP_BIN="${BUILD_DIR}/nodrop"
 NODROP_BPF_KO="${BUILD_DIR}/nodrop_bpf.ko"
+MONITOR_BIN="${BUILD_DIR}/monitor/monitor"
 PASSTHRU_ARGS=()
 
 while [[ $# -gt 0 ]]; do
@@ -24,12 +25,18 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [[ ! -x "${NODROP_BIN}" ]]; then
-    echo "[ERROR] ${NODROP_BIN} 不存在或不可执行。请先在 ${ROOT_DIR} 执行: make bpf" >&2
+    echo "[ERROR] ${NODROP_BIN} 不存在或不可执行。请先在 ${ROOT_DIR} 执行: cmake --build build --target bpf -j\"\$(nproc)\"" >&2
     exit 1
 fi
 
 if [[ ! -f "${NODROP_BPF_KO}" ]]; then
-    echo "[ERROR] ${NODROP_BPF_KO} 不存在。请先在 ${ROOT_DIR} 执行: make bpf" >&2
+    echo "[ERROR] ${NODROP_BPF_KO} 不存在。请先在 ${ROOT_DIR} 执行: cmake --build build --target bpf -j\"\$(nproc)\"" >&2
+    exit 1
+fi
+
+if [[ ! -x "${MONITOR_BIN}" ]]; then
+    echo "[ERROR] ${MONITOR_BIN} 不存在或不可执行。nodrop_bpf.ko 加载时会按编译时 MONITOR_PATH 查找 monitor。" >&2
+    echo "[ERROR] 请先执行: cmake --build build --target monitor -j\"\$(nproc)\"" >&2
     exit 1
 fi
 
@@ -51,7 +58,7 @@ if [[ ! -e /proc/nodrop_bpf ]]; then
     exit 1
 fi
 
-echo "[INFO] starting nodrop eBPF (--live, nodrop_bpf threadlet mode)"
+echo "[INFO] starting nodrop eBPF (--live)"
 
 cleanup() {
     local child_pid="${1:-}"

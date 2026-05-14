@@ -248,8 +248,9 @@ add_custom_target(install_nodrop_bpf
         COMMAND install -m 0755 "${PROJECT_SOURCE_DIR}/scripts/nodrop_bpf" "/usr/bin/nodrop_bpf"
         COMMAND install -m 0755 "$<TARGET_FILE:nodrop_bpf_ctl>" "/usr/bin/nodrop_bpf_ctl"
         COMMAND install -m 0755 "$<TARGET_FILE:nodrop>" "/usr/bin/nodrop_bpf_collector"
+        COMMAND install -m 0755 "${PROJECT_BINARY_DIR}/monitor/${MONITOR}" "/usr/lib/nodrop_bpf/monitor"
         COMMAND install -m 0644 "${PROJECT_BINARY_DIR}/lkm_kmodule/src/nodrop_bpf.ko" "/usr/lib/nodrop_bpf/nodrop_bpf.ko"
-        DEPENDS nodrop nodrop_bpf_ctl nodrop_bpf_kmodule
+        DEPENDS nodrop nodrop_bpf_ctl nodrop_bpf_kmodule monitor
         COMMENT "Install /usr/bin/nodrop_bpf control entry and nodrop_bpf runtime files"
         VERBATIM
 )
@@ -259,12 +260,12 @@ add_custom_target(install_nodrop_bpf
 #   make bpf        -> build nodrop + nodrop_bpf control/data-plane artifacts
 #   make load_bpf   -> run nodrop in short self-tracing mode
 add_custom_target(bpf
-        DEPENDS nodrop nodrop_bpf_ctl nodrop_bpf_kmodule
+        DEPENDS nodrop nodrop_bpf_ctl nodrop_bpf_kmodule monitor
 )
 
 add_custom_target(load_bpf
-        COMMAND $<TARGET_FILE:nodrop> --live --self --duration-sec 10 --format text
-        DEPENDS nodrop
+        COMMAND $<TARGET_FILE:nodrop> --live --self --duration-sec 10
+        DEPENDS nodrop monitor
         WORKING_DIRECTORY ${PROJECT_BINARY_DIR}
         USES_TERMINAL
         VERBATIM)

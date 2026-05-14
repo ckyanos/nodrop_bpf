@@ -6,7 +6,7 @@
 
 本项目当前 benchmark 只比较 active NoDrop BPF 和 Sysdig 三种采集模式:
 
-- `nodrop_bpf`: `/root/nodrop_bpf`，eBPF 采集和事件封装，kfunc 直传，`nodrop_bpf.ko` 数据面，上级 `monitor/` 落盘。
+- `nodrop_bpf`: `/root/nodrop_bpf`，eBPF 采集和事件封装，kfunc 直传，`nodrop_bpf.ko` 数据面，`monitor/` 落盘。
 - `sysdig-kmod`: `/root/sysdig` 构建的 libscap kmod engine，使用 `scap.ko`。
 - `sysdig-bpf`: `/root/sysdig` 构建的 libscap legacy BPF engine，使用 `driver/bpf/probe.o`。
 - `sysdig-modern-bpf`: `/root/sysdig` 构建的 modern BPF engine，使用 generated skeleton。
@@ -31,7 +31,7 @@ eBPF event builder
 
 - eBPF 做事件识别、参数采集、NoDrop event ABI 封装。
 - kmod 只做数据面，不补 syscall parser，不决定参数语义。
-- monitor 使用上级 `monitor/`。
+- monitor 是模块初始化时必须能打开的可执行文件。开发构建默认路径是 `build/monitor/monitor`；安装构建应使用 `/usr/lib/nodrop_bpf/monitor`。
 - BPF 侧不使用 ringbuf/relay，不保留大 raw-event buffer。
 
 ## 3. workload
@@ -133,6 +133,7 @@ Sysdig:
 一次 benchmark run 至少满足:
 
 - `cmake --build build --target bpf -j2` 通过。
+- `build/monitor/monitor` 存在，或安装构建使用 `-DMONITOR_PATH=/usr/lib/nodrop_bpf/monitor` 且已安装 `/usr/lib/nodrop_bpf/monitor`。
 - `nodrop_bpf_strict_helloworld_buf_smoke.sh` 通过。
 - I/O 和 Redis 两类 workload 都至少跑完一轮。
 - 四种模式都写出落盘文件或明确记录失败原因。

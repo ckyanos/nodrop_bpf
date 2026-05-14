@@ -560,7 +560,7 @@ def main():
     parser.add_argument(
         "--nodrop-hybrid-ko",
         type=Path,
-        default=repo / "build/lkm_kmodule/src/nodrop_bpf.ko",
+        default=repo / "build/nodrop_bpf.ko",
     )
     parser.add_argument("--nodrop-thread-ring-size-mb", default="8")
     parser.add_argument("--nodrop-stop-timeout-sec", type=int, default=180)

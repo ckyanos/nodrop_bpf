@@ -21,7 +21,7 @@ export SYSBUILD=/root/sysdig/build-nodrop-bench
 
 export NODROP=/root/nodrop_bpf/build/nodrop
 export NODROP_CTL=/root/nodrop_bpf/build/nodrop_bpf_ctl
-export NODROP_KO=/root/nodrop_bpf/build/lkm_kmodule/src/nodrop_bpf.ko
+export NODROP_KO=/root/nodrop_bpf/build/nodrop_bpf.ko
 
 export SINSP=/root/sysdig/build-nodrop-bench/libsinsp/examples/sinsp-example
 export SCAP_OPEN=/root/sysdig/build-nodrop-bench/libscap/examples/01-open/scap-open
@@ -44,6 +44,8 @@ cd "${REPO}"
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target bpf -j"$(nproc)"
 ```
+
+`bpf` 目标会同时构建 monitor。开发构建下 `nodrop_bpf.ko` 默认查找 `${BUILD}/monitor/monitor`；如果只单独构建 ko 而没有 monitor，第一次 `insmod` 会失败。
 
 Sysdig:
 
@@ -83,6 +85,7 @@ ls -l \
   "${NODROP}" \
   "${NODROP_CTL}" \
   "${NODROP_KO}" \
+  "${BUILD}/monitor/monitor" \
   "${SINSP}" \
   "${SCAP_OPEN}" \
   "${SCAP_KO}" \

@@ -1,100 +1,128 @@
-# nodrop_bpf 事件新增交接流程（给下一个 Agent）
+# NoDrop BPF 事件新增流程
 
-本文档已过期，不再作为当前事件新增流程使用。当前实现以 `NODROP_EBPF_STATUS.md` 中的
-NoDrop BPF active filler / kfunc builder 流程为准。
+本文档给后续维护者使用，记录新增 syscall/event filler 的最小闭环。当前实现以 active filler manifest、kfunc builder、`nodrop_bpf.ko` 数据面和 monitor 落盘为准。
 
-## 1. 目标与节奏
+## 1. 目标
 
-- 每次补 **5 组 syscall**（可验证优先）。
-- 每次都做完整闭环：
-  1. 内核映射与编码接入
-  2. NoDrop BPF filler/kfunc builder 接入
-  3. `clean + bpf` 编译
-  4. 真实运行验证
-  5. 更新 `NODROP_EBPF_STATUS.md`
+每次新增事件都要完成同一条链路:
 
-## 2. 必改文件（固定顺序）
+```text
+syscall table -> BPF filler -> kfunc event builder -> nodrop_bpf.ko -> monitor -> /tmp/nodrop/*.buf
+```
 
-1. `include/nodrop_bpf/shared_defs.h`
-- 新增 `NODE_SYSCALL_*` 事件 ID。
+默认每批只补少量 syscall，优先选择能用最小用户态程序稳定触发、稳定验证 payload 的事件。
 
-2. `kmodule/bpf/generated/*`
-- 通过 NoDrop 表同步脚本生成/校验事件 schema、filler 表和 syscall 映射。
+## 2. 常改文件
+
+1. `tables/`
+   - 源事件表和参数定义。
+   - 表内容生成后不要手工改 generated 文件绕过来源。
+
+2. `kmodule/bpf/generated/`
+   - 生成的 event schema、filler 表、syscall 映射和动态参数表。
+   - 用校验脚本确认生成结果和源码一致。
 
 3. `kmodule/bpf/syscall_table.h`
-- 将 `__NR_xxx` 映射到 `event_type + enter_action + exit_action`。
-- 优先复用已有 action（目前常用 `NOD_BPF_ENTER/EXIT_PROC_MISC`）。
+   - 将 `__NR_xxx` 映射到 `event_type + enter_action + exit_action`。
+   - 优先复用已有 action。
 
-4. `kmodule/bpf/tailcalls/*`
-- enter: `store_*_args(...)` 缓存参数到 inflight map。
-- exit: `emit_*_event(...)` 按 ABI 顺序 push 参数并 emit。
+4. `kmodule/bpf/tailcalls/`
+   - enter 路径缓存参数。
+   - exit 路径按 event ABI 顺序 append 参数并 commit。
 
 5. `kmodule/bpf/nodrop.bpf.c`
-- 在 dispatch enter/exit 补分支（如果 action 复用可能无需新增枚举分支）。
+   - 只在 dispatch 需要新增 action 分支时修改。
 
-6. `NODROP_EBPF_STATUS.md`
-- 写一节新进度：实现内容 + 编译验证 + 运行验证。
+6. `kmodule/bpf/nodrop_bpf_active_fillers.h`
+   - 确认新增 filler 纳入 active manifest。
 
-## 3. 编译与验证（必须）
+7. `NODROP_EBPF_STATUS.md`
+   - 记录新增事件、验证命令和已知限制。
 
-### 3.1 必须用 clean
+## 3. 构建与校验
 
-不要只 `make bpf`，要用：
-
-```bash
-rm -rf /root/nodrop_bpf/build
-cmake -S /root/nodrop_bpf -B /root/nodrop_bpf/build
-cmake --build /root/nodrop_bpf/build --target bpf -j"$(nproc)"
-```
-
-原因：增量构建可能只重编用户态，导致“代码改了但 BPF 内核对象没更新”。
-
-### 3.2 运行验证模板
-
-1. 写一个最小触发程序 `/tmp/nodrop_batchXX_test.c`，只触发本批 5 个 syscall。  
-2. 启动采集：
+使用 fresh build 或明确的 build 目录，避免增量构建掩盖 BPF 对象未更新的问题。
 
 ```bash
-rm -rf /tmp/nodrop_bpf && mkdir -p /tmp/nodrop_bpf
-timeout 10 /root/nodrop_bpf/build/nodrop --live --duration-sec 5
+cd /root/nodrop_bpf
+rm -rf build
+
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target bpf -j"$(nproc)"
+
+python3 scripts/nodrop_bpf_active_check.py
+python3 scripts/nodrop_bpf_table_check.py
 ```
 
-3. 从测试程序输出提取 tid，检查对应日志：
+`bpf` 目标会同时构建 monitor。开发模式下模块默认查找 `build/monitor/monitor`；如果只构建 ko 而没有 monitor，加载模块会失败。
+
+安装验证时使用安装路径配置:
 
 ```bash
-rg -n 'eventA\\(|eventB\\(|eventC\\(' /tmp/nodrop_bpf/<tid>-*.buf
+cmake -S . -B build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DMONITOR_PATH=/usr/lib/nodrop_bpf/monitor
+cmake --build build --target bpf -j"$(nproc)"
+sudo cmake --build build --target install_nodrop_bpf -j"$(nproc)"
 ```
 
-判定标准：目标 tid 日志中 5 个事件全部命中。
+## 4. Payload 运行验证
 
-## 4. 常见坑位
+新增事件必须有能看见目标 payload 的最小验证。已有基础 smoke:
 
-- `jump out of range` verifier 报错：
+```bash
+BUILD_DIR=/root/nodrop_bpf/build \
+TARGET_UID=1000 \
+DURATION_SEC=1 \
+  sudo -E scripts/tests/nodrop_bpf_strict_helloworld_buf_smoke.sh
+```
+
+更具体的事件验证按这个模式写:
+
+1. 在 `scripts/tests/` 下增加一个最小 target 程序或 shell smoke。
+2. 运行 collector 时优先使用 `--duration-sec 0` 跟随目标退出；确实需要时间窗口时才设置固定 duration。
+3. 用 marker 只扫描本轮之后生成的 `/tmp/nodrop/*.buf`。
+4. 用 `rg` 检查目标 tid 的事件名和 payload 字段。
+5. 失败时保存 stdout、stderr、status、最近 dmesg。
+
+示例检查:
+
+```bash
+find /tmp/nodrop -maxdepth 1 -type f -name '*.buf' -mmin -5 -print
+rg -n 'execve\\(|write\\(|openat\\(' /tmp/nodrop/*.buf
+dmesg --ctime | tail -120
+```
+
+## 5. 常见坑位
+
+- monitor 未构建或安装:
+  - `nodrop_bpf.ko` 初始化会打开编译时 `MONITOR_PATH`。
+  - `dmesg` 中 loader init failed `-2` 通常表示路径不存在。
+
+- `jump out of range` verifier 报错:
   - 优先把新 emit 路径 `__noinline` 子程序化。
-  - 必要时拆分 dispatch（当前已拆为 fs/net/proc）。
+  - 必要时拆分 dispatch。
 
-- syscall 在 trace 可见但不命中：
+- syscall 在 trace 可见但不命中:
   - 先检查 `syscall_table.h` 是否有映射。
-  - 检查是否被 x32 位影响（已有 `__X32_SYSCALL_BIT` 归一化）。
-  - 仍异常可加“快速分支”临时兜底（参考 `getpid/gettid` 批次做法）。
+  - 再检查 active filler manifest。
+  - 最后检查 x32 位归一化和架构上是否存在该 syscall。
 
-- 某 syscall 在当前架构不存在：
-  - 不要硬补（例如 x86_64 无 `__NR_nice`）。
-  - 立即替换为同类可用 syscall，保证该批可验证闭环。
+- payload 没出现在 `.buf`:
+  - 先确认过滤条件是否命中目标 UID、PID、TID 或 `comm`。
+  - 再确认 target 真的执行了预期 syscall。
+  - 检查 collector 是否过早退出，`status --json` 中 `seen`/`emitted` 是否增长。
 
-## 5. 本项目当前口径
+## 6. 状态口径
 
-- “已实现事件数”按 `syscall_table.h` 中 `out->event_type` 去重统计。
-- 目前这一口径已到 **101 个事件**。
-
-统计命令：
+“已实现事件数”按 `kmodule/bpf/syscall_table.h` 中 `out->event_type` 去重统计。
 
 ```bash
 python3 - <<'PY'
 import re
 from pathlib import Path
-p=Path('/root/nodrop_bpf/kmodule/bpf/syscall_table.h').read_text()
-ev=set(re.findall(r'out->event_type\\s*=\\s*(NODE_[A-Z0-9_]+)\\s*;',p))
+p = Path('/root/nodrop_bpf/kmodule/bpf/syscall_table.h').read_text()
+ev = set(re.findall(r'out->event_type\s*=\s*(NODE_[A-Z0-9_]+)\s*;', p))
 print(len(ev))
 PY
 ```
