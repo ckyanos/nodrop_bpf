@@ -10,7 +10,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 ACTIVE = REPO / "kmodule/bpf/nodrop_bpf_active_fillers.h"
 FILLER_IDS = REPO / "kmodule/bpf/generated/filler_ids.h"
-USER = REPO / "scripts/nodrop.c"
+USER = REPO / "user/nodrop.c"
 SYSCALL_TABLE = REPO / "kmodule/bpf/syscall_table.h"
 THREADLET = REPO / "kmodule/nodrop_bpf/threadlet.c"
 BAD_PATTERNS = (
@@ -182,7 +182,7 @@ def main() -> int:
 
     user_text = USER.read_text()
     if "NODROP_BPF_ACTIVE_FILLERS(NOD_TAIL_BIND)" not in user_text:
-        fail("scripts/nodrop.c does not bind tail programs from active manifest")
+        fail("user/nodrop.c does not bind tail programs from active manifest")
 
     syscall_text = SYSCALL_TABLE.read_text()
     if "event_dispatch_table.h" in syscall_text or "syscall_table_entries.h" in syscall_text:

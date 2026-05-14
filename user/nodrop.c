@@ -22,19 +22,18 @@
 #include "nodrop.skel.h"
 #include "../kmodule/bpf/event_fillers.h"
 #include "../kmodule/bpf/nodrop_bpf_active_fillers.h"
-#include "../include/ioctl.h"
 #include "../include/nodrop_bpf/shared_defs.h"
-#include "../include/nodrop_bpf/threadlet_abi.h"
 #include "../include/nodrop_bpf/nodrop_bpf_abi.h"
+#include "nodrop_runtime.h"
+#include "nodrop_stats.h"
+#include "nodrop_user.h"
 
-#define NOD_PROTECTED_SET_MAX NOD_BPF_PROTECTED_SET_MAX
 #define NOD_DEFAULT_TARGET_UID 1000U
 #define NOD_DEFAULT_THREAD_SYNC_INTERVAL_MS 100U
 #define NOD_DEFAULT_THREAD_RING_SIZE_MB (NOD_BPF_THREAD_RINGBUF_BYTES >> 20)
 #define NOD_MAX_THREAD_RING_SIZE_MB 1024U
 
 static volatile sig_atomic_t g_stop;
-static int g_hybrid_ctl_fd = -1;
 
 static bool nod_prog_is_tail_filler(const char *name)
 {
@@ -134,84 +133,6 @@ static int setup_tail_fillers(struct nodrop_bpf *skel)
 	return 0;
 }
 
-struct nod_filter_config {
-	uint32_t pid;
-	uint32_t tid;
-	uint32_t uid;
-	uint32_t protected_pid;
-	uint32_t protected_tid;
-	char comm[NOD_BPF_COMM_LEN];
-};
-
-struct nod_runtime_config {
-	bool live;
-	bool self_only;
-	bool pid_set;
-	bool tid_set;
-	bool uid_set;
-	bool comm_set;
-	uint32_t pid;
-	uint32_t tid;
-	uint32_t uid;
-	char comm[NOD_BPF_COMM_LEN];
-	uint32_t protected_pids[NOD_PROTECTED_SET_MAX];
-	uint32_t protected_tids[NOD_PROTECTED_SET_MAX];
-	size_t protected_pid_count;
-	size_t protected_tid_count;
-	uint32_t data_snaplen;
-	uint32_t drop_policy;
-	uint32_t thread_isolation_enable;
-	uint32_t thread_budget_events;
-	uint32_t thread_reserved_events;
-	uint32_t thread_bucket_count;
-	uint32_t thread_bucket_budget_events;
-	uint32_t isolation_channels;
-	uint32_t strict_thread_isolation_enable;
-	uint32_t nodrop_bpf_threadlet_enable;
-	uint32_t thread_window_ms;
-	uint32_t thread_sync_interval_ms;
-	uint32_t thread_ring_size_mb;
-	uint32_t duration_sec;
-	uint32_t stats_interval_sec;
-	const char *stats_file_path;
-	const char *nodrop_bpf_ioctl_path;
-};
-
-struct nod_runtime_stats {
-	uint64_t seen;
-	uint64_t emitted;
-	uint64_t dropped;
-	uint64_t dropped_ring_full;
-	uint64_t dropped_not_ready;
-	uint64_t skipped;
-	uint64_t skip_tail_call_miss;
-	uint64_t skip_filler_internal;
-	uint64_t isolated;
-	uint64_t drop_build_fail;
-	uint64_t drop_submit_enospc;
-	uint64_t drop_submit_not_ready;
-	uint64_t drop_output_full;
-	uint64_t fallback_exit_regs;
-};
-
-struct nod_percpu_stats {
-	uint64_t seen;
-	uint64_t emitted;
-	uint64_t dropped;
-	uint64_t dropped_ring_full;
-	uint64_t dropped_not_ready;
-	uint64_t skipped;
-	uint64_t skip_tail_call_miss;
-	uint64_t skip_filler_internal;
-	uint64_t isolated;
-	uint64_t drop_build_fail;
-	uint64_t drop_submit_enospc;
-	uint64_t drop_submit_not_ready;
-	uint64_t drop_output_full;
-	uint64_t fallback_exit_regs;
-};
-
-
 static int libbpf_print_fn(enum libbpf_print_level level, const char *format, va_list args)
 {
 	if(level == LIBBPF_DEBUG) {
@@ -271,41 +192,6 @@ static int parse_cli_u32(const char *flag, const char *value, uint32_t *out)
 static int is_power_of_two_u32(uint32_t v)
 {
 	return v != 0 && (v & (v - 1U)) == 0;
-}
-
-static int ensure_store_dir(const char *path)
-{
-	if(mkdir(path, 0755) == 0) {
-		return 0;
-	}
-
-	if(errno == EEXIST) {
-		return 0;
-	}
-
-	return -1;
-}
-
-static int ensure_parent_dir(const char *path)
-{
-	char dir[PATH_MAX];
-	char *slash;
-
-	if(!path || path[0] == '\0') {
-		return -1;
-	}
-	if(strlen(path) >= sizeof(dir)) {
-		return -1;
-	}
-
-	snprintf(dir, sizeof(dir), "%s", path);
-	slash = strrchr(dir, '/');
-	if(!slash || slash == dir) {
-		return 0;
-	}
-
-	*slash = '\0';
-	return ensure_store_dir(dir);
 }
 
 static struct nod_filter_config resolve_filter_config(const struct nod_runtime_config *runtime)
@@ -440,72 +326,6 @@ static int load_protected_sets(struct nodrop_bpf *skel,
 	return 0;
 }
 
-static int enable_nodrop_bpf_threadlet_runtime(const struct nod_runtime_config *runtime,
-						const struct nod_filter_config *filter)
-{
-	struct nodrop_bpf_enable_req req = {};
-	int fd;
-
-	if(!runtime || !filter) {
-		return -EINVAL;
-	}
-
-	fd = open(runtime->nodrop_bpf_ioctl_path, O_RDWR);
-	if(fd < 0) {
-		fprintf(stderr,
-			"failed to open nodrop_bpf control path %s: %s\n",
-			runtime->nodrop_bpf_ioctl_path,
-			strerror(errno));
-		return -errno;
-	}
-
-	req.mode = filter->comm[0] != '\0' ? NODROP_BPF_MODE_COMM :
-		   (filter->pid == NOD_BPF_BOOTSTRAP_PID_UNSET ? NODROP_BPF_MODE_GLOBAL
-							       : NODROP_BPF_MODE_TARGETED);
-	req.target_pid = filter->pid == NOD_BPF_BOOTSTRAP_PID_UNSET ? 0 : filter->pid;
-	snprintf(req.target_comm, sizeof(req.target_comm), "%s", filter->comm);
-	req.ring_size_mb = runtime->thread_ring_size_mb;
-	req.max_channels = runtime->isolation_channels ? runtime->isolation_channels : 1;
-	req.threadlet_mode = NODROP_BPF_THREADLET_MODE_FULL;
-	req.nodrop_bpf_threadlet_enable = 1;
-	req.flags = NODROP_BPF_FLAG_THREADLET_FULL | NODROP_BPF_FLAG_NO_FALLBACK |
-		    NODROP_BPF_FLAG_NO_DUAL_WRITE;
-	snprintf(req.bpffs_dir, sizeof(req.bpffs_dir), "%s", "/sys/fs/bpf/nodrop_bpf");
-
-	if(ioctl(fd, NOD_IOCTL_NODROP_BPF_ENABLE, &req) != 0) {
-		int saved = errno;
-		fprintf(stderr, "failed to enable nodrop_bpf runtime: %s\n", strerror(saved));
-		close(fd);
-		return -saved;
-	}
-	g_hybrid_ctl_fd = fd;
-	return 0;
-}
-
-static int start_nodrop_bpf_threadlet_recording(void)
-{
-	if(g_hybrid_ctl_fd < 0) {
-		return -EINVAL;
-	}
-	if(ioctl(g_hybrid_ctl_fd, NOD_IOCTL_START_RECORDING) != 0) {
-		int saved = errno;
-		fprintf(stderr, "failed to start nodrop_bpf recording: %s\n", strerror(saved));
-		return -saved;
-	}
-	return 0;
-}
-
-static void stop_nodrop_bpf_threadlet_runtime(void)
-{
-	if(g_hybrid_ctl_fd < 0) {
-		return;
-	}
-	(void)ioctl(g_hybrid_ctl_fd, NOD_IOCTL_STOP_RECORDING);
-	(void)ioctl(g_hybrid_ctl_fd, NOD_IOCTL_NODROP_BPF_DISABLE);
-	close(g_hybrid_ctl_fd);
-	g_hybrid_ctl_fd = -1;
-}
-
 static int elapsed_reached(uint32_t duration_sec, const struct timespec *started_at)
 {
 	struct timespec now;
@@ -569,79 +389,6 @@ static int thread_sync_interval_reached(const struct timespec *last_sync_at,
 	return 1;
 }
 
-static int read_runtime_stats(struct nodrop_bpf *skel, struct nod_runtime_stats *out)
-{
-	int map_fd;
-	int ncpus;
-	size_t values_sz;
-	struct nod_percpu_stats *values;
-	uint64_t outcome_total;
-	uint32_t key = 0;
-
-	if(!skel || !out) {
-		return -1;
-	}
-
-	map_fd = bpf_map__fd(skel->maps.stats);
-	if(map_fd < 0) {
-		return -1;
-	}
-
-	ncpus = libbpf_num_possible_cpus();
-	if(ncpus <= 0) {
-		return -1;
-	}
-
-	values_sz = (size_t)ncpus * sizeof(*values);
-	values = calloc(1, values_sz);
-	if(!values) {
-		return -1;
-	}
-
-	if(bpf_map_lookup_elem(map_fd, &key, values) != 0) {
-		free(values);
-		return -1;
-	}
-
-	out->seen = 0;
-	out->emitted = 0;
-	out->dropped = 0;
-	out->dropped_ring_full = 0;
-	out->dropped_not_ready = 0;
-	out->skipped = 0;
-	out->skip_tail_call_miss = 0;
-	out->skip_filler_internal = 0;
-	out->isolated = 0;
-	out->drop_build_fail = 0;
-	out->drop_submit_enospc = 0;
-	out->drop_submit_not_ready = 0;
-	out->drop_output_full = 0;
-	out->fallback_exit_regs = 0;
-	for(int i = 0; i < ncpus; ++i) {
-		out->seen += values[i].seen;
-		out->emitted += values[i].emitted;
-		out->dropped += values[i].dropped;
-		out->dropped_ring_full += values[i].dropped_ring_full;
-		out->dropped_not_ready += values[i].dropped_not_ready;
-		out->skipped += values[i].skipped;
-		out->skip_tail_call_miss += values[i].skip_tail_call_miss;
-		out->skip_filler_internal += values[i].skip_filler_internal;
-		out->isolated += values[i].isolated;
-		out->drop_build_fail += values[i].drop_build_fail;
-		out->drop_submit_enospc += values[i].drop_submit_enospc;
-		out->drop_submit_not_ready += values[i].drop_submit_not_ready;
-		out->drop_output_full += values[i].drop_output_full;
-		out->fallback_exit_regs += values[i].fallback_exit_regs;
-	}
-	outcome_total = out->emitted + out->dropped + out->skipped + out->isolated;
-	if(out->seen < outcome_total) {
-		out->seen = outcome_total;
-	}
-
-	free(values);
-	return 0;
-}
-
 static int stats_interval_reached(uint32_t interval_sec,
 				  const struct timespec *last_print_at,
 				  struct timespec *now_out)
@@ -662,128 +409,6 @@ static int stats_interval_reached(uint32_t interval_sec,
 		*now_out = now;
 	}
 	return sec >= (time_t)interval_sec;
-}
-
-static int write_runtime_stats_file(const char *path,
-				    struct nodrop_bpf *skel,
-				    const char *tag,
-				    const struct nod_runtime_stats *stats,
-				    uint64_t attach_ok,
-				    uint64_t attach_fail,
-				    uint64_t active_threads)
-{
-	char tmp_path[PATH_MAX];
-	FILE *fp;
-
-	if(!path || path[0] == '\0' || !stats || !tag) {
-		return 0;
-	}
-	if(snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path) >= (int)sizeof(tmp_path)) {
-		return -1;
-	}
-	if(ensure_parent_dir(path) != 0) {
-		return -1;
-	}
-
-	fp = fopen(tmp_path, "w");
-	if(!fp) {
-		return -1;
-	}
-
-	fprintf(fp, "tag=%s\n", tag);
-	fprintf(fp, "seen=%llu\n", (unsigned long long)stats->seen);
-	fprintf(fp, "emitted=%llu\n", (unsigned long long)stats->emitted);
-	fprintf(fp, "dropped=%llu\n", (unsigned long long)stats->dropped);
-	fprintf(fp,
-		"dropped_ring_full=%llu\n",
-		(unsigned long long)stats->dropped_ring_full);
-	fprintf(fp,
-		"dropped_not_ready=%llu\n",
-		(unsigned long long)stats->dropped_not_ready);
-	fprintf(fp, "skipped=%llu\n", (unsigned long long)stats->skipped);
-	fprintf(fp,
-		"skip_tail_call_miss=%llu\n",
-		(unsigned long long)stats->skip_tail_call_miss);
-	fprintf(fp,
-		"skip_filler_internal=%llu\n",
-		(unsigned long long)stats->skip_filler_internal);
-	fprintf(fp, "isolated=%llu\n", (unsigned long long)stats->isolated);
-	fprintf(fp, "drop_build_fail=%llu\n", (unsigned long long)stats->drop_build_fail);
-	fprintf(fp,
-		"drop_submit_enospc=%llu\n",
-		(unsigned long long)stats->drop_submit_enospc);
-	fprintf(fp,
-		"drop_submit_not_ready=%llu\n",
-		(unsigned long long)stats->drop_submit_not_ready);
-	fprintf(fp, "drop_output_full=%llu\n", (unsigned long long)stats->drop_output_full);
-	fprintf(fp, "fallback_exit_regs=%llu\n", (unsigned long long)stats->fallback_exit_regs);
-	fprintf(fp, "attach_ok=%llu\n", (unsigned long long)attach_ok);
-	fprintf(fp, "attach_fail=%llu\n", (unsigned long long)attach_fail);
-	fprintf(fp, "active_threads=%llu\n", (unsigned long long)active_threads);
-	if(skel) {
-		int map_fd = bpf_map__fd(skel->maps.drop_build_fail_by_event);
-		int ncpus = libbpf_num_possible_cpus();
-		uint64_t *values = NULL;
-
-		if(map_fd >= 0 && ncpus > 0) {
-			values = calloc((size_t)ncpus, sizeof(*values));
-		}
-		if(values) {
-			for(uint32_t event_type = 0; event_type < NODE_EVENT_MAX; ++event_type) {
-				uint64_t total = 0;
-
-				if(bpf_map_lookup_elem(map_fd, &event_type, values) != 0) {
-					continue;
-				}
-				for(int cpu = 0; cpu < ncpus; ++cpu) {
-					total += values[cpu];
-				}
-				if(total) {
-					fprintf(fp,
-						"drop_build_fail_event_%u=%llu\n",
-						event_type,
-						(unsigned long long)total);
-				}
-			}
-			free(values);
-		}
-	}
-	fclose(fp);
-
-	if(rename(tmp_path, path) != 0) {
-		(void)unlink(tmp_path);
-		return -1;
-	}
-	return 0;
-}
-
-static void print_runtime_stats(FILE *out,
-				const char *tag,
-				const struct nod_runtime_stats *stats,
-				uint64_t attach_ok,
-				uint64_t attach_fail,
-				uint64_t active_threads)
-{
-	fprintf(out,
-		"%s stats seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu skip_tail_call_miss=%llu skip_filler_internal=%llu isolated=%llu drop_build_fail=%llu drop_submit_enospc=%llu drop_submit_not_ready=%llu drop_output_full=%llu fallback_exit_regs=%llu attach_ok=%llu attach_fail=%llu active_threads=%llu\n",
-		tag,
-		(unsigned long long)stats->seen,
-		(unsigned long long)stats->emitted,
-		(unsigned long long)stats->dropped,
-		(unsigned long long)stats->dropped_ring_full,
-		(unsigned long long)stats->dropped_not_ready,
-		(unsigned long long)stats->skipped,
-		(unsigned long long)stats->skip_tail_call_miss,
-		(unsigned long long)stats->skip_filler_internal,
-		(unsigned long long)stats->isolated,
-		(unsigned long long)stats->drop_build_fail,
-		(unsigned long long)stats->drop_submit_enospc,
-		(unsigned long long)stats->drop_submit_not_ready,
-		(unsigned long long)stats->drop_output_full,
-		(unsigned long long)stats->fallback_exit_regs,
-		(unsigned long long)attach_ok,
-		(unsigned long long)attach_fail,
-		(unsigned long long)active_threads);
 }
 
 static void print_usage(const char *prog)
@@ -1276,17 +901,7 @@ int main(int argc, char **argv)
 
 		if(runtime.stats_interval_sec > 0 &&
 		   stats_interval_reached(runtime.stats_interval_sec, &last_stats_at, &last_stats_at)) {
-			struct nod_runtime_stats stats = {};
-			if(read_runtime_stats(skel, &stats) == 0) {
-				print_runtime_stats(stderr, "nodrop", &stats, 0, 0, 0);
-				(void)write_runtime_stats_file(runtime.stats_file_path,
-							      skel,
-							      "nodrop",
-							      &stats,
-							      0,
-							      0,
-							      0);
-			}
+			report_runtime_stats(skel, runtime.stats_file_path, "nodrop");
 		}
 		if(elapsed_reached(runtime.duration_sec, &started_at)) {
 			fprintf(stderr, "duration reached (%u sec), stopping\n", runtime.duration_sec);
@@ -1295,19 +910,7 @@ int main(int argc, char **argv)
 		}
 	}
 
-	{
-		struct nod_runtime_stats stats = {};
-		if(read_runtime_stats(skel, &stats) == 0) {
-			print_runtime_stats(stderr, "nodrop-final", &stats, 0, 0, 0);
-			(void)write_runtime_stats_file(runtime.stats_file_path,
-						      skel,
-						      "nodrop-final",
-						      &stats,
-						      0,
-						      0,
-						      0);
-		}
-	}
+	report_runtime_stats(skel, runtime.stats_file_path, "nodrop-final");
 
 cleanup:
 	stop_nodrop_bpf_threadlet_runtime();

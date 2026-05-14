@@ -64,7 +64,7 @@ kmod 数据面:
 
 用户态:
 
-- `scripts/nodrop.c`: eBPF loader 和 live collector。
+- `user/nodrop.c`: eBPF loader 和 live collector。
 - `scripts/ctrl/nodrop_bpf_ctl.c`: `nodrop_bpf_ctl start|stop|status`。
 - `scripts/nodrop_bpf`: 系统级 `/usr/bin/nodrop_bpf` wrapper，统一 `load|start|stop|status|doctor` 入口。
 - `monitor/`: 生产 monitor，消费 kmod buffer 并写 `/tmp/nodrop/*.buf`。

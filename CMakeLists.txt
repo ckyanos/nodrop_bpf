@@ -153,7 +153,10 @@ set(LIBBPF_LIBRARIES ${PROJECT_BINARY_DIR}/libbpf/libbpf.a)
 find_package(BpfObject REQUIRED)
 
 set(BPF_KERNEL_DIR ${PROJECT_SOURCE_DIR}/kmodule/bpf)
-set(BPF_LOADER_SOURCE ${PROJECT_SOURCE_DIR}/scripts/nodrop.c)
+set(BPF_LOADER_SOURCE
+        ${PROJECT_SOURCE_DIR}/user/nodrop.c
+        ${PROJECT_SOURCE_DIR}/user/nodrop_runtime.c
+        ${PROJECT_SOURCE_DIR}/user/nodrop_stats.c)
 set(BPF_SHARED_INCLUDE_DIR ${PROJECT_SOURCE_DIR}/include/nodrop_bpf)
 set(BPF_KMODULE_DIR ${PROJECT_SOURCE_DIR}/kmodule/nodrop_bpf)
 set(BPF_CTL_SOURCE ${PROJECT_SOURCE_DIR}/scripts/ctrl/nodrop_bpf_ctl.c)
