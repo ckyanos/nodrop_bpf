@@ -283,11 +283,6 @@ static __always_inline int nod_bpf_proc_emit(unsigned short event_type,
 		nod_bpf_count_skipped();
 		goto out;
 	}
-
-	if(!nod_bpf_thread_budget_allow_event(event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, event_type) < 0) {
 		nod_bpf_count_dropped();

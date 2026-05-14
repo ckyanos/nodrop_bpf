@@ -11,7 +11,6 @@ ERR_LOG="${META_DIR}/${RUN_ID}.stderr.log"
 
 DURATION_SEC="${DURATION_SEC:-2}"
 DATA_SNAPLEN="${DATA_SNAPLEN:-16}"
-DROP_POLICY="${DROP_POLICY:-prefer-integrity}"
 
 mkdir -p "${OUT_DIR}"
 mkdir -p "${META_DIR}"
@@ -27,7 +26,6 @@ timeout "$((DURATION_SEC + 6))s" \
   "${BUILD_DIR}/nodrop" \
   --live --self \
   --duration-sec "${DURATION_SEC}" \
-  --drop-policy "${DROP_POLICY}" \
   --data-snaplen "${DATA_SNAPLEN}" \
   >"${OUT_LOG}" 2>"${ERR_LOG}"
 

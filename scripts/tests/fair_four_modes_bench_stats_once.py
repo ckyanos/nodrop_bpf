@@ -293,8 +293,6 @@ def run_nodrop(workload, log_dir):
         TARGET_UID,
         "--duration-sec",
         "0",
-        "--hybrid-threadlet-full-enable",
-        "1",
     ]
     with open(stdout_path, "w") as out, open(stderr_path, "w") as err:
         proc = subprocess.Popen(cmd, stdout=out, stderr=err, text=True)

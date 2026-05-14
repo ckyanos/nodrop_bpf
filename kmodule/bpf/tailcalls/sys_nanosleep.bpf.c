@@ -36,10 +36,6 @@ int BPF_PROG(tail_exit_sys_nanosleep, struct pt_regs *regs, long ret)
 		nod_bpf_count_skipped();
 		return 0;
 	}
-	if(!nod_bpf_thread_budget_allow_event(NODE_SYSCALL_NANOSLEEP)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_NANOSLEEP) < 0) {
 		nod_bpf_count_dropped();

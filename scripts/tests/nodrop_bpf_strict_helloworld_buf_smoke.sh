@@ -111,7 +111,6 @@ timeout "${TIMEOUT_SEC}s" \
 	--pid "${target_pid}" \
 	--uid "${TARGET_UID}" \
 	--duration-sec "${DURATION_SEC}" \
-	--nodrop-bpf-threadlet-enable 1 \
 	--stats-interval-sec 0 \
 	>"${nodrop_log}" 2>&1 &
 nodrop_pid=$!

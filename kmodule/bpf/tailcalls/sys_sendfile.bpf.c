@@ -19,11 +19,6 @@ static __noinline int nod_bpf_sendfile_emit(const struct nod_bpf_misc_args *args
 	struct nod_bpf_event_builder builder = {};
 	unsigned long long offset;
 
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		return 0;
-	}
-
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
 		return -1;

@@ -23,10 +23,6 @@ int BPF_PROG(tail_exit_sys_semop, struct pt_regs *regs, long ret)
 		return 0;
 	}
 	nod_bpf_count_seen();
-	if(!nod_bpf_thread_budget_allow_event(NODE_SYSCALL_SEMOP)) {
-		nod_bpf_count_isolated();
-		return 0;
-	}
 	sops = args->args[1];
 	nsops = (unsigned int)args->args[2];
 	if(sops && nsops > 0) {

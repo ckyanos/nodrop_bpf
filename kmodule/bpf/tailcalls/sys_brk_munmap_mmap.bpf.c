@@ -37,11 +37,6 @@ static __noinline int nod_bpf_brk_mmap_emit(const struct nod_bpf_misc_args *args
 	uint32_t vm_rss = 0;
 	uint32_t vm_swap = 0;
 
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		return 0;
-	}
-
 	nod_bpf_current_mm_sizes(&vm_size, &vm_rss, &vm_swap);
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {

@@ -8,18 +8,8 @@
 #define NOD_BPF_MAX_EVENT_SIZE 1024
 #define NOD_BPF_MAX_DATA_SNAPLEN 80
 #define NOD_BPF_DEFAULT_DATA_SNAPLEN NOD_BPF_MAX_DATA_SNAPLEN
-#define NOD_BPF_DEFAULT_THREAD_ISOLATION_ENABLE 0
-#define NOD_BPF_DEFAULT_THREAD_BUDGET_EVENTS 1000
-#define NOD_BPF_DEFAULT_THREAD_RESERVED_EVENTS 200
-#define NOD_BPF_DEFAULT_THREAD_WINDOW_NS 1000000000ULL
-#define NOD_BPF_DEFAULT_THREAD_BUCKET_COUNT 64
-#define NOD_BPF_DEFAULT_THREAD_BUCKET_BUDGET_EVENTS 4000
-#define NOD_BPF_MAX_THREAD_BUCKETS 1024
-#define NOD_BPF_MAX_ISOLATION_CHANNELS 8
-#define NOD_BPF_DEFAULT_ISOLATION_CHANNELS 1
 #define NOD_BPF_MAX_THREAD_RING_MAPS 16384
 #define NOD_BPF_THREAD_RINGBUF_BYTES (8 << 20)
-#define NOD_BPF_PROTECTED_SET_MAX 1024
 #define NOD_BPF_NET_ADDR_MAX 64
 #define NOD_BPF_BOOTSTRAP_PID_UNSET 0
 #define NOD_BPF_BOOTSTRAP_UID_UNSET ((unsigned int)-1)
@@ -29,10 +19,6 @@
 #define NOD_AT_REMOVEDIR 0x200
 #define NOD_AT_SYMLINK_FOLLOW 0x400
 #define NOD_AT_EMPTY_PATH 0x1000
-#define NOD_BPF_DROP_POLICY_PREFER_DETAIL 0
-#define NOD_BPF_DROP_POLICY_PREFER_INTEGRITY 1
-#define NOD_BPF_DEFAULT_NODROP_BPF_THREADLET_ENABLE 1
-
 enum nod_bpf_thread_state {
 	NOD_BPF_THREAD_STATE_UNBOUND = 0,
 	NOD_BPF_THREAD_STATE_READY = 1,
@@ -514,19 +500,7 @@ struct nod_bpf_rodata {
 	unsigned int target_pid;
 	unsigned int target_tid;
 	unsigned int target_uid;
-	unsigned int protected_pid;
-	unsigned int protected_tid;
 	unsigned int data_snaplen;
-	unsigned int drop_policy;
-	unsigned int thread_isolation_enable;
-	unsigned int thread_budget_events;
-	unsigned int thread_reserved_events;
-	unsigned int thread_bucket_count;
-	unsigned int thread_bucket_budget_events;
-	unsigned int isolation_channels;
-	unsigned int strict_thread_isolation_enable;
-	unsigned int nodrop_bpf_threadlet_enable;
-	unsigned long long thread_window_ns;
 };
 
 #endif

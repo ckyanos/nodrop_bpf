@@ -50,9 +50,7 @@ timeout "${TIMEOUT_SEC}s" \
 	"${NODROP_BIN}" \
 	--live \
 	--self \
-	--duration-sec "${DURATION_SEC}" \
-	--hybrid-threadlet-full-enable 1
-
+	--duration-sec "${DURATION_SEC}"
 sleep 1
 
 event_log="$(

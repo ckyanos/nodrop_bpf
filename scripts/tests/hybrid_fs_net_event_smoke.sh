@@ -86,7 +86,6 @@ timeout "${TIMEOUT_SEC}s" \
 	--pid "${workload_pid}" \
 	--uid "${TARGET_UID}" \
 	--duration-sec "${DURATION_SEC}" \
-	--hybrid-threadlet-full-enable 1 \
 	--stats-interval-sec 0 &
 nodrop_pid=$!
 
@@ -98,10 +97,10 @@ for _ in $(seq 1 50); do
 	status_json="$("${BUILD_DIR}/nodrop_bpf_ctl" status --json || true)"
 	enabled="$(json_num enabled "${status_json}")"
 	kfunc_ready="$(json_num kfunc_ready "${status_json}")"
-	hybrid_full_gate="$(json_num hybrid_full_gate "${status_json}")"
+	nodrop_bpf_gate="$(json_num nodrop_bpf_gate "${status_json}")"
 	if [[ "${enabled:-0}" -eq 1 &&
 	      "${kfunc_ready:-0}" -eq 1 &&
-	      "${hybrid_full_gate:-0}" -eq 1 ]]; then
+	      "${nodrop_bpf_gate:-0}" -eq 1 ]]; then
 		break
 	fi
 	sleep 0.1

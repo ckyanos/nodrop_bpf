@@ -141,5 +141,5 @@ dmesg --ctime | tail -120
 ## 仍需关注
 
 - 脚本文件名中仍有历史 `hybrid_` 前缀。这是命名债，不代表 active 模块名；后续可做脚本批量改名，但必须同步文档和调用方。
-- `NODROP_BPF` 用户态参数中仍有 `--nodrop-bpf-threadlet-enable` 等兼容字段。它们是当前 CLI 接口，不是旧 hybrid 路径。
+- 废弃 userspace ringbuf/thread isolation 参数已从 active CLI 中移除；当前路径固定为 eBPF -> kfunc -> nodrop_bpf threadlet。
 - 每次新增事件时必须同时更新 event table、tail-called filler、manifest、smoke workload 和 active check。

@@ -23,10 +23,6 @@ int BPF_PROG(tail_exit_sys_bpf, struct pt_regs *regs, long ret)
 	if(args->ret >= 0 && (args->args[0] == 0 || args->args[0] == 5)) {
 		dyn_idx = NOD_BPF_IDX_FD;
 	}
-	if(!nod_bpf_thread_budget_allow_event(NODE_SYSCALL_BPF)) {
-		nod_bpf_count_isolated();
-		return 0;
-	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_BPF) < 0) {
 		nod_bpf_count_dropped();

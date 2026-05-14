@@ -146,7 +146,6 @@ touch "${OUT}/marker"
   --live \
   --uid 1000 \
   --duration-sec 8 \
-  --nodrop-bpf-threadlet-enable 1 \
   --thread-ring-size-mb 8 \
   --stats-interval-sec 0 \
   >"${OUT}/collector.stdout.log" 2>"${OUT}/collector.stderr.log" &
@@ -180,7 +179,6 @@ pkill -x redis-server 2>/dev/null || true
   --live \
   --uid 1000 \
   --duration-sec 12 \
-  --nodrop-bpf-threadlet-enable 1 \
   --thread-ring-size-mb 8 \
   --stats-interval-sec 0 \
   >"${OUT}/collector.stdout.log" 2>"${OUT}/collector.stderr.log" &

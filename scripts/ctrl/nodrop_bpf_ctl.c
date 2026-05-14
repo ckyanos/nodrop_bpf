@@ -26,10 +26,7 @@ struct ctl_config {
 	uint32_t mode;
 	uint32_t target_pid;
 	uint32_t ring_size_mb;
-	uint32_t max_channels;
-	uint32_t thread_sync_interval_ms;
 	uint32_t threadlet_mode;
-	uint32_t nodrop_bpf_threadlet_enable;
 	uint32_t flags;
 	bool status_json;
 	char target_comm[NODROP_BPF_COMM_LEN];
@@ -46,10 +43,7 @@ struct ctl_state_file {
 	uint32_t mode;
 	uint32_t target_pid;
 	uint32_t ring_size_mb;
-	uint32_t max_channels;
-	uint32_t thread_sync_interval_ms;
 	uint32_t threadlet_mode;
-	uint32_t nodrop_bpf_threadlet_enable;
 	uint32_t flags;
 	char target_comm[NODROP_BPF_COMM_LEN];
 	char stats_file[PATH_MAX];
@@ -76,7 +70,6 @@ static void print_usage(const char *prog)
 	fprintf(stderr,
 		"Usage:\n"
 		"  %s start [--mode targeted|global] [--pid N] [--name COMM] [--ring-size-mb N]\n"
-		"           [--max-channels N] [--thread-sync-interval-ms N] [--nodrop-bpf-threadlet 0|1]\n"
 		"           [--bpffs-dir PATH] [--nodrop-bin PATH]\n"
 		"           [--state-file PATH] [--stats-file PATH] [--log-file PATH] [--output-dir PATH]\n"
 		"  %s stop  [--state-file PATH]\n"
@@ -172,10 +165,7 @@ static void init_default_config(struct ctl_config *cfg)
 	memset(cfg, 0, sizeof(*cfg));
 	cfg->mode = NODROP_BPF_MODE_TARGETED;
 	cfg->ring_size_mb = 1;
-	cfg->max_channels = 1;
-	cfg->thread_sync_interval_ms = 100;
 	cfg->threadlet_mode = NODROP_BPF_THREADLET_MODE_FULL;
-	cfg->nodrop_bpf_threadlet_enable = 1;
 	cfg->flags = NODROP_BPF_FLAG_THREADLET_FULL | NODROP_BPF_FLAG_NO_FALLBACK |
 		     NODROP_BPF_FLAG_NO_DUAL_WRITE;
 	cfg->status_json = false;
@@ -228,10 +218,7 @@ static int write_state_file(const char *path, const struct ctl_state_file *state
 	fprintf(fp, "mode=%u\n", state->mode);
 	fprintf(fp, "target_pid=%u\n", state->target_pid);
 	fprintf(fp, "ring_size_mb=%u\n", state->ring_size_mb);
-	fprintf(fp, "max_channels=%u\n", state->max_channels);
-	fprintf(fp, "thread_sync_interval_ms=%u\n", state->thread_sync_interval_ms);
 	fprintf(fp, "threadlet_mode=%u\n", state->threadlet_mode);
-	fprintf(fp, "nodrop_bpf_threadlet_enable=%u\n", state->nodrop_bpf_threadlet_enable);
 	fprintf(fp, "flags=%u\n", state->flags);
 	fprintf(fp, "target_comm=%s\n", state->target_comm);
 	fprintf(fp, "stats_file=%s\n", state->stats_file);
@@ -272,14 +259,8 @@ static int read_state_file(const char *path, struct ctl_state_file *state)
 			state->target_pid = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "ring_size_mb") == 0) {
 			state->ring_size_mb = (uint32_t)strtoul(value, NULL, 10);
-		} else if(strcmp(key, "max_channels") == 0) {
-			state->max_channels = (uint32_t)strtoul(value, NULL, 10);
-		} else if(strcmp(key, "thread_sync_interval_ms") == 0) {
-			state->thread_sync_interval_ms = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "threadlet_mode") == 0) {
 			state->threadlet_mode = (uint32_t)strtoul(value, NULL, 10);
-		} else if(strcmp(key, "nodrop_bpf_threadlet_enable") == 0) {
-			state->nodrop_bpf_threadlet_enable = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "flags") == 0) {
 			state->flags = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "target_comm") == 0) {
@@ -395,25 +376,6 @@ static int parse_start_args(int argc, char **argv, struct ctl_config *cfg)
 			   parse_u32("--thread-ring-size-mb", argv[++i], &cfg->ring_size_mb) != 0) {
 				return -1;
 			}
-		} else if(strcmp(argv[i], "--max-channels") == 0) {
-			if(i + 1 >= argc ||
-			   parse_u32("--max-channels", argv[++i], &cfg->max_channels) != 0) {
-				return -1;
-			}
-		} else if(strcmp(argv[i], "--thread-sync-interval-ms") == 0) {
-			if(i + 1 >= argc ||
-			   parse_u32("--thread-sync-interval-ms",
-				     argv[++i],
-				     &cfg->thread_sync_interval_ms) != 0) {
-				return -1;
-			}
-		} else if(strcmp(argv[i], "--nodrop-bpf-threadlet") == 0) {
-			if(i + 1 >= argc ||
-			   parse_u32("--nodrop-bpf-threadlet",
-				     argv[++i],
-				     &cfg->nodrop_bpf_threadlet_enable) != 0) {
-				return -1;
-			}
 		} else if(strcmp(argv[i], "--bpffs-dir") == 0) {
 			if(i + 1 >= argc) {
 				return -1;
@@ -456,20 +418,12 @@ static int parse_start_args(int argc, char **argv, struct ctl_config *cfg)
 		fprintf(stderr, "--mode targeted requires --pid or --name\n");
 		return -1;
 	}
-	if(cfg->ring_size_mb == 0 || cfg->max_channels == 0 || cfg->thread_sync_interval_ms == 0) {
+	if(cfg->ring_size_mb == 0) {
 		return -1;
 	}
-	if(cfg->nodrop_bpf_threadlet_enable > 1) {
-		return -1;
-	}
-	if(cfg->nodrop_bpf_threadlet_enable) {
-		cfg->threadlet_mode = NODROP_BPF_THREADLET_MODE_FULL;
-		cfg->flags |= NODROP_BPF_FLAG_THREADLET_FULL | NODROP_BPF_FLAG_NO_FALLBACK |
-			      NODROP_BPF_FLAG_NO_DUAL_WRITE;
-	} else {
-		cfg->threadlet_mode = NODROP_BPF_THREADLET_MODE_NONE;
-		cfg->flags = 0;
-	}
+	cfg->threadlet_mode = NODROP_BPF_THREADLET_MODE_FULL;
+	cfg->flags |= NODROP_BPF_FLAG_THREADLET_FULL | NODROP_BPF_FLAG_NO_FALLBACK |
+		      NODROP_BPF_FLAG_NO_DUAL_WRITE;
 	return 0;
 }
 
@@ -501,9 +455,7 @@ static int parse_state_file_arg(int argc,
 static int daemon_spawn_collector(const struct ctl_config *cfg)
 {
 	char pid_buf[32];
-	char channel_buf[32];
 	char ring_size_buf[32];
-	char sync_interval_buf[32];
 	char comm_buf[NODROP_BPF_COMM_LEN];
 	char *args[32];
 	size_t idx = 0;
@@ -515,10 +467,8 @@ static int daemon_spawn_collector(const struct ctl_config *cfg)
 		return -1;
 	}
 
-	snprintf(channel_buf, sizeof(channel_buf), "%u", cfg->max_channels);
 	snprintf(pid_buf, sizeof(pid_buf), "%u", cfg->target_pid);
 	snprintf(ring_size_buf, sizeof(ring_size_buf), "%u", cfg->ring_size_mb);
-	snprintf(sync_interval_buf, sizeof(sync_interval_buf), "%u", cfg->thread_sync_interval_ms);
 	snprintf(comm_buf, sizeof(comm_buf), "%s", cfg->target_comm);
 
 	child = fork();
@@ -546,22 +496,10 @@ static int daemon_spawn_collector(const struct ctl_config *cfg)
 
 	args[idx++] = (char *)cfg->nodrop_bin;
 	args[idx++] = "--live";
-	args[idx++] = "--thread-isolation-enable";
-	args[idx++] = cfg->nodrop_bpf_threadlet_enable ? "0" : "1";
-	args[idx++] = "--strict-thread-isolation-enable";
-	args[idx++] = cfg->nodrop_bpf_threadlet_enable ? "0" : "1";
-	args[idx++] = "--nodrop-bpf-threadlet-enable";
-	args[idx++] = cfg->nodrop_bpf_threadlet_enable ? "1" : "0";
-	if(!cfg->nodrop_bpf_threadlet_enable) {
-		args[idx++] = "--isolation-channels";
-		args[idx++] = channel_buf;
-	}
 	args[idx++] = "--nodrop-bpf-ioctl";
 	args[idx++] = NODROP_BPF_IOCTL_PATH;
 	args[idx++] = "--thread-ring-size-mb";
 	args[idx++] = ring_size_buf;
-	args[idx++] = "--thread-sync-interval-ms";
-	args[idx++] = sync_interval_buf;
 	args[idx++] = "--stats-interval-sec";
 	args[idx++] = "1";
 	args[idx++] = "--stats-file";
@@ -619,9 +557,9 @@ static int do_start(const struct ctl_config *cfg)
 	req.target_pid = cfg->target_pid;
 	snprintf(req.target_comm, sizeof(req.target_comm), "%s", cfg->target_comm);
 	req.ring_size_mb = cfg->ring_size_mb;
-	req.max_channels = cfg->max_channels;
+	req.max_channels = 1;
 	req.threadlet_mode = cfg->threadlet_mode;
-	req.nodrop_bpf_threadlet_enable = cfg->nodrop_bpf_threadlet_enable;
+	req.nodrop_bpf_threadlet_enable = 1;
 	req.flags = cfg->flags;
 	snprintf(req.bpffs_dir, sizeof(req.bpffs_dir), "%s", cfg->bpffs_dir);
 
@@ -739,10 +677,9 @@ static int do_start(const struct ctl_config *cfg)
 		}
 		close(fd);
 	}
-	if(cfg->nodrop_bpf_threadlet_enable &&
-	   (!gate_status.nodrop_bpf_gate || gate_status.dual_write_detected ||
-	    gate_status.runtime_state != NODROP_BPF_RUNTIME_RECORDING ||
-	    gate_status.invariant_violation != 0U)) {
+	if(!gate_status.nodrop_bpf_gate || gate_status.dual_write_detected ||
+	   gate_status.runtime_state != NODROP_BPF_RUNTIME_RECORDING ||
+	   gate_status.invariant_violation != 0U) {
 		fprintf(stderr,
 			"nodrop_bpf gate check failed (nodrop_bpf_gate=%u dual_write_detected=%u runtime_state=%u invariant_violation=%u)\n",
 			gate_status.nodrop_bpf_gate,
@@ -774,10 +711,7 @@ static int do_start(const struct ctl_config *cfg)
 	state.mode = cfg->mode;
 	state.target_pid = cfg->target_pid;
 	state.ring_size_mb = cfg->ring_size_mb;
-	state.max_channels = cfg->max_channels;
-	state.thread_sync_interval_ms = cfg->thread_sync_interval_ms;
 	state.threadlet_mode = cfg->threadlet_mode;
-	state.nodrop_bpf_threadlet_enable = cfg->nodrop_bpf_threadlet_enable;
 	state.flags = cfg->flags;
 	snprintf(state.target_comm, sizeof(state.target_comm), "%s", cfg->target_comm);
 	snprintf(state.stats_file, sizeof(state.stats_file), "%s", cfg->stats_file);
@@ -796,13 +730,12 @@ static int do_start(const struct ctl_config *cfg)
 		return 1;
 	}
 
-	printf("nodrop_bpf_ctl started: mode=%s target_pid=%u target_comm=%s collector_pid=%d nodrop_bpf_threadlet=%u\n",
+	printf("nodrop_bpf_ctl started: mode=%s target_pid=%u target_comm=%s collector_pid=%d\n",
 	       cfg->mode == NODROP_BPF_MODE_GLOBAL ? "global" :
 		       (cfg->mode == NODROP_BPF_MODE_COMM ? "comm" : "targeted"),
 	       cfg->target_pid,
 	       cfg->target_comm,
-	       (int)collector_pid,
-	       cfg->nodrop_bpf_threadlet_enable);
+	       (int)collector_pid);
 	return 0;
 }
 
@@ -891,7 +824,7 @@ static int do_status(const char *state_file, bool as_json)
 		out_threadlet_seen = (unsigned long long)kstatus.seen;
 		out_threadlet_emitted = (unsigned long long)kstatus.emitted;
 		out_threadlet_dropped = (unsigned long long)kstatus.dropped_total;
-		if(kstatus.nodrop_bpf_threadlet_enable && out_threadlet_seen > 0) {
+		if(out_threadlet_seen > 0) {
 			out_ebpf_seen = out_threadlet_seen;
 			out_ebpf_emitted = out_threadlet_emitted;
 			out_ebpf_dropped = out_threadlet_dropped;
@@ -990,9 +923,7 @@ static int do_status(const char *state_file, bool as_json)
 			note = "collector_dead";
 			status_label = "collector-dead";
 		}
-	} else if(!has_stats && !kstatus.nodrop_bpf_threadlet_enable) {
-		note = "stats_unavailable";
-	} else if(!has_stats && kstatus.nodrop_bpf_threadlet_enable) {
+	} else if(!has_stats) {
 		note = "ok_threadlet_full";
 	}
 
@@ -1014,24 +945,11 @@ static int do_status(const char *state_file, bool as_json)
 		out_ebpf_emitted = (unsigned long long)stats.emitted;
 		out_ebpf_dropped = (unsigned long long)stats.dropped;
 	}
-	if(out_ebpf_seen == 0 && kstatus.nodrop_bpf_threadlet_enable && out_threadlet_seen > 0) {
+	if(out_ebpf_seen == 0 && out_threadlet_seen > 0) {
 		/* In full threadlet mode, use threadlet counters as eBPF source-seen proxy. */
 		out_ebpf_seen = out_threadlet_seen;
 		out_ebpf_emitted = out_threadlet_emitted;
 		out_ebpf_dropped = out_threadlet_dropped;
-	}
-
-	if(out_seen == 0 && has_stats && !kstatus.nodrop_bpf_threadlet_enable) {
-		out_active_threads = stats.active_threads;
-		out_seen = stats.seen;
-		out_emitted = stats.emitted;
-		out_dropped = stats.dropped;
-		out_dropped_ring_full = stats.dropped_ring_full;
-		out_dropped_not_ready = stats.dropped_not_ready;
-		out_skipped = stats.skipped;
-		out_isolated = stats.isolated;
-		out_attach_ok = stats.attach_ok;
-		out_attach_fail = stats.attach_fail;
 	}
 
 	if(as_json) {

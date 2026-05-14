@@ -29,10 +29,6 @@ static __always_inline int nod_bpf_openat_emit(long ret)
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 	if(ret >= 0) {
 		dev = nod_bpf_get_fd_dev((int)ret);
 	}

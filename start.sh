@@ -5,17 +5,15 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BUILD_DIR="${ROOT_DIR}/build"
 NODROP_BIN="${BUILD_DIR}/bpf_framework/nodrop"
 NODROP_BPF_KO="${BUILD_DIR}/nodrop_bpf.ko"
-MODE="nodrop_bpf"
 PASSTHRU_ARGS=()
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --classic)
-            MODE="classic"
-            shift
+            echo "[ERROR] --classic userspace output mode has been retired" >&2
+            exit 2
             ;;
         --nodrop_bpf)
-            MODE="nodrop_bpf"
             shift
             ;;
         *)
@@ -40,29 +38,20 @@ if [[ "$(id -u)" -ne 0 ]]; then
     exit 1
 fi
 
-if [[ "${MODE}" == "nodrop_bpf" ]]; then
-    if [[ ! -e /proc/nodrop_bpf ]]; then
-        echo "[INFO] /proc/nodrop_bpf 不存在，尝试加载 nodrop_bpf.ko"
-        insmod "${NODROP_BPF_KO}" || {
-            echo "[ERROR] insmod ${NODROP_BPF_KO} 失败" >&2
-            exit 1
-        }
-    fi
-
-    if [[ ! -e /proc/nodrop_bpf ]]; then
-        echo "[ERROR] /proc/nodrop_bpf 仍不存在，无法启动 nodrop_bpf 模式" >&2
+if [[ ! -e /proc/nodrop_bpf ]]; then
+    echo "[INFO] /proc/nodrop_bpf 不存在，尝试加载 nodrop_bpf.ko"
+    insmod "${NODROP_BPF_KO}" || {
+        echo "[ERROR] insmod ${NODROP_BPF_KO} 失败" >&2
         exit 1
-    fi
+    }
 fi
 
-EXTRA_ARGS=()
-if [[ "${MODE}" == "classic" ]]; then
-    EXTRA_ARGS+=(--nodrop-bpf-threadlet-enable 0)
-    echo "[INFO] starting nodrop eBPF (--live, classic userspace output mode)"
-else
-    echo "[INFO] starting nodrop eBPF (--live, default nodrop_bpf_global threadlet mode)"
-    echo "[INFO] nodrop_bpf mode默认不走用户态日志落盘；若要直接看到 .buf 日志，请用: sudo ./start.sh --classic"
+if [[ ! -e /proc/nodrop_bpf ]]; then
+    echo "[ERROR] /proc/nodrop_bpf 仍不存在，无法启动 nodrop_bpf 模式" >&2
+    exit 1
 fi
+
+echo "[INFO] starting nodrop eBPF (--live, nodrop_bpf threadlet mode)"
 
 cleanup() {
     local child_pid="${1:-}"
@@ -75,7 +64,7 @@ cleanup() {
     fi
 }
 
-"${NODROP_BIN}" --live "${EXTRA_ARGS[@]}" "${PASSTHRU_ARGS[@]}" &
+"${NODROP_BIN}" --live "${PASSTHRU_ARGS[@]}" &
 CHILD_PID=$!
 on_signal() {
     cleanup "${CHILD_PID}"

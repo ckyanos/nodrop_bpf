@@ -72,11 +72,6 @@ nod_bpf_emit_autofill_event(unsigned short event_type,
 	struct nod_bpf_event_builder builder = {};
 	unsigned int nparams = nod_bpf_event_nparams(event_type);
 	unsigned int nauto = nod_bpf_event_autofill_nargs(event_type);
-
-	if(!nod_bpf_thread_budget_allow_event(event_type)) {
-		nod_bpf_count_isolated();
-		return -1;
-	}
 	if(nparams > NOD_BPF_MAX_EVENT_PARAMS ||
 	   nauto < nparams || nauto > NOD_BPF_MAX_AUTOFILL_ARGS) {
 		nod_bpf_count_drop_build_fail_event(event_type);
@@ -503,10 +498,6 @@ static __always_inline int nod_bpf_emit_lseek_event(unsigned short event_type,
 		offset = (unsigned long long)ctx->args[1];
 		whence = (unsigned int)ctx->args[2];
 	}
-	if(!nod_bpf_thread_budget_allow_event(event_type)) {
-		nod_bpf_count_isolated();
-		return -1;
-	}
 
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, event_type) < 0) {
@@ -538,10 +529,6 @@ static __always_inline int nod_bpf_emit_epollwait_event(struct nod_bpf_sys_exit_
 		return -1;
 	}
 	maxevents = (int)ctx->args[2];
-	if(!nod_bpf_thread_budget_allow_event(NODE_SYSCALL_EPOLLWAIT)) {
-		nod_bpf_count_isolated();
-		return -1;
-	}
 
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_EPOLLWAIT) < 0) {
@@ -573,10 +560,6 @@ static __always_inline int nod_bpf_emit_poll_event(struct nod_bpf_sys_exit_args 
 	}
 	nfds = (unsigned int)ctx->args[1];
 	timeout = (int)ctx->args[2];
-	if(!nod_bpf_thread_budget_allow_event(NODE_SYSCALL_POLL)) {
-		nod_bpf_count_isolated();
-		return -1;
-	}
 
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_POLL) < 0) {
@@ -613,10 +596,6 @@ static __always_inline int nod_bpf_emit_ppoll_event(struct nod_bpf_sys_exit_args
 	nfds = (unsigned int)ctx->args[1];
 	timeout_ptr = (unsigned long long)ctx->args[2];
 	sigmask_ptr = (unsigned long long)ctx->args[3];
-	if(!nod_bpf_thread_budget_allow_event(NODE_SYSCALL_PPOLL)) {
-		nod_bpf_count_isolated();
-		return -1;
-	}
 
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_PPOLL) < 0) {
@@ -1055,10 +1034,6 @@ static __always_inline int nod_bpf_emit_open_legacy_event(unsigned short event_t
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
@@ -1113,10 +1088,6 @@ static __always_inline int nod_bpf_emit_open_event(unsigned short event_type,
 	if(!args) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 
 	scratch = nod_bpf_get_scratch();
@@ -1366,10 +1337,6 @@ static __always_inline int nod_bpf_emit_rw_event(unsigned short event_type,
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 
 	scratch = nod_bpf_get_scratch();
 	if(!scratch) {
@@ -1408,9 +1375,6 @@ static __always_inline int nod_bpf_emit_rw_event(unsigned short event_type,
 
 	if(copy_len > slot_len) {
 		copy_len = slot_len;
-	}
-	if(nod_bpf_prefer_integrity()) {
-		copy_len = 0;
 	}
 
 	if(nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
@@ -1503,10 +1467,6 @@ static __always_inline int nod_bpf_emit_fstat_event(long ret)
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
@@ -1548,10 +1508,6 @@ static __always_inline int nod_bpf_emit_getcwd_event(long ret)
 	if(!args || args->event_type != NODE_SYSCALL_GETCWD) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 
 	scratch = nod_bpf_get_scratch();
@@ -1608,10 +1564,6 @@ static __always_inline int nod_bpf_emit_chdir_event(long ret)
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_CHDIR) < 0) {
@@ -1653,10 +1605,6 @@ static __always_inline int nod_bpf_emit_fchdir_event(long ret)
 	if(!args || args->event_type != NODE_SYSCALL_FCHDIR) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 
 	scratch = nod_bpf_get_scratch();
@@ -1700,10 +1648,6 @@ static __always_inline int nod_bpf_emit_flock_event(long ret)
 	if(!args || args->event_type != NODE_SYSCALL_FLOCK) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 
 	scratch = nod_bpf_get_scratch();
@@ -1759,10 +1703,6 @@ static __always_inline int nod_bpf_emit_getdents_event(long ret)
 	   (args->event_type != NODE_SYSCALL_GETDENTS && args->event_type != NODE_SYSCALL_GETDENTS64)) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 
 	scratch = nod_bpf_get_scratch();
@@ -1858,10 +1798,6 @@ static __always_inline int nod_bpf_emit_chmod_event(long ret)
 	   args->event_type != NODE_SYSCALL_FCHMOD &&
 	   args->event_type != NODE_SYSCALL_FCHMODAT) {
 		nod_bpf_count_skipped();
-		goto out;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
 		goto out;
 	}
 	scratch = nod_bpf_get_scratch();
@@ -1962,10 +1898,6 @@ static __always_inline int nod_bpf_emit_mkdir_event(long ret)
 		      args->event_type != NODE_SYSCALL_MKDIRAT)) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch ||
@@ -2074,10 +2006,6 @@ static __always_inline int nod_bpf_emit_link_event(long ret)
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch ||
 	   nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
@@ -2185,10 +2113,6 @@ static __always_inline int nod_bpf_emit_unlink_event(long ret)
 	    args->event_type != NODE_SYSCALL_UNLINK && args->event_type != NODE_SYSCALL_UNLINKAT)) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch ||
@@ -3242,10 +3166,6 @@ static __always_inline int nod_bpf_emit_exec_event(long ret)
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 
 	scratch = nod_bpf_get_scratch();
 	if(!scratch) {
@@ -3309,11 +3229,6 @@ static __always_inline int nod_bpf_emit_exit_event(unsigned short event_type, lo
 	struct nod_bpf_scratch *scratch;
 	struct nod_bpf_event_builder builder = {};
 	int rc = -1;
-
-	if(!nod_bpf_thread_budget_allow_event(event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, event_type) < 0) {
 		nod_bpf_count_dropped();
@@ -3411,10 +3326,6 @@ static __always_inline int nod_bpf_emit_clone_event(unsigned short event_type,
 	if(!args) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 
 	scratch = nod_bpf_get_scratch();
@@ -3521,10 +3432,6 @@ static __always_inline int nod_bpf_emit_signal_event(long ret)
 		nod_bpf_count_skipped();
 		goto out;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 
 	scratch = nod_bpf_get_scratch();
 	if(!scratch ||
@@ -3577,11 +3484,6 @@ static __always_inline int nod_bpf_emit_get_ids_event(unsigned short event_type,
 	struct nod_bpf_scratch *scratch;
 	struct nod_bpf_event_builder builder = {};
 
-	if(!nod_bpf_thread_budget_allow_event(event_type)) {
-		nod_bpf_count_isolated();
-		return -1;
-	}
-
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, event_type) < 0) {
 		nod_bpf_count_dropped();
@@ -3610,10 +3512,6 @@ static __always_inline int nod_bpf_emit_getres_ids_event(long ret)
 		     args->event_type != NODE_SYSCALL_GETRESGID)) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 	if(ret >= 0) {
 		bpf_probe_read_user(&id0, sizeof(id0), (const void *)args->ptr0);
@@ -3665,10 +3563,6 @@ static __always_inline int nod_bpf_emit_set_ids_event(long ret)
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
 		nod_bpf_count_dropped();
@@ -3713,10 +3607,6 @@ static __always_inline int nod_bpf_emit_setres_ids_event(long ret)
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
 		nod_bpf_count_dropped();
@@ -3757,10 +3647,6 @@ static __always_inline int nod_bpf_emit_setpgid_event(unsigned short event_type,
 	int rc = -1;
 
 	if(event_type == NODE_SYSCALL_SETSID) {
-		if(!nod_bpf_thread_budget_allow_event(event_type)) {
-			nod_bpf_count_isolated();
-			return -1;
-		}
 		scratch = nod_bpf_get_scratch();
 		if(!scratch || nod_bpf_builder_init(&builder, scratch, event_type) < 0) {
 			nod_bpf_count_dropped();
@@ -3777,10 +3663,6 @@ static __always_inline int nod_bpf_emit_setpgid_event(unsigned short event_type,
 	if(!args || args->event_type != NODE_SYSCALL_SETPGID) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_SETPGID) < 0) {
@@ -4299,10 +4181,6 @@ static __noinline int nod_bpf_emit_syscall_event(long ret)
 		     args->event_type != NODE_SYSCALL_SCHED_RR_GET_INTERVAL)) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch ||
@@ -5034,10 +4912,6 @@ static __noinline int nod_bpf_emit_setns_event(long ret)
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_SETNS) < 0) {
 		nod_bpf_count_dropped();
@@ -5078,10 +4952,6 @@ static __noinline int nod_bpf_emit_unshare_event(long ret)
 	if(!args || args->event_type != NODE_SYSCALL_UNSHARE) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_UNSHARE) < 0) {
@@ -5124,10 +4994,6 @@ static __noinline int nod_bpf_emit_pipe_event(long ret)
 	if(!args || args->event_type != NODE_SYSCALL_PIPE) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 	if(ret == 0 && args->ptr0) {
 		bpf_probe_read_user(&fds, sizeof(fds), (const void *)args->ptr0);
@@ -5175,10 +5041,6 @@ static __noinline int nod_bpf_emit_eventfd_event(long ret)
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_EVENTFD) < 0) {
 		nod_bpf_count_dropped();
@@ -5222,10 +5084,6 @@ static __noinline int nod_bpf_emit_signalfd_event(long ret)
 	if(!args || args->event_type != NODE_SYSCALL_SIGNALFD) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 	if(args->ptr0) {
 		bpf_probe_read_user(&mask, sizeof(mask), (const void *)args->ptr0);
@@ -5273,10 +5131,6 @@ static __noinline int nod_bpf_emit_timerfd_event(long ret)
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_TIMERFD_CREATE) < 0) {
 		nod_bpf_count_dropped();
@@ -5319,10 +5173,6 @@ static __noinline int nod_bpf_emit_futex_event(long ret)
 	if(!args || args->event_type != NODE_SYSCALL_FUTEX) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_FUTEX) < 0) {
@@ -5374,10 +5224,6 @@ static __noinline int nod_bpf_emit_rlimit_event(long ret)
 		     args->event_type != NODE_SYSCALL_SETRLIMIT)) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 
 	if(args->ptr0 &&
@@ -5431,10 +5277,6 @@ static __noinline int nod_bpf_emit_prlimit_event(long ret)
 	if(!args || args->event_type != NODE_SYSCALL_PRLIMIT) {
 		nod_bpf_count_skipped();
 		return -1;
-	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
 	}
 
 	if(args->ptr0) {
@@ -6073,10 +5915,6 @@ static __always_inline void nod_bpf_emit_socket_event(long ret)
 		nod_bpf_count_skipped();
 		return;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 
 	if(nod_bpf_builder_init(&builder, scratch, NODE_SOCKET_SOCKET) < 0) {
 		goto out;
@@ -6102,6 +5940,7 @@ static __always_inline void nod_bpf_emit_getname_event(long ret)
 	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
 	struct nod_bpf_event_builder builder = {};
 	struct nod_bpf_net_args *args;
+	unsigned short event_type;
 	int addrlen;
 	uint32_t key = nod_bpf_tid();
 
@@ -6115,18 +5954,16 @@ static __always_inline void nod_bpf_emit_getname_event(long ret)
 		nod_bpf_count_skipped();
 		goto out;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
-	if(nod_bpf_event_nparams(args->event_type) == 0) {
-		if(nod_bpf_emit_net_zero_arg_event(scratch, args->event_type) < 0) {
+	event_type = args->event_type == NODE_SOCKET_GETSOCKNAME ?
+		NODE_SOCKET_GETSOCKNAME : NODE_SOCKET_GETPEERNAME;
+	if(nod_bpf_event_nparams(event_type) == 0) {
+		if(nod_bpf_emit_net_zero_arg_event(scratch, event_type) < 0) {
 			nod_bpf_count_dropped();
 		}
 		goto out;
 	}
 
-	if(nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
+	if(nod_bpf_builder_init(&builder, scratch, event_type) < 0) {
 		goto out;
 	}
 	if(nod_bpf_builder_push_s64(&builder, args->fd) < 0 ||
@@ -6159,10 +5996,6 @@ static __always_inline void nod_bpf_emit_socketpair_event(long ret)
 		nod_bpf_count_skipped();
 		return;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 	if(ret >= 0 && args->addr_ptr != 0) {
 		bpf_probe_read_user(&fds, sizeof(fds), (const void *)args->addr_ptr);
 	}
@@ -6193,6 +6026,7 @@ static __always_inline void nod_bpf_emit_bind_or_connect_event(long ret)
 	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
 	struct nod_bpf_event_builder builder = {};
 	struct nod_bpf_net_args *args;
+	unsigned short event_type;
 	uint32_t key = nod_bpf_tid();
 
 	args = bpf_map_lookup_elem(&inflight_net, &key);
@@ -6205,12 +6039,9 @@ static __always_inline void nod_bpf_emit_bind_or_connect_event(long ret)
 		nod_bpf_count_skipped();
 		goto out;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
+	event_type = args->event_type == NODE_SOCKET_BIND ? NODE_SOCKET_BIND : NODE_SOCKET_CONNECT;
 
-	if(nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
+	if(nod_bpf_builder_init(&builder, scratch, event_type) < 0) {
 		goto out;
 	}
 
@@ -6236,6 +6067,7 @@ static __always_inline void nod_bpf_emit_accept_event(long ret)
 	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
 	struct nod_bpf_event_builder builder = {};
 	struct nod_bpf_net_args *args;
+	unsigned short event_type;
 	int addrlen;
 	uint32_t key = nod_bpf_tid();
 
@@ -6251,16 +6083,19 @@ static __always_inline void nod_bpf_emit_accept_event(long ret)
 		nod_bpf_count_skipped();
 		goto out;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
+	if(args->event_type == NODE_SOCKET_ACCEPT4_5) {
+		event_type = NODE_SOCKET_ACCEPT4_5;
+	} else if(args->event_type == NODE_SOCKET_ACCEPT_5) {
+		event_type = NODE_SOCKET_ACCEPT_5;
+	} else {
+		event_type = NODE_SOCKET_ACCEPT;
+	}
+
+	if(nod_bpf_builder_init(&builder, scratch, event_type) < 0) {
 		goto out;
 	}
 
-	if(nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
-		goto out;
-	}
-
-	if(args->event_type == NODE_SOCKET_ACCEPT4_5 &&
+	if(event_type == NODE_SOCKET_ACCEPT4_5 &&
 	   nod_bpf_builder_push_u32(&builder, args->arg0) < 0) {
 		goto out;
 	}
@@ -6274,11 +6109,11 @@ static __always_inline void nod_bpf_emit_accept_event(long ret)
 		goto out;
 	}
 
-	if(args->event_type == NODE_SOCKET_ACCEPT &&
+	if(event_type == NODE_SOCKET_ACCEPT &&
 	   nod_bpf_builder_emit(&builder) < 0) {
 		goto out;
 	}
-	if(args->event_type == NODE_SOCKET_ACCEPT) {
+	if(event_type == NODE_SOCKET_ACCEPT) {
 		goto out;
 	}
 
@@ -6321,6 +6156,7 @@ static __always_inline void nod_bpf_emit_sendto_or_recvfrom_event(long ret)
 	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
 	struct nod_bpf_event_builder builder = {};
 	struct nod_bpf_net_args *args;
+	unsigned short event_type;
 	unsigned int slot_len;
 	unsigned int data_len;
 	int addrlen = 0;
@@ -6337,21 +6173,23 @@ static __always_inline void nod_bpf_emit_sendto_or_recvfrom_event(long ret)
 		nod_bpf_count_skipped();
 		goto out;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
+	if(args->event_type == NODE_SOCKET_SENDTO) {
+		event_type = NODE_SOCKET_SENDTO;
+	} else if(args->event_type == NODE_SOCKET_RECVFROM) {
+		event_type = NODE_SOCKET_RECVFROM;
+	} else if(args->event_type == NODE_SOCKET_SEND) {
+		event_type = NODE_SOCKET_SEND;
+	} else {
+		event_type = NODE_SOCKET_RECV;
 	}
 	slot_len = nod_bpf_data_slot_len();
 
-	if(nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
+	if(nod_bpf_builder_init(&builder, scratch, event_type) < 0) {
 		goto out;
 	}
 
-	if(args->event_type == NODE_SOCKET_SENDTO) {
+	if(event_type == NODE_SOCKET_SENDTO) {
 		data_len = nod_bpf_net_snaplen(ret, args->arg0, slot_len);
-		if(nod_bpf_prefer_integrity()) {
-			data_len = 0;
-		}
 		if(nod_bpf_builder_push_s64(&builder, args->fd) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
 		   nod_bpf_builder_push_netaddr_from_user(&builder, args->addr_ptr, args->addrlen) < 0 ||
@@ -6359,11 +6197,8 @@ static __always_inline void nod_bpf_emit_sendto_or_recvfrom_event(long ret)
 		   nod_bpf_builder_push_user_mem(&builder, (const void *)args->buf_ptr, data_len) < 0) {
 			goto out;
 		}
-	} else if(args->event_type == NODE_SOCKET_RECVFROM) {
+	} else if(event_type == NODE_SOCKET_RECVFROM) {
 		data_len = nod_bpf_net_snaplen(ret, args->arg0, slot_len);
-		if(nod_bpf_prefer_integrity()) {
-			data_len = 0;
-		}
 		addrlen = nod_bpf_read_socklen_from_user(args->addrlen_ptr);
 		if(nod_bpf_builder_push_s64(&builder, args->fd) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
@@ -6374,9 +6209,6 @@ static __always_inline void nod_bpf_emit_sendto_or_recvfrom_event(long ret)
 		}
 	} else {
 		data_len = nod_bpf_net_snaplen(ret, args->arg0, slot_len);
-		if(nod_bpf_prefer_integrity()) {
-			data_len = 0;
-		}
 		if(nod_bpf_builder_push_s64(&builder, args->fd) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, args->arg0) < 0 ||
 		   nod_bpf_builder_push_s64(&builder, ret) < 0 ||
@@ -6398,6 +6230,7 @@ static __always_inline void nod_bpf_emit_sendmsg_or_recvmsg_event(long ret)
 	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
 	struct nod_bpf_event_builder builder = {};
 	struct nod_bpf_net_args *args;
+	unsigned short event_type;
 	uint32_t key = nod_bpf_tid();
 	unsigned int slot_len = nod_bpf_data_slot_len();
 	unsigned int req_len = 0;
@@ -6413,18 +6246,16 @@ static __always_inline void nod_bpf_emit_sendmsg_or_recvmsg_event(long ret)
 		nod_bpf_count_skipped();
 		goto out;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
-	if(nod_bpf_event_nparams(args->event_type) == 0) {
-		if(nod_bpf_emit_net_zero_arg_event(scratch, args->event_type) < 0) {
+	event_type = args->event_type == NODE_SOCKET_SENDMSG ?
+		NODE_SOCKET_SENDMSG : NODE_SOCKET_RECVMSG;
+	if(nod_bpf_event_nparams(event_type) == 0) {
+		if(nod_bpf_emit_net_zero_arg_event(scratch, event_type) < 0) {
 			nod_bpf_count_dropped();
 		}
 		goto out;
 	}
 
-	if(args->event_type == NODE_SOCKET_SENDMSG) {
+	if(event_type == NODE_SOCKET_SENDMSG) {
 		req_len = args->arg0;
 		if(ret > 0 && (unsigned long long)ret < req_len) {
 			req_len = (unsigned int)ret;
@@ -6437,14 +6268,11 @@ static __always_inline void nod_bpf_emit_sendmsg_or_recvmsg_event(long ret)
 	} else {
 		data_len = req_len;
 	}
-	if(nod_bpf_prefer_integrity()) {
-		data_len = 0;
-	}
 
-	if(nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
+	if(nod_bpf_builder_init(&builder, scratch, event_type) < 0) {
 		goto out;
 	}
-	if(args->event_type == NODE_SOCKET_SENDMSG) {
+	if(event_type == NODE_SOCKET_SENDMSG) {
 		if(nod_bpf_builder_push_s64(&builder, args->fd) < 0 ||
 		   nod_bpf_builder_push_u32(&builder, req_len) < 0 ||
 		   nod_bpf_builder_push_socktuple_from_fd(&builder, args->fd, false) < 0 ||
@@ -6481,10 +6309,6 @@ static __always_inline void nod_bpf_emit_listen_event(long ret)
 		nod_bpf_count_skipped();
 		return;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 
 	if(nod_bpf_builder_init(&builder, scratch, NODE_SOCKET_LISTEN) < 0) {
 		goto out;
@@ -6513,10 +6337,6 @@ static __always_inline void nod_bpf_emit_shutdown_event(long ret)
 		nod_bpf_count_skipped();
 		return;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 
 	if(nod_bpf_builder_init(&builder, scratch, NODE_SOCKET_SHUTDOWN) < 0) {
 		goto out;
@@ -6538,6 +6358,7 @@ static __always_inline void nod_bpf_emit_sockopt_event(long ret)
 	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
 	struct nod_bpf_event_builder builder = {};
 	struct nod_bpf_net_args *args;
+	unsigned short event_type;
 	uint32_t key = nod_bpf_tid();
 	unsigned int slot_len = nod_bpf_data_slot_len();
 	unsigned int optlen = 0;
@@ -6552,12 +6373,10 @@ static __always_inline void nod_bpf_emit_sockopt_event(long ret)
 		nod_bpf_count_skipped();
 		goto out;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
+	event_type = args->event_type == NODE_SOCKET_SETSOCKOPT ?
+		NODE_SOCKET_SETSOCKOPT : NODE_SOCKET_GETSOCKOPT;
 
-	if(args->event_type == NODE_SOCKET_SETSOCKOPT) {
+	if(event_type == NODE_SOCKET_SETSOCKOPT) {
 		optlen = args->arg2;
 	} else {
 		int got_len = nod_bpf_read_socklen_from_user(args->addrlen_ptr);
@@ -6568,11 +6387,8 @@ static __always_inline void nod_bpf_emit_sockopt_event(long ret)
 	if(val_len > slot_len) {
 		val_len = slot_len;
 	}
-	if(nod_bpf_prefer_integrity()) {
-		val_len = 0;
-	}
 
-	if(nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
+	if(nod_bpf_builder_init(&builder, scratch, event_type) < 0) {
 		goto out;
 	}
 	if(nod_bpf_builder_push_s64(&builder, ret) < 0 ||
@@ -6594,6 +6410,7 @@ static __always_inline void nod_bpf_emit_sendmmsg_or_recvmmsg_event(long ret)
 	struct nod_bpf_scratch *scratch = nod_bpf_get_scratch();
 	struct nod_bpf_event_builder builder = {};
 	struct nod_bpf_net_args *args;
+	unsigned short event_type;
 	uint32_t key = nod_bpf_tid();
 	unsigned int slot_len = nod_bpf_data_slot_len();
 	unsigned int data_len = 0;
@@ -6607,20 +6424,15 @@ static __always_inline void nod_bpf_emit_sendmmsg_or_recvmmsg_event(long ret)
 		nod_bpf_count_skipped();
 		goto out;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
+	event_type = args->event_type == NODE_SOCKET_SENDMMSG ?
+		NODE_SOCKET_SENDMMSG : NODE_SOCKET_RECVMMSG;
 
 	data_len = args->arg2;
 	if(data_len > slot_len) {
 		data_len = slot_len;
 	}
-	if(nod_bpf_prefer_integrity()) {
-		data_len = 0;
-	}
 
-	if(nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
+	if(nod_bpf_builder_init(&builder, scratch, event_type) < 0) {
 		goto out;
 	}
 	if(nod_bpf_builder_push_s64(&builder, args->fd) < 0 ||

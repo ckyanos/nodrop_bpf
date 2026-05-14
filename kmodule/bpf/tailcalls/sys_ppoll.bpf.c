@@ -18,11 +18,6 @@ static __always_inline int nod_bpf_ppoll_emit(const struct nod_bpf_sys_exit_args
 	nfds = (unsigned int)ctx->args[1];
 	timeout_ptr = (unsigned long long)ctx->args[2];
 	sigmask_ptr = (unsigned long long)ctx->args[3];
-
-	if(!nod_bpf_thread_budget_allow_event(NODE_SYSCALL_PPOLL)) {
-		nod_bpf_count_isolated();
-		return -1;
-	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_PPOLL) < 0) {
 		nod_bpf_count_dropped();

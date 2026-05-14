@@ -66,7 +66,6 @@ timeout "${TIMEOUT_SEC}s" \
 	--self \
 	--uid "$(id -u)" \
 	--duration-sec "${DURATION_SEC}" \
-	--hybrid-threadlet-full-enable 1 \
 	--stats-interval-sec 0 \
 	>"${nodrop_log}" 2>&1 &
 nodrop_pid=$!
@@ -81,13 +80,13 @@ for _ in $(seq 1 50); do
 	enabled="$(json_num enabled "${sample_json}")"
 	kfunc_ready="$(json_num kfunc_ready "${sample_json}")"
 	threadlet_ready="$(json_num threadlet_ready "${sample_json}")"
-	hybrid_full_gate="$(json_num hybrid_full_gate "${sample_json}")"
+	nodrop_bpf_gate="$(json_num nodrop_bpf_gate "${sample_json}")"
 	threadlet_seen="$(json_num threadlet_seen "${sample_json}")"
 	threadlet_emitted="$(json_num threadlet_emitted "${sample_json}")"
 	if [[ "${enabled:-0}" -eq 1 &&
 	      "${kfunc_ready:-0}" -eq 1 &&
 	      "${threadlet_ready:-0}" -eq 1 &&
-	      "${hybrid_full_gate:-0}" -eq 1 &&
+	      "${nodrop_bpf_gate:-0}" -eq 1 &&
 	      "${threadlet_seen:-0}" -gt 0 &&
 	      "${threadlet_emitted:-0}" -gt 0 ]]; then
 		during_json="${sample_json}"
@@ -108,14 +107,14 @@ nodrop_pid=""
 enabled="$(json_num enabled "${during_json}")"
 kfunc_ready="$(json_num kfunc_ready "${during_json}")"
 threadlet_ready="$(json_num threadlet_ready "${during_json}")"
-hybrid_full_gate="$(json_num hybrid_full_gate "${during_json}")"
+nodrop_bpf_gate="$(json_num nodrop_bpf_gate "${during_json}")"
 threadlet_seen="$(json_num threadlet_seen "${during_json}")"
 threadlet_emitted="$(json_num threadlet_emitted "${during_json}")"
 
 [[ "${enabled:-0}" -eq 1 ]] || fail "hybrid status was not enabled during nodrop run: ${during_json}"
 [[ "${kfunc_ready:-0}" -eq 1 ]] || fail "kfunc_ready was not 1 during nodrop run: ${during_json}"
 [[ "${threadlet_ready:-0}" -eq 1 ]] || fail "threadlet_ready was not 1 during nodrop run: ${during_json}"
-[[ "${hybrid_full_gate:-0}" -eq 1 ]] || fail "hybrid_full_gate was not 1 during nodrop run: ${during_json}"
+[[ "${nodrop_bpf_gate:-0}" -eq 1 ]] || fail "nodrop_bpf_gate was not 1 during nodrop run: ${during_json}"
 [[ "${threadlet_seen:-0}" -gt 0 ]] || fail "threadlet_seen did not grow during nodrop run: ${during_json}"
 [[ "${threadlet_emitted:-0}" -gt 0 ]] || fail "threadlet_emitted did not grow during nodrop run: ${during_json}"
 

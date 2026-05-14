@@ -56,7 +56,7 @@ cmake --build /root/nodrop_bpf/build --target bpf -j"$(nproc)"
 
 ```bash
 rm -rf /tmp/nodrop_bpf && mkdir -p /tmp/nodrop_bpf
-timeout 10 /root/nodrop_bpf/build/nodrop --live --duration-sec 5 --format text
+timeout 10 /root/nodrop_bpf/build/nodrop --live --duration-sec 5
 ```
 
 3. 从测试程序输出提取 tid，检查对应日志：

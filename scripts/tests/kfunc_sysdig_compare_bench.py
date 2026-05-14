@@ -387,8 +387,6 @@ def run_hybrid(args, run_idx, workload):
         "start",
         "--mode",
         "global",
-        "--hybrid-threadlet-full",
-        "1",
         "--nodrop-bin",
         str(args.nodrop_bin),
         "--stats-file",
@@ -460,10 +458,6 @@ def run_hybrid_direct(args, run_idx, workload):
         "--live",
         "--duration-sec",
         str(args.capture_sec),
-        "--format",
-        "text",
-        "--hybrid-threadlet-full-enable",
-        "1",
     ]
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     time.sleep(1.0)

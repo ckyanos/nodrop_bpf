@@ -25,10 +25,6 @@ static __always_inline int nod_bpf_unshare_emit(long ret)
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_UNSHARE) < 0) {
 		nod_bpf_count_dropped();

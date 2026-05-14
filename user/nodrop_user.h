@@ -7,14 +7,10 @@
 
 #include "../include/nodrop_bpf/shared_defs.h"
 
-#define NOD_PROTECTED_SET_MAX NOD_BPF_PROTECTED_SET_MAX
-
 struct nod_filter_config {
 	uint32_t pid;
 	uint32_t tid;
 	uint32_t uid;
-	uint32_t protected_pid;
-	uint32_t protected_tid;
 	char comm[NOD_BPF_COMM_LEN];
 };
 
@@ -29,22 +25,7 @@ struct nod_runtime_config {
 	uint32_t tid;
 	uint32_t uid;
 	char comm[NOD_BPF_COMM_LEN];
-	uint32_t protected_pids[NOD_PROTECTED_SET_MAX];
-	uint32_t protected_tids[NOD_PROTECTED_SET_MAX];
-	size_t protected_pid_count;
-	size_t protected_tid_count;
 	uint32_t data_snaplen;
-	uint32_t drop_policy;
-	uint32_t thread_isolation_enable;
-	uint32_t thread_budget_events;
-	uint32_t thread_reserved_events;
-	uint32_t thread_bucket_count;
-	uint32_t thread_bucket_budget_events;
-	uint32_t isolation_channels;
-	uint32_t strict_thread_isolation_enable;
-	uint32_t nodrop_bpf_threadlet_enable;
-	uint32_t thread_window_ms;
-	uint32_t thread_sync_interval_ms;
 	uint32_t thread_ring_size_mb;
 	uint32_t duration_sec;
 	uint32_t stats_interval_sec;

@@ -19,10 +19,6 @@ int BPF_PROG(tail_exit_sys_copy_file_range, struct pt_regs *regs, long ret)
 		return 0;
 	}
 	nod_bpf_count_seen();
-	if(!nod_bpf_thread_budget_allow_event(NODE_SYSCALL_COPY_FILE_RANGE)) {
-		nod_bpf_count_isolated();
-		return 0;
-	}
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, NODE_SYSCALL_COPY_FILE_RANGE) < 0) {
 		nod_bpf_count_dropped();

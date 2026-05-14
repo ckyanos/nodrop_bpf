@@ -67,7 +67,7 @@ run_mode()
 	local status_json
 	local enabled
 	local kfunc_ready
-	local hybrid_full_gate
+	local nodrop_bpf_gate
 
 	nodrop_pid=""
 	target_pid=""
@@ -99,7 +99,6 @@ run_mode()
 		--pid "${target_pid}" \
 		--uid "${TARGET_UID}" \
 		--duration-sec 0 \
-		--hybrid-threadlet-full-enable 1 \
 		--stats-interval-sec 0 \
 		>"${nodrop_log}" 2>&1 &
 	nodrop_pid=$!
@@ -112,10 +111,10 @@ run_mode()
 		status_json="$("${CTL_BIN}" status --json || true)"
 		enabled="$(json_num enabled "${status_json}")"
 		kfunc_ready="$(json_num kfunc_ready "${status_json}")"
-		hybrid_full_gate="$(json_num hybrid_full_gate "${status_json}")"
+		nodrop_bpf_gate="$(json_num nodrop_bpf_gate "${status_json}")"
 		if [[ "${enabled:-0}" -eq 1 &&
 		      "${kfunc_ready:-0}" -eq 1 &&
-		      "${hybrid_full_gate:-0}" -eq 1 ]]; then
+		      "${nodrop_bpf_gate:-0}" -eq 1 ]]; then
 			break
 		fi
 		sleep 0.1
@@ -126,7 +125,7 @@ run_mode()
 		fail "nodrop did not enable before ${mode} target resume"
 	[[ "$(json_num kfunc_ready "${status_json}")" == "1" ]] ||
 		fail "kfunc path is not ready before ${mode} target resume"
-	[[ "$(json_num hybrid_full_gate "${status_json}")" == "1" ]] ||
+	[[ "$(json_num nodrop_bpf_gate "${status_json}")" == "1" ]] ||
 		fail "hybrid full gate is not ready before ${mode} target resume"
 
 	kill -CONT "${target_pid}"

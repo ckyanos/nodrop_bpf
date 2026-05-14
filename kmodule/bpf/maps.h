@@ -96,18 +96,6 @@ struct nod_bpf_misc_args {
 	unsigned long long ptr2;
 };
 
-struct nod_bpf_thread_budget {
-	uint64_t window_start_ns;
-	uint32_t used_normal;
-	uint32_t used_critical;
-	uint32_t reserved;
-};
-
-struct nod_bpf_bucket_budget {
-	uint64_t window_start_ns;
-	uint32_t used;
-};
-
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
 	__uint(max_entries, 1);
@@ -191,33 +179,5 @@ struct {
 	__type(key, uint32_t);
 	__type(value, struct nod_bpf_misc_args);
 } inflight_misc SEC(".maps");
-
-struct {
-	__uint(type, BPF_MAP_TYPE_LRU_HASH);
-	__uint(max_entries, 131072);
-	__type(key, uint32_t);
-	__type(value, struct nod_bpf_thread_budget);
-} thread_budget SEC(".maps");
-
-struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, NOD_BPF_MAX_THREAD_BUCKETS);
-	__type(key, uint32_t);
-	__type(value, struct nod_bpf_bucket_budget);
-} bucket_budget SEC(".maps");
-
-struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, NOD_BPF_PROTECTED_SET_MAX);
-	__type(key, uint32_t);
-	__type(value, uint8_t);
-} protected_tid_set SEC(".maps");
-
-struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, NOD_BPF_PROTECTED_SET_MAX);
-	__type(key, uint32_t);
-	__type(value, uint8_t);
-} protected_pid_set SEC(".maps");
 
 #endif

@@ -372,16 +372,10 @@ class UnifiedBench:
         cmd = [
             str(self.nodrop_ebpf_bin),
             "--live",
-            "--drop-policy",
-            "prefer-detail",
             "--data-snaplen",
             "80",
-            "--output",
-            str(self.out_dir),
             "--duration-sec",
             "0",
-            "--thread-sync-interval-ms",
-            str(self.args.thread_sync_interval_ms),
             "--thread-ring-size-mb",
             str(self.args.thread_ring_size_mb),
         ]
@@ -393,37 +387,15 @@ class UnifiedBench:
                 str(stats_path),
             ]
         if mode == "noiso":
-            cmd += [
-                "--thread-isolation-enable",
-                "0",
-                "--strict-thread-isolation-enable",
-                "0",
-                "--hybrid-threadlet-full-enable",
-                "0",
-            ]
+            pass
         elif mode == "iso":
-            cmd += [
-                "--thread-isolation-enable",
-                "1",
-                "--strict-thread-isolation-enable",
-                "0",
-                "--hybrid-threadlet-full-enable",
-                "0",
-            ]
+            pass
         elif mode == "strict":
             if target_pid is None:
                 raise RuntimeError("strict mode requires target pid")
             cmd += [
                 "--pid",
                 str(target_pid),
-                "--thread-isolation-enable",
-                "1",
-                "--strict-thread-isolation-enable",
-                "1",
-                "--hybrid-threadlet-full-enable",
-                "0",
-                "--isolation-channels",
-                "8",
             ]
         else:
             raise RuntimeError(f"unsupported nodrop eBPF mode: {mode}")
@@ -723,7 +695,7 @@ class UnifiedBench:
             "active_threads",
             "collector_alive",
             "threadlet_active_threads",
-            "hybrid_full_gate",
+            "nodrop_bpf_gate",
             "kfunc_ready",
             "threadlet_ready",
             "dual_write_detected",
@@ -789,14 +761,8 @@ class UnifiedBench:
             "start",
             "--mode",
             "global" if mode == "hybrid_global" else "targeted",
-            "--hybrid-threadlet-full",
-            "1",
             "--ring-size-mb",
             str(self.args.thread_ring_size_mb),
-            "--max-channels",
-            str(self.args.hybrid_max_channels),
-            "--thread-sync-interval-ms",
-            str(self.args.thread_sync_interval_ms),
             "--state-file",
             str(state_path),
             "--stats-file",
@@ -824,17 +790,17 @@ class UnifiedBench:
             gate = self._parse_hybrid_status_json(status_proc.stdout or "")
             if not gate:
                 gate = self._parse_hybrid_status_json((status_proc.stdout or "") + "\n" + (status_proc.stderr or ""))
-            if int(gate.get("hybrid_full_gate", 0.0)) == 1 and int(gate.get("collector_alive", 0.0)) == 1:
+            if int(gate.get("nodrop_bpf_gate", 0.0)) == 1 and int(gate.get("collector_alive", 0.0)) == 1:
                 ok = True
                 break
         if not ok:
-            if int(gate.get("hybrid_full_gate", 0.0)) != 1:
+            if int(gate.get("nodrop_bpf_gate", 0.0)) != 1:
                 raise RuntimeError(
-                    f"hybrid_full_gate check failed: "
+                    f"nodrop_bpf_gate check failed: "
                     f"kfunc_ready={int(gate.get('kfunc_ready', 0.0))} "
                     f"threadlet_ready={int(gate.get('threadlet_ready', 0.0))} "
                     f"dual_write_detected={int(gate.get('dual_write_detected', 0.0))} "
-                    f"hybrid_full_gate={int(gate.get('hybrid_full_gate', 0.0))}"
+                    f"nodrop_bpf_gate={int(gate.get('nodrop_bpf_gate', 0.0))}"
                 )
             raise RuntimeError(
                 f"hybrid collector gate failed: collector_alive={int(gate.get('collector_alive', 0.0))}"
@@ -1366,9 +1332,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--iteration-name", default="single")
     p.add_argument("--baseline-summary", default="")
     p.add_argument("--min-free-gb", type=float, default=0.2)
-    p.add_argument("--thread-sync-interval-ms", type=int, default=100)
     p.add_argument("--thread-ring-size-mb", type=int, default=8)
-    p.add_argument("--hybrid-max-channels", type=int, default=8)
     p.add_argument(
         "--modes",
         default="",

@@ -36,10 +36,6 @@ static __always_inline int nod_bpf_getres_ids_emit(long ret)
 		nod_bpf_count_skipped();
 		return -1;
 	}
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
 	if(bpf_probe_read_user(&id0, sizeof(id0), (const void *)args->ptr0) < 0 ||
 	   bpf_probe_read_user(&id1, sizeof(id1), (const void *)args->ptr1) < 0 ||
 	   bpf_probe_read_user(&id2, sizeof(id2), (const void *)args->ptr2) < 0) {

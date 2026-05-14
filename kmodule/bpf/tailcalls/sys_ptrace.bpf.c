@@ -39,11 +39,6 @@ int BPF_PROG(tail_exit_sys_ptrace, struct pt_regs *regs, long ret)
 		return 0;
 	}
 
-	if(!nod_bpf_thread_budget_allow_event(args->event_type)) {
-		nod_bpf_count_isolated();
-		goto out;
-	}
-
 	scratch = nod_bpf_get_scratch();
 	if(!scratch || nod_bpf_builder_init(&builder, scratch, args->event_type) < 0) {
 		nod_bpf_count_dropped();

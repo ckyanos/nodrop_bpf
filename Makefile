@@ -3,14 +3,13 @@ SHELL := /bin/bash
 BUILD_DIR ?= build
 CMAKE ?= cmake
 
-.PHONY: bpf bpf_load bpf_verify bpf_bench bpf_unified_bench nodrop_kmod_cli nodrop_kmod_cli_install nodrop_kmod_cli_uninstall nodrop_bpf_ctl nodrop_bpf_ctl_install nodrop_bpf_ctl_uninstall nodrop_bpf_install nodrop_bpf_uninstall load_bpf configure clean help
+.PHONY: bpf bpf_load bpf_verify bpf_unified_bench nodrop_kmod_cli nodrop_kmod_cli_install nodrop_kmod_cli_uninstall nodrop_bpf_ctl nodrop_bpf_ctl_install nodrop_bpf_ctl_uninstall nodrop_bpf_install nodrop_bpf_uninstall load_bpf configure clean help
 
 help:
 	@echo "Targets:"
 	@echo "  make bpf       - configure (if needed) and build eBPF binaries"
 	@echo "  make bpf_load  - run nodrop in short --live self mode"
 	@echo "  make bpf_verify - build + live smoke + log generation check"
-	@echo "  make bpf_bench - run super-producer benchmark matrix"
 	@echo "  make bpf_unified_bench - run unified 4-collector x 3-workload benchmark"
 	@echo "  make nodrop_kmod_cli - build ioctl CLI (nodrop_kmod_ctl)"
 	@echo "  make nodrop_kmod_cli_install - install /usr/bin/nodrop_kmod_ctl"
@@ -33,9 +32,6 @@ bpf_load: configure
 
 bpf_verify:
 	@BUILD_DIR=$(BUILD_DIR) ./scripts/tests/bpf_runtime_smoke.sh
-
-bpf_bench:
-	@BUILD_DIR=$(BUILD_DIR) ./scripts/tests/bpf_drop_policy_bench.sh
 
 bpf_unified_bench:
 	@python3 ./scripts/tests/unified_capture_bench.py --build-dir $(BUILD_DIR)
