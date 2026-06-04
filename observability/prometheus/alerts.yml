@@ -1,0 +1,47 @@
+groups:
+  - name: nodrop-bpf
+    rules:
+      - alert: NoDropBpfDropDetected
+        expr: increase(nodrop_bpf_dropped_total[1m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: NoDrop BPF dropped events
+          description: NoDrop BPF reported event drops in the last minute.
+
+      - alert: NoDropBpfGateDown
+        expr: nodrop_bpf_enabled == 1 and nodrop_bpf_gate == 0
+        for: 30s
+        labels:
+          severity: critical
+        annotations:
+          summary: NoDrop BPF gate is down
+          description: NoDrop BPF is enabled but kfunc/threadlet gate is not ready.
+
+      - alert: NoDropBpfCollectorDead
+        expr: nodrop_bpf_enabled == 1 and nodrop_bpf_collector_alive == 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: NoDrop BPF collector is not alive
+          description: Runtime is enabled but the userspace collector is not alive.
+
+      - alert: NoDropBpfInvariantViolation
+        expr: nodrop_bpf_invariant_violation != 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: NoDrop BPF invariant violation
+          description: NoDrop BPF runtime reported an invariant violation.
+
+      - alert: NoDropBpfNoEvents
+        expr: nodrop_bpf_enabled == 1 and increase(nodrop_bpf_seen_total[5m]) == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: NoDrop BPF has no incoming events
+          description: NoDrop BPF is enabled but no events were seen for five minutes.

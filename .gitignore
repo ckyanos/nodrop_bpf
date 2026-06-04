@@ -8,13 +8,14 @@ dump.rdb
 .vscode/
 .idea/
 .gdb_history/
+__pycache__/
+*.pyc
 *build*
 nginx_/
 nginx-*/
 wrk_/
 redis_/
 memtier_/
-docs/archive/
 redis-*/
 httpd_/
 httpd-*/
@@ -30,3 +31,7 @@ bench/
 results*
 postmark.pmrc
 compact_seen_compare.csv
+
+docs/archive/
+docs/development/
+CLAUDE.md

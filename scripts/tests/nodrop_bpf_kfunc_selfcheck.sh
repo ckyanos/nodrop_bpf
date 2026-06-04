@@ -48,7 +48,7 @@ lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
 if command -v bpftool >/dev/null 2>&1; then
 	for fn in nod_bpf_event_begin nod_bpf_event_append_param nod_bpf_event_commit nod_bpf_event_abort; do
 		bpftool btf dump file /sys/kernel/btf/nodrop_bpf format raw |
-			awk -v fn="${fn}" "$0 ~ \"FUNC '\\''\" fn \"'\\''\" { found = 1 } END { exit found ? 0 : 1 }" ||
+			grep -Fq "FUNC '${fn}'" ||
 			fail "module BTF does not expose ${fn}"
 	done
 fi

@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
+TARGET_UID="${TARGET_UID:-1000}"
+DURATION_SEC="${DURATION_SEC:-12}"
+NODROP_BPF_MAINTENANCE_WINDOW="${NODROP_BPF_MAINTENANCE_WINDOW:-0}"
+PROMETHEUS_URL="${PROMETHEUS_URL:-http://localhost:9090}"
+
+fail() {
+  echo "FAIL: $*" >&2
+  exit 1
+}
+
+json_num() {
+  local key="$1"
+  local input="$2"
+  printf '%s\n' "$input" |
+    sed -n "s/.*\"${key}\":\\([0-9][0-9]*\\).*/\\1/p" |
+    head -n1
+}
+
+parse_final_stats() {
+  local nodrop_log="$1"
+  python3 - "$nodrop_log" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+text = Path(sys.argv[1]).read_text(errors="replace")
+matches = re.findall(r"nodrop-final stats ([^\n]+)", text)
+if not matches:
+    print(f"FAIL: missing nodrop-final stats in {sys.argv[1]}", file=sys.stderr)
+    raise SystemExit(1)
+stats = {}
+for part in matches[-1].split():
+    if "=" in part:
+        key, value = part.split("=", 1)
+        if value.isdigit():
+            stats[key] = int(value)
+seen = stats.get("seen", 0)
+emitted = stats.get("emitted", 0)
+dropped = stats.get("dropped", -1)
+drop_build_fail = stats.get("drop_build_fail", 0)
+if seen <= 0:
+    print(f"FAIL: seen did not grow: {matches[-1]}", file=sys.stderr)
+    raise SystemExit(1)
+if emitted <= 0:
+    print(f"FAIL: emitted did not grow: {matches[-1]}", file=sys.stderr)
+    raise SystemExit(1)
+if dropped != 0:
+    print(f"FAIL: dropped is not zero: {matches[-1]}", file=sys.stderr)
+    raise SystemExit(1)
+if drop_build_fail != 0:
+    print(f"FAIL: drop_build_fail is not zero: {matches[-1]}", file=sys.stderr)
+    raise SystemExit(1)
+print(f"OK: runtime smoke final stats {matches[-1]}")
+PY
+}
+
+prometheus_query_value() {
+  local query="$1"
+  python3 - "$PROMETHEUS_URL" "$query" <<'PY'
+import json
+import sys
+import urllib.parse
+import urllib.request
+
+base, query = sys.argv[1], sys.argv[2]
+url = base.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode({"query": query})
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with opener.open(url, timeout=5) as response:
+    data = json.load(response)
+if data.get("status") != "success":
+    print(f"FAIL: Prometheus query failed: {query}", file=sys.stderr)
+    raise SystemExit(1)
+result = data.get("data", {}).get("result", [])
+if not result:
+    print("0")
+else:
+    print(result[0].get("value", [None, "0"])[1])
+PY
+}
+
+require_prometheus_runtime_sample() {
+  local seen emitted dropped
+  # Wait one scrape interval so the just-finished workload is visible to the dashboard data source.
+  sleep 6
+  seen="$(prometheus_query_value 'max_over_time(nodrop_bpf_seen_total[30s])')"
+  emitted="$(prometheus_query_value 'max_over_time(nodrop_bpf_emitted_total[30s])')"
+  dropped="$(prometheus_query_value 'max_over_time(nodrop_bpf_dropped_total[30s])')"
+  python3 - "$seen" "$emitted" "$dropped" <<'PY'
+import sys
+
+seen, emitted, dropped = (float(v) for v in sys.argv[1:4])
+if seen <= 0:
+    print(f"FAIL: Prometheus did not observe seen growth in the last 30s: {seen}", file=sys.stderr)
+    raise SystemExit(1)
+if emitted <= 0:
+    print(f"FAIL: Prometheus did not observe emitted growth in the last 30s: {emitted}", file=sys.stderr)
+    raise SystemExit(1)
+if dropped != 0:
+    print(f"FAIL: Prometheus observed dropped events in the last 30s: {dropped}", file=sys.stderr)
+    raise SystemExit(1)
+print(f"OK: Prometheus runtime sample seen={seen:g} emitted={emitted:g} dropped={dropped:g}")
+PY
+}
+
+cd "${ROOT_DIR}"
+
+[[ "$(id -u)" -eq 0 ]] || fail "run as root; runtime acceptance loads/starts NoDrop BPF"
+command -v docker >/dev/null 2>&1 || fail "docker is required"
+command -v nodrop_bpf >/dev/null 2>&1 || fail "nodrop_bpf is required"
+
+if lsmod | awk '{print $1}' | grep -qx nodrop_hybrid; then
+  fail "nodrop_hybrid is loaded; refusing to alter module state"
+fi
+
+cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)"
+cmake --build "${BUILD_DIR}" --target install_nodrop_bpf -j"$(nproc)"
+
+if lsmod | awk '{print $1}' | grep -qx nodrop_bpf; then
+  if [[ ! -s /sys/kernel/btf/nodrop_bpf ]]; then
+    if [[ "${NODROP_BPF_MAINTENANCE_WINDOW}" != "1" ]]; then
+      fail "nodrop_bpf is loaded but /sys/kernel/btf/nodrop_bpf is missing; rerun with NODROP_BPF_MAINTENANCE_WINDOW=1 to reload"
+    fi
+    nodrop_bpf stop || true
+    rmmod nodrop_bpf
+    nodrop_bpf load
+  fi
+else
+  nodrop_bpf load
+fi
+
+[[ -s /sys/kernel/btf/nodrop_bpf ]] || fail "/sys/kernel/btf/nodrop_bpf is missing or empty after load"
+scripts/tests/nodrop_bpf_kfunc_selfcheck.sh
+
+docker compose -f observability/docker-compose.yml up -d
+observability/check_observability_demo.sh
+
+before_json="$(nodrop_bpf status --json || true)"
+before_seen="$(json_num seen "${before_json}")"
+before_emitted="$(json_num emitted "${before_json}")"
+before_dropped="$(json_num dropped "${before_json}")"
+before_seen="${before_seen:-0}"
+before_emitted="${before_emitted:-0}"
+before_dropped="${before_dropped:-0}"
+
+smoke_output="$(
+  BUILD_DIR="${BUILD_DIR}" \
+  TARGET_UID="${TARGET_UID}" \
+  DURATION_SEC="${DURATION_SEC}" \
+  NODROP_BPF_ALLOW_MODULE_RELOAD=0 \
+  scripts/tests/nodrop_bpf_strict_helloworld_buf_smoke.sh
+)"
+printf '%s\n' "${smoke_output}"
+
+nodrop_log="$(printf '%s\n' "${smoke_output}" | sed -n 's/^nodrop_log=//p' | tail -n1)"
+[[ -n "${nodrop_log}" && -f "${nodrop_log}" ]] || fail "strict smoke did not report a readable nodrop_log"
+parse_final_stats "${nodrop_log}"
+require_prometheus_runtime_sample
+
+after_json="$(nodrop_bpf status --json || true)"
+after_seen="$(json_num seen "${after_json}")"
+after_emitted="$(json_num emitted "${after_json}")"
+after_dropped="$(json_num dropped "${after_json}")"
+after_seen="${after_seen:-0}"
+after_emitted="${after_emitted:-0}"
+after_dropped="${after_dropped:-0}"
+
+if (( after_seen < before_seen || after_emitted < before_emitted || after_dropped < before_dropped )); then
+  echo "WARN: status counters decreased across smoke; using nodrop-final stats as smoke evidence" >&2
+else
+  echo "OK: status counters before seen=${before_seen} emitted=${before_emitted} dropped=${before_dropped}"
+  echo "OK: status counters after seen=${after_seen} emitted=${after_emitted} dropped=${after_dropped}"
+fi
+
+observability/check_observability_demo.sh
+echo "PASS: NoDrop BPF observability runtime acceptance passed"

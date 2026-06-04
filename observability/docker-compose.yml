@@ -1,0 +1,49 @@
+services:
+  nodrop-bpf-exporter:
+    image: python:3.12-slim
+    container_name: nodrop-bpf-exporter
+    pid: host
+    privileged: true
+    command:
+      - python
+      - /opt/nodrop/observability/exporter/nodrop_bpf_exporter.py
+      - --addr
+      - 0.0.0.0
+      - --port
+      - "9108"
+      - --status-cmd
+      - /usr/bin/nodrop_bpf status --json
+    ports:
+      - "9108:9108"
+    volumes:
+      - ..:/opt/nodrop:ro
+      - /usr/bin/nodrop_bpf:/usr/bin/nodrop_bpf:ro
+      - /usr/bin/nodrop_bpf_ctl:/usr/bin/nodrop_bpf_ctl:ro
+      - /usr/bin/nodrop_bpf_collector:/usr/bin/nodrop_bpf_collector:ro
+      - /usr/lib/nodrop_bpf:/usr/lib/nodrop_bpf:ro
+      - /tmp/nodrop_bpf:/tmp/nodrop_bpf:ro
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: nodrop-bpf-prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --web.enable-lifecycle
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: nodrop-bpf-grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
