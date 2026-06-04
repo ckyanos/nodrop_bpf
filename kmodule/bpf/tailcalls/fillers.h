@@ -5886,6 +5886,7 @@ static __always_inline int nod_bpf_emit_net_zero_arg_event(struct nod_bpf_scratc
 	rc = nod_bpf_event_commit();
 	if(rc == 0) {
 		nod_bpf_count_emitted();
+		nod_bpf_resource_note_event(sizeof(struct nod_event_hdr), event_type);
 		return 0;
 	}
 	nod_bpf_event_abort(event_type);

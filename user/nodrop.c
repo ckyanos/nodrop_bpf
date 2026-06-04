@@ -41,12 +41,31 @@ static bool nod_prog_is_tail_filler(const char *name)
 		strncmp(name, "tail_exit_", strlen("tail_exit_")) == 0);
 }
 
+static bool nod_prog_is_resource_sensing(const char *name)
+{
+	return name &&
+	       (strcmp(name, "handle_sched_switch") == 0 ||
+		strcmp(name, "handle_sched_wakeup") == 0 ||
+		strcmp(name, "handle_sched_wakeup_new") == 0);
+}
+
 static void disable_tail_filler_autoattach(struct nodrop_bpf *skel)
 {
 	struct bpf_program *prog;
 
 	bpf_object__for_each_program(prog, skel->obj) {
 		if(nod_prog_is_tail_filler(bpf_program__name(prog))) {
+			bpf_program__set_autoattach(prog, false);
+		}
+	}
+}
+
+static void disable_resource_sensing_autoattach(struct nodrop_bpf *skel)
+{
+	struct bpf_program *prog;
+
+	bpf_object__for_each_program(prog, skel->obj) {
+		if(nod_prog_is_resource_sensing(bpf_program__name(prog))) {
 			bpf_program__set_autoattach(prog, false);
 		}
 	}
@@ -289,6 +308,7 @@ static void print_usage(const char *prog)
 		"  --tid N            trace only target tid\n"
 		"  --uid N            trace only target uid (default 1000, matching nodrop-kmod NOD_TEST)\n"
 		"  --data-snaplen N   max bytes captured for data params (0..80)\n"
+		"  --resource-aware   enable eBPF sensing hints for threadlet flush policy\n"
 		"  --nodrop-bpf-ioctl PATH        nodrop_bpf control/status ioctl path (default /proc/nodrop_bpf)\n"
 		"  --thread-ring-size-mb N   accepted for config compatibility (power-of-two, default 8)\n"
 		"  --duration-sec N   auto-stop after N seconds (0 means no limit)\n"
@@ -360,6 +380,8 @@ int main(int argc, char **argv)
 					NOD_BPF_MAX_DATA_SNAPLEN);
 				return 2;
 			}
+		} else if(strcmp(argv[i], "--resource-aware") == 0) {
+			runtime.resource_aware = true;
 		} else if(strcmp(argv[i], "--nodrop-bpf-ioctl") == 0) {
 			if(i + 1 >= argc) {
 				fprintf(stderr, "missing value for --nodrop-bpf-ioctl\n");
@@ -443,6 +465,9 @@ int main(int argc, char **argv)
 		goto cleanup;
 	}
 	disable_tail_filler_autoattach(skel);
+	if(!runtime.resource_aware) {
+		disable_resource_sensing_autoattach(skel);
+	}
 
 	filter = resolve_filter_config(&runtime);
 
@@ -451,6 +476,7 @@ int main(int argc, char **argv)
 	skel->rodata->target_uid = filter.uid;
 	memcpy((void *)skel->rodata->target_comm, filter.comm, sizeof(skel->rodata->target_comm));
 	skel->rodata->data_snaplen = runtime.data_snaplen;
+	skel->rodata->resource_aware = runtime.resource_aware ? 1U : 0U;
 
 	err = nodrop_bpf__load(skel);
 	if(err) {
@@ -480,13 +506,14 @@ int main(int argc, char **argv)
 
 	(void)clock_gettime(CLOCK_MONOTONIC, &started_at);
 	last_stats_at = started_at;
-	printf("nodrop eBPF framework running, pid filter=%u comm filter=%s tid filter=%u uid filter=%u snaplen=%u thread-ring-mb=%u\n",
+	printf("nodrop eBPF framework running, pid filter=%u comm filter=%s tid filter=%u uid filter=%u snaplen=%u thread-ring-mb=%u resource-aware=%u\n",
 	       filter.pid,
 	       filter.comm[0] ? filter.comm : "<none>",
 	       filter.tid,
 	       filter.uid,
 	       runtime.data_snaplen,
-	       runtime.thread_ring_size_mb);
+	       runtime.thread_ring_size_mb,
+	       runtime.resource_aware ? 1U : 0U);
 	fprintf(stderr, "nodrop-bpf-threadlet=1\n");
 
 	while(!g_stop) {

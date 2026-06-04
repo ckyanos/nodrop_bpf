@@ -18,6 +18,7 @@ const volatile uint32_t target_tid = NOD_BPF_BOOTSTRAP_PID_UNSET;
 const volatile uint32_t target_uid = NOD_BPF_BOOTSTRAP_UID_UNSET;
 const volatile char target_comm[NOD_BPF_COMM_LEN] = {};
 const volatile uint32_t data_snaplen = NOD_BPF_DEFAULT_DATA_SNAPLEN;
+const volatile uint32_t resource_aware = 0;
 
 static __always_inline void nod_bpf_cleanup_autofill_state(struct nod_bpf_syscall_dispatch *dispatch)
 {
@@ -108,6 +109,7 @@ int BPF_PROG(handle_sys_enter, struct pt_regs *regs, long id)
 	uint8_t armed = 1;
 
 	bpf_map_update_elem(&nodrop_bpf_armed_tids, &tid, &armed, BPF_ANY);
+	nod_bpf_resource_enter();
 
 	args->unused = 0;
 	args->id = id;
@@ -164,6 +166,33 @@ int BPF_PROG(handle_sys_exit, struct pt_regs *regs, long ret)
 	}
 	bpf_tail_call(ctx, &sys_exit_filler_tail_table, dispatch.filler);
 	nod_bpf_count_tail_call_miss();
+	return 0;
+}
+
+SEC("tp_btf/sched_switch")
+int BPF_PROG(handle_sched_switch,
+	     bool preempt,
+	     struct task_struct *prev,
+	     struct task_struct *next,
+	     unsigned int prev_state)
+{
+	(void)preempt;
+	(void)prev_state;
+	nod_bpf_resource_note_sched_switch(prev, next);
+	return 0;
+}
+
+SEC("tp_btf/sched_wakeup")
+int BPF_PROG(handle_sched_wakeup, struct task_struct *task)
+{
+	nod_bpf_resource_note_sched_wakeup(task);
+	return 0;
+}
+
+SEC("tp_btf/sched_wakeup_new")
+int BPF_PROG(handle_sched_wakeup_new, struct task_struct *task)
+{
+	nod_bpf_resource_note_sched_wakeup(task);
 	return 0;
 }
 

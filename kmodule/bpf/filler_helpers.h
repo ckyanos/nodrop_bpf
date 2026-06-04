@@ -5,15 +5,51 @@
 #include "event_table.h"
 #include "types.h"
 #include "nodrop_bpf_kfunc.h"
+#include "resource_sensing.h"
 
 struct nod_bpf_event_builder {
 	unsigned char *payload;
 	unsigned int curarg;
 	unsigned int nargs;
 	unsigned int capacity;
+	unsigned int event_bytes;
 	unsigned short event_type;
 	unsigned long long flags;
 };
+
+static __always_inline unsigned int nod_bpf_builder_scalar_len(unsigned short param_type)
+{
+	switch(param_type) {
+	case PT_FLAGS8:
+	case PT_UINT8:
+	case PT_SIGTYPE:
+	case PT_INT8:
+		return sizeof(uint8_t);
+	case PT_FLAGS16:
+	case PT_UINT16:
+	case PT_SYSCALLID:
+	case PT_INT16:
+		return sizeof(uint16_t);
+	case PT_FLAGS32:
+	case PT_UINT32:
+	case PT_MODE:
+	case PT_UID:
+	case PT_GID:
+	case PT_SIGSET:
+	case PT_INT32:
+		return sizeof(uint32_t);
+	case PT_RELTIME:
+	case PT_ABSTIME:
+	case PT_UINT64:
+	case PT_INT64:
+	case PT_ERRNO:
+	case PT_FD:
+	case PT_PID:
+		return sizeof(uint64_t);
+	default:
+		return sizeof(uint64_t);
+	}
+}
 
 static __always_inline void nod_bpf_count_drop_build_fail_event(unsigned short event_type)
 {
@@ -44,6 +80,7 @@ static __always_inline int nod_bpf_builder_init(struct nod_bpf_event_builder *bu
 	builder->curarg = 0;
 	builder->nargs = nargs;
 	builder->capacity = NOD_BPF_MAX_PATH;
+	builder->event_bytes = sizeof(struct nod_event_hdr) + nargs * sizeof(uint16_t);
 	builder->event_type = event_type;
 	builder->flags = (event_type == NODE_SYSCALL_EXIT ||
 			  event_type == NODE_SYSCALL_EXIT_GROUP) ?
@@ -114,6 +151,7 @@ static __always_inline int nod_bpf_builder_append(struct nod_bpf_event_builder *
 		nod_bpf_builder_abort(builder);
 		return -1;
 	}
+	builder->event_bytes += len;
 	builder->curarg = idx + 1;
 	return 0;
 #else
@@ -142,6 +180,8 @@ static __noinline int nod_bpf_builder_push_scalar(struct nod_bpf_event_builder *
 		nod_bpf_builder_abort(builder);
 		return -1;
 	}
+	builder->event_bytes += nod_bpf_builder_scalar_len(
+		nod_bpf_event_param_type(builder->event_type, idx));
 	idx &= (NOD_BPF_MAX_EVENT_PARAMS - 1);
 	rc = nod_bpf_event_append_scalar((unsigned short)idx, value);
 	if(rc != 0) {
@@ -373,6 +413,7 @@ static __always_inline int nod_bpf_builder_emit(struct nod_bpf_event_builder *bu
 		return -1;
 	}
 	nod_bpf_count_emitted();
+	nod_bpf_resource_note_event(builder->event_bytes, builder->event_type);
 	return 0;
 #else
 	(void)builder;

@@ -501,6 +501,7 @@ struct nod_bpf_rodata {
 	unsigned int target_tid;
 	unsigned int target_uid;
 	unsigned int data_snaplen;
+	unsigned int resource_aware;
 };
 
 #endif

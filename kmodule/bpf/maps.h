@@ -39,6 +39,33 @@ struct nod_bpf_scratch {
 	unsigned char data[NOD_BPF_MAX_EVENT_SIZE];
 };
 
+struct nod_bpf_resource_state {
+	uint64_t enter_ns;
+	uint64_t window_start_ns;
+	uint64_t last_hint_ns;
+	uint64_t last_sched_hint_ns;
+	uint64_t last_stall_hint_ns;
+	uint64_t event_count;
+	uint64_t event_bytes;
+	uint64_t cgroup_id;
+	uint64_t sched_oncpu_start_ns;
+	uint64_t sched_last_switch_out_ns;
+	uint64_t sched_wakeup_ns;
+	uint64_t oncpu_ns;
+	uint64_t offcpu_ns;
+	uint64_t runqueue_latency_ns;
+	uint64_t stall_max_latency_ns;
+	uint32_t last_cpu;
+	uint32_t migration_count;
+	uint32_t sched_switch_count;
+	uint32_t sched_wakeup_count;
+	uint32_t stall_count;
+	uint8_t pressure_level;
+	uint8_t window_seq;
+	uint8_t stall_family;
+	uint8_t stall_seq;
+};
+
 struct nod_bpf_open_args {
 	unsigned short event_type;
 	int dirfd;
@@ -136,6 +163,13 @@ struct {
 	__type(key, uint32_t);
 	__type(value, uint8_t);
 } nodrop_bpf_armed_tids SEC(".maps");
+
+struct {
+	__uint(type, BPF_MAP_TYPE_LRU_HASH);
+	__uint(max_entries, 16384);
+	__type(key, uint32_t);
+	__type(value, struct nod_bpf_resource_state);
+} resource_state SEC(".maps");
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);

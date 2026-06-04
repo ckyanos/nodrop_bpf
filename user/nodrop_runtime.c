@@ -36,6 +36,7 @@ int enable_nodrop_bpf_threadlet_runtime(const struct nod_runtime_config *runtime
 		   (filter->pid == NOD_BPF_BOOTSTRAP_PID_UNSET ? NODROP_BPF_MODE_GLOBAL
 							       : NODROP_BPF_MODE_TARGETED);
 	req.target_pid = filter->pid == NOD_BPF_BOOTSTRAP_PID_UNSET ? 0 : filter->pid;
+	req.resource_aware = runtime->resource_aware ? 1U : 0U;
 	snprintf(req.target_comm, sizeof(req.target_comm), "%s", filter->comm);
 	req.ring_size_mb = runtime->thread_ring_size_mb;
 	snprintf(req.bpffs_dir, sizeof(req.bpffs_dir), "%s", "/sys/fs/bpf/nodrop_bpf");

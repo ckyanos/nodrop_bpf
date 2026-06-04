@@ -15,6 +15,9 @@ BTF_ID_FLAGS(func, nod_bpf_event_append_param)
 BTF_ID_FLAGS(func, nod_bpf_event_append_scalar)
 BTF_ID_FLAGS(func, nod_bpf_event_commit)
 BTF_ID_FLAGS(func, nod_bpf_event_abort)
+BTF_ID_FLAGS(func, nod_bpf_resource_hint)
+BTF_ID_FLAGS(func, nod_bpf_resource_sched_hint)
+BTF_ID_FLAGS(func, nod_bpf_resource_stall_hint)
 BTF_SET8_END(kfunc_ids)
 
 static const struct btf_kfunc_id_set kfunc_set = {
@@ -62,3 +65,26 @@ __bpf_kfunc int nod_bpf_event_abort(u32 reason)
 	return threadlet_event_abort(reason);
 }
 EXPORT_SYMBOL_GPL(nod_bpf_event_abort);
+
+__bpf_kfunc int nod_bpf_resource_hint(u32 tid, u64 cgroup_id, u64 rates, u64 meta)
+{
+	runtime_note_hint_generated();
+	return threadlet_resource_hint(tid, cgroup_id, rates, meta);
+}
+EXPORT_SYMBOL_GPL(nod_bpf_resource_hint);
+
+__bpf_kfunc int nod_bpf_resource_sched_hint(u32 tid, u64 oncpu_ns, u64 offcpu_ns,
+					    u64 meta)
+{
+	runtime_note_hint_generated();
+	return threadlet_resource_sched_hint(tid, oncpu_ns, offcpu_ns, meta);
+}
+EXPORT_SYMBOL_GPL(nod_bpf_resource_sched_hint);
+
+__bpf_kfunc int nod_bpf_resource_stall_hint(u32 tid, u32 family, u64 latency_ns,
+					    u64 meta)
+{
+	runtime_note_hint_generated();
+	return threadlet_resource_stall_hint(tid, family, latency_ns, meta);
+}
+EXPORT_SYMBOL_GPL(nod_bpf_resource_stall_hint);

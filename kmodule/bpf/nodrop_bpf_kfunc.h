@@ -20,6 +20,18 @@ extern int nod_bpf_event_append_scalar(unsigned short idx,
 				       long long value) __ksym __weak;
 extern int nod_bpf_event_commit(void) __ksym __weak;
 extern int nod_bpf_event_abort(unsigned int reason) __ksym __weak;
+extern int nod_bpf_resource_hint(unsigned int tid,
+				 unsigned long long cgroup_id,
+				 unsigned long long rates,
+				 unsigned long long meta) __ksym __weak;
+extern int nod_bpf_resource_sched_hint(unsigned int tid,
+				       unsigned long long oncpu_ns,
+				       unsigned long long offcpu_ns,
+				       unsigned long long meta) __ksym __weak;
+extern int nod_bpf_resource_stall_hint(unsigned int tid,
+				       unsigned int family,
+				       unsigned long long latency_ns,
+				       unsigned long long meta) __ksym __weak;
 #define NOD_BPF_HAVE_NODROP_BPF_KFUNC 1
 #endif
 

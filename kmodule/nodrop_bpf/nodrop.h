@@ -60,9 +60,11 @@ void proc_destroy(void);
 int runtime_enable(const struct nodrop_bpf_enable_req *req);
 int runtime_disable(void);
 int runtime_query(struct nodrop_bpf_status *status);
+void runtime_fill_resource_snapshot(struct nodrop_bpf_resource_snapshot_req *req);
 int runtime_start_recording(void);
 int runtime_stop_recording(void);
 bool runtime_is_recording(void);
+bool runtime_resource_aware_enabled(void);
 bool runtime_should_trace_task(const struct task_struct *task);
 bool runtime_should_trace_ids(nodrop_bpf_u32 tgid, nodrop_bpf_u32 tid);
 bool runtime_tracepoint_debug_enabled(void);
@@ -76,6 +78,21 @@ void runtime_note_skipped(void);
 void runtime_note_filtered(void);
 void runtime_set_active_threads(nodrop_bpf_u32 active_threads);
 void runtime_note_flush(enum nod_threadlet_flush_reason reason);
+void runtime_note_hint_generated(void);
+void runtime_note_hint_seen(void);
+void runtime_note_hint_dropped(void);
+void runtime_note_hint_applied(void);
+void runtime_note_hint_expired(void);
+void runtime_note_sched_hint_seen(void);
+void runtime_note_sched_hint_dropped(void);
+void runtime_note_stall_hint_seen(void);
+void runtime_note_stall_hint_dropped(void);
+void runtime_note_pressure_normal(void);
+void runtime_note_pressure_high(void);
+void runtime_resource_pressure_thread_inc(void);
+void runtime_resource_pressure_thread_dec(void);
+void runtime_note_resource_pressure_cgroup(void);
+void runtime_set_resource_watermark(nodrop_bpf_u64 bytes);
 void runtime_set_last_error(int err);
 void runtime_set_invariant_violation(bool violated);
 
@@ -98,6 +115,9 @@ int nod_bpf_event_append_param(u16 idx, u16 param_type,
 int nod_bpf_event_append_scalar(u16 idx, s64 value);
 int nod_bpf_event_commit(void);
 int nod_bpf_event_abort(u32 reason);
+int nod_bpf_resource_hint(u32 tid, u64 cgroup_id, u64 rates, u64 meta);
+int nod_bpf_resource_sched_hint(u32 tid, u64 oncpu_ns, u64 offcpu_ns, u64 meta);
+int nod_bpf_resource_stall_hint(u32 tid, u32 family, u64 latency_ns, u64 meta);
 
 // threadlet.c
 #define THREADLET_RAW_MAX_EVENT_SIZE 4096U
@@ -122,6 +142,18 @@ int threadlet_event_append_param(u16 idx, u16 param_type,
 int threadlet_event_append_scalar(u16 idx, s64 value);
 int threadlet_event_commit(void);
 int threadlet_event_abort(u32 reason);
+int threadlet_resource_hint(u32 tid, u64 cgroup_id, u64 rates, u64 meta);
+int threadlet_resource_sched_hint(u32 tid, u64 oncpu_ns, u64 offcpu_ns, u64 meta);
+int threadlet_resource_stall_hint(u32 tid, u32 family, u64 latency_ns, u64 meta);
+int threadlet_resource_snapshot(struct nodrop_bpf_resource_snapshot_entry *entries,
+				u32 max_entries,
+				u32 filter_tgid,
+				u32 filter_tid,
+				u32 *count,
+				u32 *total,
+				u32 *flags);
+void threadlet_expire_resource_states(void);
+void threadlet_reset_resource_states(void);
 bool threadlet_needs_flush_current(void);
 int threadlet_flush_current(struct pt_regs *regs);
 int threadlet_force_exit_flush_current(struct pt_regs *regs);

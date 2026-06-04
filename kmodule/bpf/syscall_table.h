@@ -24,6 +24,7 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 {
 	struct nodrop_bpf_syscall_event_row syscall_event = {};
 	long sid = syscall_id;
+	unsigned int idx;
 
 	if(!out) {
 		return false;
@@ -38,23 +39,31 @@ static __always_inline bool nod_bpf_lookup_syscall_dispatch(long syscall_id,
 	if(sid < 0 || sid >= NODROP_BPF_SYSCALL_TABLE_SIZE) {
 		return false;
 	}
+	idx = (unsigned int)sid;
+	if(idx >= NODROP_BPF_SYSCALL_TABLE_SIZE) {
+		return false;
+	}
+	/* The generated syscall table is 512 entries; the mask keeps the
+	 * verifier's table index bound stable across helper-heavy call sites.
+	 */
+	idx &= (NODROP_BPF_SYSCALL_TABLE_SIZE - 1);
 
 #ifdef __NR_exit
-	if(sid == __NR_exit) {
+	if(idx == __NR_exit) {
 		out->event_type = NODE_SYSCALL_EXIT;
 		out->filler = nod_bpf_event_filler_id(NODE_SYSCALL_EXIT);
 		return out->filler < NOD_BPF_FILLER_MAX;
 	}
 #endif
 #ifdef __NR_exit_group
-	if(sid == __NR_exit_group) {
+	if(idx == __NR_exit_group) {
 		out->event_type = NODE_SYSCALL_EXIT_GROUP;
 		out->filler = nod_bpf_event_filler_id(NODE_SYSCALL_EXIT_GROUP);
 		return out->filler < NOD_BPF_FILLER_MAX;
 	}
 #endif
 
-	syscall_event = nodrop_bpf_syscall_event_table[sid];
+	syscall_event = nodrop_bpf_syscall_event_table[idx];
 	if(!(syscall_event.flags & UF_USED)) {
 		return false;
 	}

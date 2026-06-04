@@ -10,6 +10,7 @@ extern const volatile unsigned int target_tid;
 extern const volatile unsigned int target_uid;
 extern const volatile char target_comm[NOD_BPF_COMM_LEN];
 extern const volatile unsigned int data_snaplen;
+extern const volatile unsigned int resource_aware;
 
 static __always_inline uint32_t nod_bpf_pid(void)
 {
@@ -75,6 +76,11 @@ static __always_inline bool nod_bpf_target_tid_enabled(void)
 	return target_tid != NOD_BPF_BOOTSTRAP_PID_UNSET;
 }
 
+static __always_inline bool nod_bpf_resource_aware_enabled(void)
+{
+	return resource_aware != 0;
+}
+
 static __always_inline void nod_bpf_cleanup_current_tid_state(void)
 {
 	uint32_t tid = nod_bpf_tid();
@@ -84,6 +90,9 @@ static __always_inline void nod_bpf_cleanup_current_tid_state(void)
 	bpf_map_delete_elem(&inflight_exec, &tid);
 	bpf_map_delete_elem(&inflight_clone, &tid);
 	bpf_map_delete_elem(&inflight_net, &tid);
+	if(nod_bpf_resource_aware_enabled()) {
+		bpf_map_delete_elem(&resource_state, &tid);
+	}
 }
 
 static __always_inline bool nod_bpf_should_trace_current(void)

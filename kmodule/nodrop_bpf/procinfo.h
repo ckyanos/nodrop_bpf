@@ -39,11 +39,43 @@ struct nod_proc_security {
 	struct rlimit rlim[RLIM_NLIMITS];
 };
 
+struct nod_resource_state {
+	u64 cgroup_id;
+	u32 event_rate;
+	u32 bytes_rate;
+	u32 syscall_latency_ns;
+	u32 migration_count;
+	u64 sched_oncpu_ns;
+	u64 sched_offcpu_ns;
+	u32 sched_runqueue_latency_ns;
+	u32 sched_switch_count;
+	u32 sched_wakeup_count;
+	u32 stall_family;
+	u32 stall_latency_ns;
+	u32 stall_count;
+	u8 event_cost_class;
+	u8 pressure_level;
+	u8 window_seq;
+	bool hint_valid;
+	bool sched_hint_valid;
+	bool stall_hint_valid;
+	bool sched_pressure_active;
+	bool stall_pressure_active;
+	bool pressure_refresh_needed;
+	bool pressure_counted;
+	bool cgroup_pressure;
+	u64 pressure_counted_cgroup_id;
+	unsigned long last_hint_jiffies;
+	unsigned long last_sched_hint_jiffies;
+	unsigned long last_stall_hint_jiffies;
+};
+
 struct nod_proc_info {
 	struct hlist_node rcu;
 	struct list_head daemon_node;
 	struct rcu_head rcu_head;
 	pid_t pid;
+	pid_t tgid;
 	struct mm_struct *mm;
 	struct nod_buffer buffer;
 	int ioctl_fd;
@@ -57,6 +89,17 @@ struct nod_proc_info {
 	struct callback_head monitor_work;
 	bool monitor_work_queued;
 	unsigned long bpf_flush_flags;
+	u32 bpf_flush_reason;
+	u32 last_policy_reason;
+	u32 last_policy_watermark_bytes;
+	u32 last_policy_event_budget;
+	u64 policy_applied_count;
+	u64 flush_resource_pressure_count;
+	u64 flush_cost_pressure_count;
+	u64 flush_cgroup_fairness_count;
+	u64 flush_sched_pressure_count;
+	u64 flush_stall_pressure_count;
+	struct nod_resource_state resource;
 	enum nod_proc_status status;
 	struct nod_proc_context ctx;
 	struct nod_proc_security sec;

@@ -27,6 +27,7 @@ struct ctl_config {
 	uint32_t target_pid;
 	uint32_t ring_size_mb;
 	bool status_json;
+	bool resource_aware;
 	char target_comm[NODROP_BPF_COMM_LEN];
 	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
 	char nodrop_bin[PATH_MAX];
@@ -41,6 +42,7 @@ struct ctl_state_file {
 	uint32_t mode;
 	uint32_t target_pid;
 	uint32_t ring_size_mb;
+	uint32_t resource_aware;
 	char target_comm[NODROP_BPF_COMM_LEN];
 	char stats_file[PATH_MAX];
 	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
@@ -65,14 +67,16 @@ static void print_usage(const char *prog)
 {
 	fprintf(stderr,
 		"Usage:\n"
-		"  %s start [--mode targeted|global] [--pid N] [--name COMM] [--ring-size-mb N]\n"
-		"           [--bpffs-dir PATH] [--nodrop-bin PATH]\n"
-		"           [--state-file PATH] [--stats-file PATH] [--log-file PATH] [--output-dir PATH]\n"
-		"  %s stop  [--state-file PATH]\n"
-		"  %s status [--state-file PATH] [--json]\n",
-		prog,
-		prog,
-		prog);
+			"  %s start [--mode targeted|global] [--pid N] [--name COMM] [--ring-size-mb N] [--resource-aware]\n"
+			"           [--bpffs-dir PATH] [--nodrop-bin PATH]\n"
+			"           [--state-file PATH] [--stats-file PATH] [--log-file PATH] [--output-dir PATH]\n"
+			"  %s stop  [--state-file PATH]\n"
+			"  %s status [--state-file PATH] [--json]\n"
+			"  %s resource-snapshot [--json]\n",
+			prog,
+			prog,
+			prog,
+			prog);
 }
 
 static int parse_u32(const char *flag, const char *value, uint32_t *out)
@@ -211,6 +215,7 @@ static int write_state_file(const char *path, const struct ctl_state_file *state
 	fprintf(fp, "mode=%u\n", state->mode);
 	fprintf(fp, "target_pid=%u\n", state->target_pid);
 	fprintf(fp, "ring_size_mb=%u\n", state->ring_size_mb);
+	fprintf(fp, "resource_aware=%u\n", state->resource_aware);
 	fprintf(fp, "target_comm=%s\n", state->target_comm);
 	fprintf(fp, "stats_file=%s\n", state->stats_file);
 	fprintf(fp, "bpffs_dir=%s\n", state->bpffs_dir);
@@ -250,6 +255,8 @@ static int read_state_file(const char *path, struct ctl_state_file *state)
 			state->target_pid = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "ring_size_mb") == 0) {
 			state->ring_size_mb = (uint32_t)strtoul(value, NULL, 10);
+		} else if(strcmp(key, "resource_aware") == 0) {
+			state->resource_aware = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "target_comm") == 0) {
 			snprintf(state->target_comm, sizeof(state->target_comm), "%s", value);
 		} else if(strcmp(key, "stats_file") == 0) {
@@ -327,6 +334,15 @@ static int open_ioctl_fd(void)
 	return fd;
 }
 
+static void stop_runtime_then_disable(int fd)
+{
+	if(fd < 0) {
+		return;
+	}
+	(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+	(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
+}
+
 static int parse_start_args(int argc, char **argv, struct ctl_config *cfg)
 {
 	for(int i = 2; i < argc; ++i) {
@@ -363,6 +379,8 @@ static int parse_start_args(int argc, char **argv, struct ctl_config *cfg)
 			   parse_u32("--thread-ring-size-mb", argv[++i], &cfg->ring_size_mb) != 0) {
 				return -1;
 			}
+		} else if(strcmp(argv[i], "--resource-aware") == 0) {
+			cfg->resource_aware = true;
 		} else if(strcmp(argv[i], "--bpffs-dir") == 0) {
 			if(i + 1 >= argc) {
 				return -1;
@@ -441,7 +459,7 @@ static int daemon_spawn_collector(const struct ctl_config *cfg)
 	char pid_buf[32];
 	char ring_size_buf[32];
 	char comm_buf[NODROP_BPF_COMM_LEN];
-	char *args[32];
+	char *args[34];
 	size_t idx = 0;
 	pid_t child;
 	int fd;
@@ -488,6 +506,9 @@ static int daemon_spawn_collector(const struct ctl_config *cfg)
 	args[idx++] = "1";
 	args[idx++] = "--stats-file";
 	args[idx++] = (char *)cfg->stats_file;
+	if(cfg->resource_aware) {
+		args[idx++] = "--resource-aware";
+	}
 	if(cfg->mode == NODROP_BPF_MODE_TARGETED) {
 		args[idx++] = "--pid";
 		args[idx++] = pid_buf;
@@ -533,12 +554,12 @@ static int do_start(const struct ctl_config *cfg)
 	}
 
 	/* Best-effort stale cleanup so start is idempotent across crashes. */
-	(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-	(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+	stop_runtime_then_disable(fd);
 
 	memset(&req, 0, sizeof(req));
 	req.mode = cfg->mode;
 	req.target_pid = cfg->target_pid;
+	req.resource_aware = cfg->resource_aware ? 1U : 0U;
 	snprintf(req.target_comm, sizeof(req.target_comm), "%s", cfg->target_comm);
 	req.ring_size_mb = cfg->ring_size_mb;
 	snprintf(req.bpffs_dir, sizeof(req.bpffs_dir), "%s", cfg->bpffs_dir);
@@ -553,7 +574,7 @@ static int do_start(const struct ctl_config *cfg)
 	rc = ioctl(fd, NOD_IOCTL_START_RECORDING, 0);
 	if(rc != 0) {
 		fprintf(stderr, "START_RECORDING failed: %s\n", strerror(errno));
-		(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
+		stop_runtime_then_disable(fd);
 		close(fd);
 		return 1;
 	}
@@ -569,8 +590,7 @@ static int do_start(const struct ctl_config *cfg)
 	if(collector_pid < 0) {
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+			stop_runtime_then_disable(fd);
 			close(fd);
 		}
 		return 1;
@@ -604,8 +624,7 @@ static int do_start(const struct ctl_config *cfg)
 		if(target_gone) {
 			fd = open_ioctl_fd();
 			if(fd >= 0) {
-				(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-				(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+				stop_runtime_then_disable(fd);
 				close(fd);
 			}
 			(void)unlink(cfg->state_file);
@@ -644,8 +663,7 @@ static int do_start(const struct ctl_config *cfg)
 		}
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+			stop_runtime_then_disable(fd);
 			close(fd);
 		}
 		return 1;
@@ -668,8 +686,7 @@ static int do_start(const struct ctl_config *cfg)
 		(void)kill(collector_pid, SIGTERM);
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+			stop_runtime_then_disable(fd);
 			close(fd);
 		}
 		return 1;
@@ -679,8 +696,7 @@ static int do_start(const struct ctl_config *cfg)
 		(void)kill(collector_pid, SIGTERM);
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+			stop_runtime_then_disable(fd);
 			close(fd);
 		}
 		return 1;
@@ -690,6 +706,7 @@ static int do_start(const struct ctl_config *cfg)
 	state.mode = cfg->mode;
 	state.target_pid = cfg->target_pid;
 	state.ring_size_mb = cfg->ring_size_mb;
+	state.resource_aware = cfg->resource_aware ? 1U : 0U;
 	snprintf(state.target_comm, sizeof(state.target_comm), "%s", cfg->target_comm);
 	snprintf(state.stats_file, sizeof(state.stats_file), "%s", cfg->stats_file);
 	snprintf(state.bpffs_dir, sizeof(state.bpffs_dir), "%s", cfg->bpffs_dir);
@@ -700,19 +717,19 @@ static int do_start(const struct ctl_config *cfg)
 		(void)kill(collector_pid, SIGTERM);
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+			stop_runtime_then_disable(fd);
 			close(fd);
 		}
 		return 1;
 	}
 
-	printf("nodrop_bpf_ctl started: mode=%s target_pid=%u target_comm=%s collector_pid=%d\n",
+	printf("nodrop_bpf_ctl started: mode=%s target_pid=%u target_comm=%s collector_pid=%d resource_aware=%u\n",
 	       cfg->mode == NODROP_BPF_MODE_GLOBAL ? "global" :
 		       (cfg->mode == NODROP_BPF_MODE_COMM ? "comm" : "targeted"),
 	       cfg->target_pid,
 	       cfg->target_comm,
-	       (int)collector_pid);
+	       (int)collector_pid,
+	       cfg->resource_aware ? 1U : 0U);
 	return 0;
 }
 
@@ -724,9 +741,7 @@ static int do_stop(const char *state_file)
 
 	fd = open_ioctl_fd();
 	if(fd >= 0) {
-		/* Stop inject first, then stop recording. */
-		(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-		(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+		stop_runtime_then_disable(fd);
 		close(fd);
 	}
 
@@ -816,9 +831,21 @@ static int do_status(const char *state_file, bool as_json)
 			       "\"skipped\":%llu,\"filtered\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
 			       "\"kfunc_ready\":%u,\"threadlet_ready\":%u,\"collector_alive\":%u,"
 			       "\"threadlet_active_threads\":%u,\"nodrop_bpf_gate\":%u,"
-			       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
-			       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
-			       "\"last_error_code\":%d,\"invariant_violation\":%u,"
+			       "\"runtime_state\":%u,"
+				       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
+				       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
+				       "\"flush_resource_pressure\":%llu,\"flush_cost_pressure\":%llu,"
+				       "\"flush_cgroup_fairness\":%llu,\"flush_sched_pressure\":%llu,"
+				       "\"flush_stall_pressure\":%llu,"
+				       "\"resource_aware\":%u,"
+				       "\"hint_generated\":%llu,\"hint_seen\":%llu,\"hint_dropped\":%llu,"
+				       "\"hint_applied\":%llu,\"hint_expired\":%llu,"
+				       "\"sched_hint_seen\":%llu,\"sched_hint_dropped\":%llu,"
+				       "\"stall_hint_seen\":%llu,\"stall_hint_dropped\":%llu,"
+				       "\"resource_pressure_threads\":%llu,\"resource_pressure_cgroups\":%llu,"
+				       "\"resource_watermark_bytes\":%llu,\"pressure_normal\":%llu,"
+				       "\"pressure_high\":%llu,"
+				       "\"last_error_code\":%d,\"invariant_violation\":%u,"
 			       "\"notes\":\"%s\"}\n",
 			       status_label,
 			       kstatus.enabled,
@@ -846,15 +873,36 @@ static int do_status(const char *state_file, bool as_json)
 			       collector_alive,
 			       kstatus.threadlet_active_threads,
 			       kstatus.nodrop_bpf_gate,
+			       kstatus.runtime_state,
 			       (unsigned long long)kstatus.flush_event_exit,
-			       (unsigned long long)kstatus.flush_process_exit,
-			       (unsigned long long)kstatus.flush_stop,
-			       (unsigned long long)kstatus.flush_watermark,
-			       (int)kstatus.last_error_code,
+				       (unsigned long long)kstatus.flush_process_exit,
+				       (unsigned long long)kstatus.flush_stop,
+				       (unsigned long long)kstatus.flush_watermark,
+				       (unsigned long long)kstatus.flush_resource_pressure,
+				       (unsigned long long)kstatus.flush_cost_pressure,
+				       (unsigned long long)kstatus.flush_cgroup_fairness,
+				       (unsigned long long)kstatus.flush_sched_pressure,
+				       (unsigned long long)kstatus.flush_stall_pressure,
+				       kstatus.resource_aware,
+				       (unsigned long long)kstatus.hint_generated,
+				       (unsigned long long)kstatus.hint_seen,
+				       (unsigned long long)kstatus.hint_dropped,
+				       (unsigned long long)kstatus.hint_applied,
+				       (unsigned long long)kstatus.hint_expired,
+				       (unsigned long long)kstatus.sched_hint_seen,
+				       (unsigned long long)kstatus.sched_hint_dropped,
+				       (unsigned long long)kstatus.stall_hint_seen,
+				       (unsigned long long)kstatus.stall_hint_dropped,
+				       (unsigned long long)kstatus.resource_pressure_threads,
+				       (unsigned long long)kstatus.resource_pressure_cgroups,
+				       (unsigned long long)kstatus.resource_watermark_bytes,
+				       (unsigned long long)kstatus.pressure_normal,
+				       (unsigned long long)kstatus.pressure_high,
+				       (int)kstatus.last_error_code,
 			       kstatus.invariant_violation,
 			       note);
 		} else {
-			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u runtime_state=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu flush_resource_pressure=%llu flush_cost_pressure=%llu flush_cgroup_fairness=%llu flush_sched_pressure=%llu flush_stall_pressure=%llu resource_aware=%u hint_generated=%llu hint_seen=%llu hint_dropped=%llu hint_applied=%llu hint_expired=%llu sched_hint_seen=%llu sched_hint_dropped=%llu stall_hint_seen=%llu stall_hint_dropped=%llu resource_pressure_threads=%llu resource_pressure_cgroups=%llu resource_watermark_bytes=%llu pressure_normal=%llu pressure_high=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
 			       status_label,
 			       kstatus.enabled,
 			       kstatus.mode,
@@ -874,11 +922,32 @@ static int do_status(const char *state_file, bool as_json)
 			       collector_alive,
 			       kstatus.threadlet_active_threads,
 			       kstatus.nodrop_bpf_gate,
+			       kstatus.runtime_state,
 			       (unsigned long long)kstatus.flush_event_exit,
-			       (unsigned long long)kstatus.flush_process_exit,
-			       (unsigned long long)kstatus.flush_stop,
-			       (unsigned long long)kstatus.flush_watermark,
-			       (int)kstatus.last_error_code,
+				       (unsigned long long)kstatus.flush_process_exit,
+				       (unsigned long long)kstatus.flush_stop,
+				       (unsigned long long)kstatus.flush_watermark,
+				       (unsigned long long)kstatus.flush_resource_pressure,
+				       (unsigned long long)kstatus.flush_cost_pressure,
+				       (unsigned long long)kstatus.flush_cgroup_fairness,
+				       (unsigned long long)kstatus.flush_sched_pressure,
+				       (unsigned long long)kstatus.flush_stall_pressure,
+				       kstatus.resource_aware,
+				       (unsigned long long)kstatus.hint_generated,
+				       (unsigned long long)kstatus.hint_seen,
+				       (unsigned long long)kstatus.hint_dropped,
+				       (unsigned long long)kstatus.hint_applied,
+				       (unsigned long long)kstatus.hint_expired,
+				       (unsigned long long)kstatus.sched_hint_seen,
+				       (unsigned long long)kstatus.sched_hint_dropped,
+				       (unsigned long long)kstatus.stall_hint_seen,
+				       (unsigned long long)kstatus.stall_hint_dropped,
+				       (unsigned long long)kstatus.resource_pressure_threads,
+				       (unsigned long long)kstatus.resource_pressure_cgroups,
+				       (unsigned long long)kstatus.resource_watermark_bytes,
+				       (unsigned long long)kstatus.pressure_normal,
+				       (unsigned long long)kstatus.pressure_high,
+				       (int)kstatus.last_error_code,
 			       kstatus.invariant_violation,
 			       note);
 		}
@@ -931,8 +1000,20 @@ static int do_status(const char *state_file, bool as_json)
 		       "\"skipped\":%llu,\"filtered\":%llu,\"attach_ok\":%llu,\"attach_fail\":%llu,"
 		       "\"kfunc_ready\":%u,\"threadlet_ready\":%u,\"collector_alive\":%u,"
 		       "\"threadlet_active_threads\":%u,\"nodrop_bpf_gate\":%u,"
+		       "\"runtime_state\":%u,"
 		       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
 		       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
+		       "\"flush_resource_pressure\":%llu,\"flush_cost_pressure\":%llu,"
+		       "\"flush_cgroup_fairness\":%llu,\"flush_sched_pressure\":%llu,"
+		       "\"flush_stall_pressure\":%llu,"
+		       "\"resource_aware\":%u,"
+		       "\"hint_generated\":%llu,\"hint_seen\":%llu,\"hint_dropped\":%llu,"
+		       "\"hint_applied\":%llu,\"hint_expired\":%llu,"
+		       "\"sched_hint_seen\":%llu,\"sched_hint_dropped\":%llu,"
+		       "\"stall_hint_seen\":%llu,\"stall_hint_dropped\":%llu,"
+		       "\"resource_pressure_threads\":%llu,\"resource_pressure_cgroups\":%llu,"
+		       "\"resource_watermark_bytes\":%llu,\"pressure_normal\":%llu,"
+		       "\"pressure_high\":%llu,"
 		       "\"last_error_code\":%d,\"invariant_violation\":%u,"
 		       "\"notes\":\"%s\"}\n",
 		       status_label,
@@ -962,15 +1043,36 @@ static int do_status(const char *state_file, bool as_json)
 		       collector_alive,
 		       kstatus.threadlet_active_threads,
 		       kstatus.nodrop_bpf_gate,
+		       kstatus.runtime_state,
 		       (unsigned long long)kstatus.flush_event_exit,
 		       (unsigned long long)kstatus.flush_process_exit,
 		       (unsigned long long)kstatus.flush_stop,
 		       (unsigned long long)kstatus.flush_watermark,
+		       (unsigned long long)kstatus.flush_resource_pressure,
+		       (unsigned long long)kstatus.flush_cost_pressure,
+		       (unsigned long long)kstatus.flush_cgroup_fairness,
+		       (unsigned long long)kstatus.flush_sched_pressure,
+		       (unsigned long long)kstatus.flush_stall_pressure,
+		       kstatus.resource_aware,
+		       (unsigned long long)kstatus.hint_generated,
+		       (unsigned long long)kstatus.hint_seen,
+		       (unsigned long long)kstatus.hint_dropped,
+		       (unsigned long long)kstatus.hint_applied,
+		       (unsigned long long)kstatus.hint_expired,
+		       (unsigned long long)kstatus.sched_hint_seen,
+		       (unsigned long long)kstatus.sched_hint_dropped,
+		       (unsigned long long)kstatus.stall_hint_seen,
+		       (unsigned long long)kstatus.stall_hint_dropped,
+		       (unsigned long long)kstatus.resource_pressure_threads,
+		       (unsigned long long)kstatus.resource_pressure_cgroups,
+		       (unsigned long long)kstatus.resource_watermark_bytes,
+		       (unsigned long long)kstatus.pressure_normal,
+		       (unsigned long long)kstatus.pressure_high,
 		       (int)kstatus.last_error_code,
 		       kstatus.invariant_violation,
 		       note);
 	} else {
-		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u runtime_state=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu flush_resource_pressure=%llu flush_cost_pressure=%llu flush_cgroup_fairness=%llu flush_sched_pressure=%llu flush_stall_pressure=%llu resource_aware=%u hint_generated=%llu hint_seen=%llu hint_dropped=%llu hint_applied=%llu hint_expired=%llu sched_hint_seen=%llu sched_hint_dropped=%llu stall_hint_seen=%llu stall_hint_dropped=%llu resource_pressure_threads=%llu resource_pressure_cgroups=%llu resource_watermark_bytes=%llu pressure_normal=%llu pressure_high=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
 		       status_label,
 		       kstatus.enabled,
 		       state.mode,
@@ -997,14 +1099,231 @@ static int do_status(const char *state_file, bool as_json)
 		       collector_alive,
 		       kstatus.threadlet_active_threads,
 		       kstatus.nodrop_bpf_gate,
+		       kstatus.runtime_state,
 		       (unsigned long long)kstatus.flush_event_exit,
 		       (unsigned long long)kstatus.flush_process_exit,
 		       (unsigned long long)kstatus.flush_stop,
 		       (unsigned long long)kstatus.flush_watermark,
+		       (unsigned long long)kstatus.flush_resource_pressure,
+		       (unsigned long long)kstatus.flush_cost_pressure,
+		       (unsigned long long)kstatus.flush_cgroup_fairness,
+		       (unsigned long long)kstatus.flush_sched_pressure,
+		       (unsigned long long)kstatus.flush_stall_pressure,
+		       kstatus.resource_aware,
+		       (unsigned long long)kstatus.hint_generated,
+		       (unsigned long long)kstatus.hint_seen,
+		       (unsigned long long)kstatus.hint_dropped,
+		       (unsigned long long)kstatus.hint_applied,
+		       (unsigned long long)kstatus.hint_expired,
+		       (unsigned long long)kstatus.sched_hint_seen,
+		       (unsigned long long)kstatus.sched_hint_dropped,
+		       (unsigned long long)kstatus.stall_hint_seen,
+		       (unsigned long long)kstatus.stall_hint_dropped,
+		       (unsigned long long)kstatus.resource_pressure_threads,
+		       (unsigned long long)kstatus.resource_pressure_cgroups,
+		       (unsigned long long)kstatus.resource_watermark_bytes,
+		       (unsigned long long)kstatus.pressure_normal,
+		       (unsigned long long)kstatus.pressure_high,
 		       (int)kstatus.last_error_code,
 		       kstatus.invariant_violation,
 		       note);
 	}
+	return 0;
+	}
+
+static int do_resource_snapshot(bool as_json)
+{
+	struct nodrop_bpf_resource_snapshot_entry *entries;
+	struct nodrop_bpf_resource_snapshot_req req = {};
+	int fd;
+	int rc;
+
+	entries = calloc(NODROP_BPF_RESOURCE_SNAPSHOT_MAX, sizeof(*entries));
+	if(!entries) {
+		perror("calloc resource snapshot");
+		return 1;
+	}
+
+	req.version = NODROP_BPF_RESOURCE_SNAPSHOT_VERSION;
+	req.entry_size = sizeof(*entries);
+	req.max_entries = NODROP_BPF_RESOURCE_SNAPSHOT_MAX;
+	req.entries_ptr = (uint64_t)(uintptr_t)entries;
+
+	fd = open_ioctl_fd();
+	if(fd < 0) {
+		free(entries);
+		return 1;
+	}
+	rc = ioctl(fd, NOD_IOCTL_NODROP_BPF_RESOURCE_SNAPSHOT, &req);
+	close(fd);
+	if(rc != 0) {
+		fprintf(stderr, "NODROP_BPF_RESOURCE_SNAPSHOT failed: %s\n", strerror(errno));
+		free(entries);
+		return 1;
+	}
+
+	if(as_json) {
+		printf("{\"version\":%u,\"flags\":%u,\"count\":%u,\"total\":%u,"
+		       "\"runtime_state\":%u,\"mode\":%u,\"target_pid\":%u,"
+		       "\"resource_aware\":%u,\"runtime_generation\":%llu,"
+		       "\"dropped\":%llu,\"invariant_violation\":%u,\"entries\":[",
+		       req.version,
+		       req.flags,
+		       req.count,
+		       req.total,
+		       req.runtime_state,
+		       req.mode,
+		       req.target_pid,
+		       req.resource_aware,
+		       (unsigned long long)req.runtime_generation,
+		       (unsigned long long)req.dropped_total,
+		       req.invariant_violation);
+		for(uint32_t i = 0; i < req.count; ++i) {
+			const struct nodrop_bpf_resource_snapshot_entry *e = &entries[i];
+
+			printf("%s{\"tid\":%u,\"tgid\":%u,\"nod_status\":%u,"
+			       "\"flush_pending\":%u,\"pending_flush_reason\":%u,"
+			       "\"last_policy_reason\":%u,"
+			       "\"last_policy_watermark_bytes\":%u,"
+			       "\"last_policy_event_budget\":%u,"
+			       "\"policy_applied_count\":%llu,"
+			       "\"flush_resource_pressure_count\":%llu,"
+			       "\"flush_cost_pressure_count\":%llu,"
+			       "\"flush_cgroup_fairness_count\":%llu,"
+			       "\"flush_sched_pressure_count\":%llu,"
+			       "\"flush_stall_pressure_count\":%llu,"
+			       "\"hint_valid\":%u,\"cgroup_id\":%llu,"
+			       "\"event_rate\":%u,\"bytes_rate\":%u,"
+			       "\"event_cost_class\":%u,\"syscall_latency_ns\":%u,"
+			       "\"migration_count\":%u,\"sched_hint_valid\":%u,"
+			       "\"sched_oncpu_ns\":%llu,\"sched_offcpu_ns\":%llu,"
+			       "\"sched_runqueue_latency_ns\":%u,"
+			       "\"sched_switch_count\":%u,\"sched_wakeup_count\":%u,"
+			       "\"last_sched_hint_age_ms\":%llu,"
+			       "\"stall_hint_valid\":%u,\"stall_family\":%u,"
+			       "\"stall_latency_ns\":%u,\"stall_count\":%u,"
+			       "\"last_stall_hint_age_ms\":%llu,"
+			       "\"pressure_level\":%u,"
+			       "\"window_seq\":%u,\"cgroup_pressure\":%u,"
+			       "\"last_hint_age_ms\":%llu,\"policy_reason\":%u,"
+			       "\"policy_watermark_bytes\":%u,\"policy_event_budget\":%u,"
+			       "\"bpf_flush_flags\":%llu,\"bpf_flush_reason\":%u,"
+			       "\"buffer_nevents\":%llu,\"buffer_tail\":%u,"
+			       "\"buffer_event_count\":%llu}",
+			       i == 0 ? "" : ",",
+			       e->tid,
+			       e->tgid,
+			       e->nod_status,
+			       e->flush_pending,
+			       e->pending_flush_reason,
+			       e->last_policy_reason,
+			       e->last_policy_watermark_bytes,
+			       e->last_policy_event_budget,
+			       (unsigned long long)e->policy_applied_count,
+			       (unsigned long long)e->flush_resource_pressure_count,
+			       (unsigned long long)e->flush_cost_pressure_count,
+			       (unsigned long long)e->flush_cgroup_fairness_count,
+			       (unsigned long long)e->flush_sched_pressure_count,
+			       (unsigned long long)e->flush_stall_pressure_count,
+			       e->hint_valid,
+			       (unsigned long long)e->cgroup_id,
+			       e->event_rate,
+			       e->bytes_rate,
+			       e->event_cost_class,
+			       e->syscall_latency_ns,
+			       e->migration_count,
+			       e->sched_hint_valid,
+			       (unsigned long long)e->sched_oncpu_ns,
+			       (unsigned long long)e->sched_offcpu_ns,
+			       e->sched_runqueue_latency_ns,
+			       e->sched_switch_count,
+			       e->sched_wakeup_count,
+			       (unsigned long long)e->last_sched_hint_age_ms,
+			       e->stall_hint_valid,
+			       e->stall_family,
+			       e->stall_latency_ns,
+			       e->stall_count,
+			       (unsigned long long)e->last_stall_hint_age_ms,
+			       e->pressure_level,
+			       e->window_seq,
+			       e->cgroup_pressure,
+			       (unsigned long long)e->last_hint_age_ms,
+			       e->policy_reason,
+			       e->policy_watermark_bytes,
+			       e->policy_event_budget,
+			       (unsigned long long)e->bpf_flush_flags,
+			       e->bpf_flush_reason,
+			       (unsigned long long)e->buffer_nevents,
+			       e->buffer_tail,
+			       (unsigned long long)e->buffer_event_count);
+		}
+		printf("]}\n");
+	} else {
+		printf("resource_snapshot version=%u flags=%u count=%u total=%u runtime_state=%u mode=%u target_pid=%u resource_aware=%u runtime_generation=%llu dropped=%llu invariant_violation=%u\n",
+		       req.version,
+		       req.flags,
+		       req.count,
+		       req.total,
+		       req.runtime_state,
+		       req.mode,
+		       req.target_pid,
+		       req.resource_aware,
+		       (unsigned long long)req.runtime_generation,
+		       (unsigned long long)req.dropped_total,
+		       req.invariant_violation);
+		for(uint32_t i = 0; i < req.count; ++i) {
+			const struct nodrop_bpf_resource_snapshot_entry *e = &entries[i];
+
+			printf("tid=%u tgid=%u nod_status=%u flush_pending=%u pending_flush_reason=%u last_policy_reason=%u last_policy_watermark_bytes=%u last_policy_event_budget=%u policy_applied_count=%llu flush_resource_pressure_count=%llu flush_cost_pressure_count=%llu flush_cgroup_fairness_count=%llu flush_sched_pressure_count=%llu flush_stall_pressure_count=%llu hint_valid=%u cgroup_id=%llu event_rate=%u bytes_rate=%u event_cost_class=%u syscall_latency_ns=%u migration_count=%u sched_hint_valid=%u sched_oncpu_ns=%llu sched_offcpu_ns=%llu sched_runqueue_latency_ns=%u sched_switch_count=%u sched_wakeup_count=%u last_sched_hint_age_ms=%llu stall_hint_valid=%u stall_family=%u stall_latency_ns=%u stall_count=%u last_stall_hint_age_ms=%llu pressure_level=%u window_seq=%u cgroup_pressure=%u last_hint_age_ms=%llu policy_reason=%u policy_watermark_bytes=%u policy_event_budget=%u bpf_flush_flags=%llu bpf_flush_reason=%u buffer_nevents=%llu buffer_tail=%u buffer_event_count=%llu\n",
+			       e->tid,
+			       e->tgid,
+			       e->nod_status,
+			       e->flush_pending,
+			       e->pending_flush_reason,
+			       e->last_policy_reason,
+			       e->last_policy_watermark_bytes,
+			       e->last_policy_event_budget,
+			       (unsigned long long)e->policy_applied_count,
+			       (unsigned long long)e->flush_resource_pressure_count,
+			       (unsigned long long)e->flush_cost_pressure_count,
+			       (unsigned long long)e->flush_cgroup_fairness_count,
+			       (unsigned long long)e->flush_sched_pressure_count,
+			       (unsigned long long)e->flush_stall_pressure_count,
+			       e->hint_valid,
+			       (unsigned long long)e->cgroup_id,
+			       e->event_rate,
+			       e->bytes_rate,
+			       e->event_cost_class,
+			       e->syscall_latency_ns,
+			       e->migration_count,
+			       e->sched_hint_valid,
+			       (unsigned long long)e->sched_oncpu_ns,
+			       (unsigned long long)e->sched_offcpu_ns,
+			       e->sched_runqueue_latency_ns,
+			       e->sched_switch_count,
+			       e->sched_wakeup_count,
+			       (unsigned long long)e->last_sched_hint_age_ms,
+			       e->stall_hint_valid,
+			       e->stall_family,
+			       e->stall_latency_ns,
+			       e->stall_count,
+			       (unsigned long long)e->last_stall_hint_age_ms,
+			       e->pressure_level,
+			       e->window_seq,
+			       e->cgroup_pressure,
+			       (unsigned long long)e->last_hint_age_ms,
+			       e->policy_reason,
+			       e->policy_watermark_bytes,
+			       e->policy_event_budget,
+			       (unsigned long long)e->bpf_flush_flags,
+			       e->bpf_flush_reason,
+			       (unsigned long long)e->buffer_nevents,
+			       e->buffer_tail,
+			       (unsigned long long)e->buffer_event_count);
+		}
+	}
+
+	free(entries);
 	return 0;
 }
 
@@ -1043,6 +1362,9 @@ int main(int argc, char **argv)
 	}
 	if(strcmp(argv[1], "status") == 0) {
 		return do_status(state_file, cfg.status_json);
+	}
+	if(strcmp(argv[1], "resource-snapshot") == 0) {
+		return do_resource_snapshot(cfg.status_json);
 	}
 
 	print_usage(argv[0]);

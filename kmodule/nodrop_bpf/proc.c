@@ -2,6 +2,8 @@
 #include <linux/uaccess.h>
 #include <linux/proc_fs.h>
 #include <linux/kernel.h>
+#include <linux/slab.h>
+#include <linux/vmalloc.h>
 
 #include "nodrop.h"
 
@@ -35,6 +37,8 @@ static ssize_t nodrop_bpf_read(struct file *filp, char __user *buf, size_t count
 static long nodrop_bpf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	struct nodrop_bpf_enable_req req;
+	struct nodrop_bpf_resource_snapshot_entry *snapshot_entries = NULL;
+	struct nodrop_bpf_resource_snapshot_req snapshot_req;
 	struct nodrop_bpf_status st;
 	int rc = 0;
 
@@ -62,6 +66,52 @@ static long nodrop_bpf_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 			return rc;
 		}
 		if(copy_to_user((void __user *)arg, &st, sizeof(st))) {
+			return -EFAULT;
+		}
+		break;
+	case NOD_IOCTL_NODROP_BPF_RESOURCE_SNAPSHOT:
+		if(copy_from_user(&snapshot_req, (void __user *)arg, sizeof(snapshot_req))) {
+			return -EFAULT;
+		}
+		if(snapshot_req.version != NODROP_BPF_RESOURCE_SNAPSHOT_VERSION ||
+		   snapshot_req.entry_size != sizeof(*snapshot_entries)) {
+			return -EINVAL;
+		}
+		if(snapshot_req.max_entries > NODROP_BPF_RESOURCE_SNAPSHOT_MAX) {
+			return -E2BIG;
+		}
+		if(snapshot_req.max_entries != 0) {
+			if(snapshot_req.entries_ptr == 0) {
+				return -EINVAL;
+			}
+			snapshot_entries = kvcalloc(snapshot_req.max_entries,
+						    sizeof(*snapshot_entries),
+						    GFP_KERNEL);
+			if(!snapshot_entries) {
+				return -ENOMEM;
+			}
+		}
+		rc = threadlet_resource_snapshot(snapshot_entries,
+						 snapshot_req.max_entries,
+						 snapshot_req.filter_tgid,
+						 snapshot_req.filter_tid,
+						 &snapshot_req.count,
+						 &snapshot_req.total,
+						 &snapshot_req.flags);
+		if(rc != 0) {
+			kvfree(snapshot_entries);
+			return rc;
+		}
+		runtime_fill_resource_snapshot(&snapshot_req);
+		if(snapshot_req.count != 0 &&
+		   copy_to_user((void __user *)(unsigned long)snapshot_req.entries_ptr,
+				snapshot_entries,
+				sizeof(*snapshot_entries) * snapshot_req.count)) {
+			kvfree(snapshot_entries);
+			return -EFAULT;
+		}
+		kvfree(snapshot_entries);
+		if(copy_to_user((void __user *)arg, &snapshot_req, sizeof(snapshot_req))) {
 			return -EFAULT;
 		}
 		break;

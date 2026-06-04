@@ -21,6 +21,7 @@ struct nod_runtime_config {
 	bool tid_set;
 	bool uid_set;
 	bool comm_set;
+	bool resource_aware;
 	uint32_t pid;
 	uint32_t tid;
 	uint32_t uid;
