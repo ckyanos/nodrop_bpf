@@ -1,0 +1,91 @@
+# NoDrop BPF Testing
+
+## Level 1: Deterministic Checks
+
+```bash
+make check
+make agent-check
+```
+
+Coverage:
+
+- active filler manifest;
+- generated table snapshot;
+- exporter unit tests;
+- Python and shell syntax;
+- repository Markdown links;
+- whitespace errors.
+
+No module is loaded at this level.
+
+## Level 2: Build
+
+```bash
+make build
+```
+
+Expected artifacts include:
+
+- `build/nodrop`;
+- `build/nodrop_bpf_ctl`;
+- `build/nodrop_bpf.ko`;
+- `build/monitor/monitor`;
+- generated BPF object/skeleton artifacts.
+
+A compile-only kernel CI proves compatibility with the selected headers; it does not prove module load, hook activation, or runtime output.
+
+## Level 3: Strict Runtime Smoke
+
+```bash
+make vm-build VM=kmod-noble-68
+make smoke VM=kmod-noble-68
+```
+
+The smoke proves:
+
+- module availability;
+- `/proc/nodrop_bpf` control path;
+- BPF load and attach;
+- kfunc and data-plane gate readiness;
+- target workload execution;
+- expected write payload in a new `.buf` file;
+- absence of unexpected noisy events for the strict target;
+- final statistics and a clean dmesg interval.
+
+The test may load and unload `nodrop_bpf` inside the Guest. The physical host is limited to libvirt orchestration and artifact collection.
+
+## Level 4: Focused Event Smokes
+
+Use the dedicated scripts under `scripts/tests/` for process, filesystem, network, IPC, memory, identity, and vector I/O event groups. New events require a focused smoke when the strict helloworld target cannot prove parameter semantics.
+
+## Level 5: Observability Acceptance
+
+```bash
+make demo-up
+make demo-check
+make demo-runtime VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
+```
+
+`make demo-check` validates exporter tests and YAML/JSON configuration without a live stack. The VM-backed runtime target verifies exporter metrics, Prometheus target and rules, Grafana dashboard provisioning, runtime counter movement, and zero-drop evidence.
+
+## Level 6: Benchmark
+
+```bash
+make bench-smoke VM=kmod-noble-68
+make bench VM=<dedicated-performance-vm>
+```
+
+The short benchmark runs one NoDrop I/O case in the disposable Guest. The full benchmark requires a dedicated performance VM and the configured comparison-tool artifacts. Module lifecycle operations remain Guest-only.
+
+## VM Boundary
+
+Use the `kmod-noble-68` clean snapshot for every kernel runtime execution, including changes to:
+
+- kfunc registration or signatures;
+- ftrace exit handling;
+- thread context restoration;
+- task work and monitor invocation;
+- RCU ownership or teardown;
+- module unload behavior.
+
+Archive the exact commit, kernel, config, commands, stdout/stderr, status JSON, verifier log, dmesg delta, and output sample.

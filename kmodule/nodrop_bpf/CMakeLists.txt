@@ -1,22 +1,14 @@
-execute_process(
-	COMMAND uname -r
-	OUTPUT_VARIABLE KERNEL_RELEASE
-	OUTPUT_STRIP_TRAILING_WHITESPACE
-)
-
-find_path(
-	KERNELHEADERS_DIR
-	include/linux/user.h
-	PATHS /usr/src/linux-headers-${KERNEL_RELEASE}
-)
-find_path(
-	KERNELHEADERS_ASM
-	include/asm/linkage.h
-	PATHS /usr/src/linux-headers-${KERNEL_RELEASE}/arch/x86
-)
+set(KERNEL_RELEASE "${NODROP_KERNEL_RELEASE}")
+if(NOT EXISTS "${NODROP_KDIR}/Makefile")
+	message(FATAL_ERROR
+		"NoDrop BPF Kbuild directory is missing or invalid: ${NODROP_KDIR}\n"
+		"Pass -DNODROP_KDIR=/path/to/kernel/build and, when cross-building, "
+		"-DNODROP_KERNEL_RELEASE=<release>.")
+endif()
 
 message(STATUS "NoDrop BPF kmodule kernel release: ${KERNEL_RELEASE}")
-message(STATUS "NoDrop BPF kmodule headers: ${KERNELHEADERS_DIR}")
+message(STATUS "NoDrop BPF kmodule KDIR: ${NODROP_KDIR}")
+message(STATUS "NoDrop BPF kmodule BTF: ${NODROP_KBUILD_BTF}")
 
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/Makefile.in src/Makefile)
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../../include/config.h.in src/config.h)

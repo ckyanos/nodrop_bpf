@@ -1,0 +1,28 @@
+---
+name: nodrop-build-smoke
+description: Build and validate the NoDrop BPF repository from dependency preflight through strict runtime smoke. Use for fresh clones, build failures, release readiness, changes to CMake/Make/Kbuild, or changes affecting the eBPF, kfunc, kernel module, userspace loader, or monitor runtime path.
+---
+
+# NoDrop Build and Smoke
+
+## Workflow
+
+1. Read the root `AGENTS.md` and the nearest subsystem `AGENTS.md` files.
+2. Record `git status`, commit, kernel release, architecture, headers/KDIR, BTF, compiler, CMake, and submodule status.
+3. Run `make bootstrap` only when dependencies or submodules are not prepared.
+4. Run `make check`, then `make build`.
+5. For kernel-facing changes, run `make vm-build VM=kmod-noble-68` and `make smoke VM=kmod-noble-68`; the host-side runner owns the recoverable VM lifecycle.
+6. Inspect the smoke-reported status, `.buf` payload, final counters, dmesg interval, and final module state.
+7. Run `make agent-check` and `git diff --check` before completion.
+
+## Kernel Parameters
+
+Use `NODROP_KERNEL_RELEASE`, `NODROP_KDIR`, and `NODROP_KBUILD_BTF` when building against a fixed kernel tree. Do not claim runtime support from compile-only evidence.
+
+## Module Lifecycle
+
+Module load, unload, and reload are allowed inside the disposable Guest only. The physical host must remain free of project modules and BPF attachments. Preserve and report the initial state, change only the state required for validation, and report cleanup failures.
+
+## Completion Evidence
+
+Report the exact commit, kernel, commands, build artifacts, smoke output, dmesg result, module state, and any tests not run.

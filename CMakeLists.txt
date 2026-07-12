@@ -24,6 +24,30 @@ project("NoDrop")
 option(PKEY_SUPPORT "Using Intel Memory Protection Key to protect consumer's memory" ON)
 option(NOD_BPF_ENABLE_NODROP_BPF_KFUNC
         "Build BPF program with direct nodrop_bpf kfunc submission path" ON)
+set(NODROP_KERNEL_RELEASE "" CACHE STRING
+        "Kernel release used to build nodrop_bpf.ko (default: uname -r)")
+set(NODROP_KDIR "" CACHE PATH
+        "Kernel build directory used by Kbuild (default: /lib/modules/<release>/build)")
+set(NODROP_KBUILD_BTF "" CACHE FILEPATH
+        "Kernel BTF file used by Kbuild (default: /sys/kernel/btf/vmlinux)")
+
+if(NOT NODROP_KERNEL_RELEASE)
+        execute_process(
+                COMMAND uname -r
+                OUTPUT_VARIABLE NODROP_KERNEL_RELEASE
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+        )
+endif()
+if(NOT NODROP_KDIR)
+        set(NODROP_KDIR "/lib/modules/${NODROP_KERNEL_RELEASE}/build")
+endif()
+if(NOT NODROP_KBUILD_BTF)
+        set(NODROP_KBUILD_BTF "/sys/kernel/btf/vmlinux")
+endif()
+
+message(STATUS "NoDrop kernel release: ${NODROP_KERNEL_RELEASE}")
+message(STATUS "NoDrop Kbuild directory: ${NODROP_KDIR}")
+message(STATUS "NoDrop Kbuild BTF: ${NODROP_KBUILD_BTF}")
 
 if(PKEY_SUPPORT)
         execute_process(

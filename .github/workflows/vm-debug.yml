@@ -1,0 +1,36 @@
+name: vm-debug-manual
+
+on:
+  workflow_dispatch:
+    inputs:
+      vm:
+        description: Existing disposable KASAN/KCSAN/debug Guest
+        required: true
+      action:
+        description: Safe action; crash injection remains an explicit in-Guest manual step
+        required: true
+        type: choice
+        options:
+          - build
+          - smoke
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-module-lab-runtime
+  cancel-in-progress: false
+
+jobs:
+  debug-guest:
+    runs-on: [self-hosted, linux, x64, kernel-module-lab]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Run selected debug Guest action
+        run: ./scripts/lab/run-vm.sh "${{ inputs.action }}"
+        env:
+          VM: ${{ inputs.vm }}
+          KEEP_VM_ON_FAILURE: "1"

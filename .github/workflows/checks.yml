@@ -1,0 +1,53 @@
+name: hosted-checks
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  deterministic:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Deterministic workflow checks
+        run: |
+          make check
+          make agent-check
+
+  compile-only:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake pkg-config clang llvm cargo \
+            linux-headers-generic libelf-dev libdw-dev zlib1g-dev \
+            libzstd-dev flex bison bc dwarves wget
+      - name: Resolve compile-only kernel tree
+        id: kernel
+        run: |
+          kdir="$(find /usr/src -maxdepth 1 -type d -name 'linux-headers-*-generic' | sort -V | tail -n1)"
+          test -f "$kdir/Makefile"
+          echo "kdir=$kdir" >> "$GITHUB_OUTPUT"
+          echo "release=${kdir##*/linux-headers-}" >> "$GITHUB_OUTPUT"
+      - name: Bootstrap dependencies
+        env:
+          NODROP_KERNEL_RELEASE: ${{ steps.kernel.outputs.release }}
+          NODROP_KDIR: ${{ steps.kernel.outputs.kdir }}
+        run: make bootstrap
+      - name: Compile without runtime claims
+        env:
+          NODROP_KERNEL_RELEASE: ${{ steps.kernel.outputs.release }}
+          NODROP_KDIR: ${{ steps.kernel.outputs.kdir }}
+          NODROP_KBUILD_BTF: /nonexistent/compile-only-vmlinux
+        run: make build
+

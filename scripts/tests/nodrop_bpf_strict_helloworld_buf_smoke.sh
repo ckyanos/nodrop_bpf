@@ -197,19 +197,19 @@ for event_log in "${event_logs[@]}"; do
 	LC_ALL=C perl -ne "if(/${BUF_BAD_RE}/){print STDERR \"FAIL: nonprintable control byte in ${event_log} at line $.\\n\"; exit 1}" "${event_log}"
 done
 
-rg -q "helloworld" "${event_logs[@]}" ||
+grep -q "helloworld" "${event_logs[@]}" ||
 	fail "helloworld payload not found in strict .buf files"
-rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): write\\(fd=1, size=11, res=11, data=helloworld\\\\n\\)" "${event_logs[@]}" ||
+grep -Eq "^[0-9]+ ${captured_pid} \\([0-9]+\\): write\\(fd=1, size=11, res=11, data=helloworld\\\\n\\)" "${event_logs[@]}" ||
 	fail "strict write event not found in new .buf files"
 
-if rg -q "^[0-9]+ ${captured_pid} \\([0-9]+\\): (access|open|openat|read|getpid)\\(" "${event_logs[@]}"; then
+if grep -Eq "^[0-9]+ ${captured_pid} \\([0-9]+\\): (access|open|openat|read|getpid)\\(" "${event_logs[@]}"; then
 	printf 'strict .buf contents:\n' >&2
 	cat "${event_logs[@]}" >&2
 	fail "strict helloworld captured unexpected noisy syscall"
 fi
 
 dmesg_delta="$(dmesg --since "${dmesg_since}" || true)"
-if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
+if printf '%s\n' "${dmesg_delta}" | grep -Eq "${DMESG_BAD_RE}"; then
 	echo "FAIL: dmesg contains kernel/verifier error after ${dmesg_since}" >&2
 	printf '%s\n' "${dmesg_delta}" >&2
 	exit 1

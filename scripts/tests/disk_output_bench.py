@@ -4,6 +4,7 @@
 import argparse
 import csv
 import glob
+import json
 import os
 import re
 import shutil
@@ -271,18 +272,42 @@ def parse_scap_open_stats(text):
 
 
 def parse_nodrop_stats(text):
-    match = re.search(
-        r"nodrop-final stats seen=([0-9]+) emitted=([0-9]+) dropped=([0-9]+) "
-        r"dropped_ring_full=([0-9]+) dropped_not_ready=([0-9]+) skipped=([0-9]+) "
-        r"filtered=([0-9]+).*drop_output_full=([0-9]+)",
-        text,
-    )
-    if not match:
+    matches = re.findall(r"nodrop-final stats ([^\n]+)", text)
+    if not matches:
         raise RuntimeError(f"failed to parse nodrop stats:\n{text}")
-    seen, emitted, dropped, ring_full, not_ready, skipped, filtered, output_full = map(
-        int, match.groups()
+    stats = {}
+    for part in matches[-1].split():
+        if "=" in part:
+            key, value = part.split("=", 1)
+            if value.isdigit():
+                stats[key] = int(value)
+    required = (
+        "seen", "emitted", "dropped", "dropped_ring_full",
+        "dropped_not_ready", "skipped", "filtered", "drop_output_full",
     )
-    return seen, emitted, dropped, ring_full, not_ready, skipped, filtered, output_full
+    missing = [key for key in required if key not in stats]
+    if missing:
+        raise RuntimeError(f"missing nodrop stats {missing}: {matches[-1]}")
+    return tuple(stats[key] for key in required)
+
+
+def wait_nodrop_ready(args, proc, timeout=15):
+    deadline = time.monotonic() + timeout
+    last = ""
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(f"nodrop exited before readiness (rc={proc.returncode})")
+        status = run([args.nodrop_bpf_ctl, "status", "--json"], timeout=2)
+        last = (status.stdout or "") + (status.stderr or "")
+        if status.returncode == 0:
+            try:
+                data = json.loads(status.stdout)
+            except json.JSONDecodeError:
+                data = {}
+            if all(int(data.get(key, 0)) == 1 for key in ("enabled", "kfunc_ready", "nodrop_bpf_gate")):
+                return
+        time.sleep(0.1)
+    raise RuntimeError(f"nodrop did not become ready: {last}")
 
 
 def run_sysdig(args, mode, workload, run_idx):
@@ -399,15 +424,17 @@ def run_nodrop(args, workload, run_idx, mode_label="nodrop-bpf"):
         args.nodrop_bin,
         "--live",
         "--duration-sec",
-        args.capture_sec,
+        "0",
         "--thread-ring-size-mb",
         args.nodrop_thread_ring_size_mb,
+        "--uid",
+        args.nodrop_uid,
         "--stats-file",
         stats_file,
     ]
     proc = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    time.sleep(1.0)
     try:
+        wait_nodrop_ready(args, proc)
         units, throughput, metric = run_workload(args, workload)
         out, err, rc = stop_proc(proc, timeout=int(args.capture_sec) + args.nodrop_stop_timeout_sec)
         text = out + "\n" + err
@@ -533,6 +560,7 @@ def main():
     )
     parser.add_argument("--sysdig-bpf-buffer-dim", default="8388608")
     parser.add_argument("--nodrop-bin", type=Path, default=repo / "build/nodrop")
+    parser.add_argument("--nodrop-bpf-ctl", type=Path, default=repo / "build/nodrop_bpf_ctl")
     parser.add_argument(
         "--nodrop-bpf-ko",
         dest="nodrop_bpf_ko",
@@ -540,6 +568,7 @@ def main():
         default=repo / "build/nodrop_bpf.ko",
     )
     parser.add_argument("--nodrop-thread-ring-size-mb", default="8")
+    parser.add_argument("--nodrop-uid", default=str(os.getuid()))
     parser.add_argument("--nodrop-stop-timeout-sec", type=int, default=180)
     parser.add_argument("--nodrop-monitor-dir", default="/tmp/nodrop")
     args = parser.parse_args()
@@ -556,8 +585,10 @@ def main():
     run(["rmmod", "nodrop_bpf"])
     run(["rmmod", "scap"])
     run(["rmmod", "sysdig_probe"])
-    stop_nginx(args)
-    stop_redis()
+    if "nginx" in workloads:
+        stop_nginx(args)
+    if "redis" in workloads:
+        stop_redis()
     cleanup_path(args.nodrop_monitor_dir)
 
     rows = []
@@ -619,8 +650,10 @@ def main():
     run(["rmmod", "nodrop_bpf"])
     run(["rmmod", "scap"])
     run(["rmmod", "sysdig_probe"])
-    stop_nginx(args)
-    stop_redis()
+    if "nginx" in workloads:
+        stop_nginx(args)
+    if "redis" in workloads:
+        stop_redis()
 
 
 if __name__ == "__main__":

@@ -1,33 +1,42 @@
-#!/bin/sh
+#!/usr/bin/env bash
 
-if [ $# -lt 1 ] || [[ "$1" != /* ]]; then 
+set -euo pipefail
+
+if [[ $# -lt 1 || "$1" != /* ]]; then
     echo "Usage: $0 <absolute-path-to-NoDrop>"
     exit 1
 fi
 
-set -e
-
 MUSL=musl
 VERSION=1.2.3
+SHA256=7d5b0b6062521e4627e099e4c9dc8248d32a30285e959b7eecaa780cf8cfd4a4
 ROOT=$1
+ARCHIVE=${MUSL}-${VERSION}.tar.gz
 
-wget --no-check-certificate https://musl.libc.org/releases/${MUSL}-${VERSION}.tar.gz
-tar xf ${MUSL}-${VERSION}.tar.gz
+wget -O "${ARCHIVE}" \
+    "https://musl.libc.org/releases/${ARCHIVE}"
+printf '%s  %s\n' "${SHA256}" "${ARCHIVE}" | sha256sum -c -
+tar xf "${ARCHIVE}"
 
-mv ${MUSL}-${VERSION} ${ROOT}/musl-src
-mkdir -p ${ROOT}/musl
+rm -rf "${ROOT}/musl-src"
+mv "${MUSL}-${VERSION}" "${ROOT}/musl-src"
+mkdir -p "${ROOT}/musl"
 
-cd ${ROOT}/musl-src
-CFLAGS="-fPIE" ./configure --prefix=${ROOT}/musl --disable-shared --enable-optimize --disable-wrapper
-make -j`nproc`
+cd "${ROOT}/musl-src"
+CFLAGS="-fPIE" ./configure \
+    --prefix="${ROOT}/musl" \
+    --disable-shared \
+    --enable-optimize \
+    --disable-wrapper
+make -j"$(nproc)"
 make install
-cd -
+cd - >/dev/null
 
 incdir=${ROOT}/musl/include
 libdir=${ROOT}/musl/lib
 ldso=/lib/ld-musl-x86_64.so.1
 
-cat > ${ROOT}/monitor/musl.specs << EOF
+cat > "${ROOT}/monitor/musl.specs" << EOF
 %rename cpp_options old_cpp_options
 
 *cpp_options:
@@ -62,5 +71,5 @@ libgcc.a%s %:if-exists(libgcc_eh.a%s)
 
 EOF
 
-rm -rf ${ROOT}/musl-src
-rm ${MUSL}-${VERSION}.tar.gz
+rm -rf "${ROOT}/musl-src"
+rm -f "${ARCHIVE}"

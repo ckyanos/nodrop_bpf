@@ -1,0 +1,4 @@
+interface:
+  display_name: "NoDrop Build and Smoke"
+  short_description: "Build and verify the NoDrop BPF runtime path"
+  default_prompt: "Use $nodrop-build-smoke to build NoDrop BPF and run the required smoke validation."

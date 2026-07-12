@@ -11,6 +11,8 @@ dump.rdb
 __pycache__/
 *.pyc
 *build*
+!.agents/skills/nodrop-build-smoke/
+!.agents/skills/nodrop-build-smoke/**
 nginx_/
 nginx-*/
 wrk_/

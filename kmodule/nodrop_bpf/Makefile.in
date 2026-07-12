@@ -16,18 +16,25 @@ nodrop_bpf-y := \
 obj-m += nodrop_bpf.o
 ccflags-y += @KBUID_FLAGS@ -g
 
-KDIR ?= /lib/modules/@KERNEL_RELEASE@/build
-KBUILD_BTF ?= /sys/kernel/btf/vmlinux
+KDIR ?= @NODROP_KDIR@
+KBUILD_BTF ?= @NODROP_KBUILD_BTF@
 LLVM_OBJCOPY ?= $(or $(shell command -v llvm-objcopy 2>/dev/null),$(shell command -v llvm-objcopy-18 2>/dev/null),$(shell command -v objcopy 2>/dev/null))
 export LLVM_OBJCOPY
 export KBUILD_BTF
 
 TOP := $(shell pwd)
 all:
-	@if [ -r "$(KBUILD_BTF)" ] && [ ! -e "$(KDIR)/vmlinux" ]; then \
-		ln -sf "$(KBUILD_BTF)" "$(KDIR)/vmlinux"; \
-	fi
-	$(MAKE) -C $(KDIR) M=$(TOP) modules
+	@set -eu; \
+	created_btf_link=0; \
+	cleanup_btf_link() { \
+		if [ "$$created_btf_link" = 1 ]; then rm -f "$(KDIR)/vmlinux"; fi; \
+	}; \
+	trap cleanup_btf_link EXIT INT TERM; \
+	if [ -r "$(KBUILD_BTF)" ] && [ ! -e "$(KDIR)/vmlinux" ]; then \
+		ln -s "$(KBUILD_BTF)" "$(KDIR)/vmlinux"; \
+		created_btf_link=1; \
+	fi; \
+	$(MAKE) -C "$(KDIR)" M="$(TOP)" modules
 
 .PHONY: clean
 clean:

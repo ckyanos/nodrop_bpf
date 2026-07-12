@@ -2,6 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+"${ROOT_DIR}/scripts/lab/guest-guard.sh"
 BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 TARGET_UID="${TARGET_UID:-1000}"
 DURATION_SEC="${DURATION_SEC:-12}"

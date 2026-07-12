@@ -1,0 +1,53 @@
+name: vm-runtime
+
+on:
+  workflow_dispatch:
+    inputs:
+      vm:
+        description: Disposable libvirt Guest
+        required: true
+        default: kmod-noble-68
+      keep_vm_on_failure:
+        description: Leave a failed Guest running for manual inspection
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-module-lab-runtime
+  cancel-in-progress: false
+
+jobs:
+  strict-smoke:
+    runs-on: [self-hosted, linux, x64, kernel-module-lab]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Deterministic checks
+        run: |
+          make check
+          make agent-check
+      - name: Build in disposable Guest
+        run: make vm-build VM="${{ inputs.vm }}"
+      - name: Strict smoke in disposable Guest
+        env:
+          KEEP_VM_ON_FAILURE: ${{ inputs.keep_vm_on_failure && '1' || '0' }}
+        run: make smoke VM="${{ inputs.vm }}"
+      - name: Stage latest VM evidence
+        if: always()
+        run: |
+          mkdir -p vm-evidence
+          latest="$(find -L /srv/kernel-module-lab/logs/nodrop_bpf/${{ inputs.vm }} -mindepth 1 -maxdepth 1 -type d | sort | tail -n1)"
+          test -n "$latest"
+          cp -a "$latest/." vm-evidence/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nodrop-bpf-${{ inputs.vm }}-evidence
+          path: vm-evidence
+

@@ -1,0 +1,68 @@
+# NoDrop BPF Architecture
+
+## Data Path
+
+```text
+tracepoint workload
+  -> kmodule/bpf syscall dispatch and filler
+  -> typed kfunc event builder
+  -> nodrop_bpf.ko per-thread state and buffer
+  -> threadlet invokes monitor in the traced thread
+  -> monitor parses records and writes /tmp/nodrop/*.buf
+  -> kernel restores the host thread context
+```
+
+The eBPF layer owns syscall selection, event type, parameter order, and payload capture. It submits a complete event through `nod_bpf_event_begin`, append operations, and `nod_bpf_event_commit`.
+
+The kernel module owns runtime filtering, per-thread state, buffering, flush decisions, monitor loading, monitor invocation, context restoration, exit handling, and status counters. It does not reinterpret syscall semantics.
+
+## Control Plane
+
+The userspace loader opens the BPF object, configures filters, loads and attaches programs, installs active tail fillers, enables `/proc/nodrop_bpf`, and starts recording. The installed `nodrop_bpf` wrapper coordinates the collector and `nodrop_bpf_ctl`.
+
+Supported modes:
+
+- global capture;
+- target process ID;
+- process-name capture using `task->comm`;
+- loader-level UID and TID filtering.
+
+Status includes enabled state, runtime state, target, active threads, capture outcomes, attach results, kfunc/threadlet readiness, flush reasons, last error, and invariant violation state.
+
+## Per-Thread Ownership
+
+Each traced thread receives its own `nod_proc_info` and buffer. The main path does not aggregate events into a shared central ring. This ownership model prevents unrelated traced threads from competing for a single consumer position and lets the current thread execute its own monitor work.
+
+`threadlet.c` lazily creates per-thread state, appends complete events, triggers watermark flushes, invokes monitor task work, and releases state after thread/process exit.
+
+## Monitor Execution
+
+The monitor is a static PIE executable with a custom entry path. The kernel module maps a separated stack and event buffer into the target process, transfers control to the monitor, and restores the original host context after monitor completion.
+
+The monitor currently formats event records and writes per-invocation files under `/tmp/nodrop`. It is not an independent daemon and does not contain a Lua runtime.
+
+## Exit and Flush Lifecycle
+
+Pending records can be flushed for:
+
+- event exit;
+- process exit;
+- runtime stop;
+- buffer watermark.
+
+The x86-64 exit path uses an ftrace IP-modify hook around `x64_sys_call` so `exit` and `exit_group` can run the required final monitor work before the original syscall completes.
+
+## Design Invariants
+
+1. Event ABI order is identical from schema generation through monitor parsing.
+2. No central event buffer is introduced into the primary path.
+3. Every committed event has one terminal outcome: emitted, dropped, skipped, or filtered.
+4. Thread/process exit handles pending records before state release.
+5. Monitor execution returns through the expected context restoration path.
+6. Runtime and teardown release task work, ftrace hooks, mappings, buffers, and RCU-owned state.
+
+## Decisions
+
+- [eBPF/kfunc/threadlet pipeline](decisions/0001-ebpf-kfunc-threadlet-pipeline.md)
+- [Per-thread buffer ownership](decisions/0002-per-thread-buffer-ownership.md)
+- [Monitor execution model](decisions/0003-monitor-execution-model.md)

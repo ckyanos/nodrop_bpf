@@ -1,0 +1,4 @@
+interface:
+  display_name: "NoDrop Event Schema"
+  short_description: "Change and validate NoDrop event schemas safely"
+  default_prompt: "Use $nodrop-event-schema to implement and validate this NoDrop event or filler change."

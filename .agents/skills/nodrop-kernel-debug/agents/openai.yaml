@@ -1,0 +1,4 @@
+interface:
+  display_name: "NoDrop Kernel Debug"
+  short_description: "Trace NoDrop kernel and eBPF failures end to end"
+  default_prompt: "Use $nodrop-kernel-debug to diagnose this NoDrop BPF kernel or runtime failure."

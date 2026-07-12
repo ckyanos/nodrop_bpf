@@ -1,5 +1,7 @@
 # NoDrop BPF Observability Demo
 
+The canonical observability documentation is [docs/observability.md](../docs/observability.md). This file retains directory-local commands and implementation notes for the stack assets below.
+
 This directory turns NoDrop BPF into a small observability portfolio project:
 
 ```text
