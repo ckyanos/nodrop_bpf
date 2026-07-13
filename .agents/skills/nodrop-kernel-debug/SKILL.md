@@ -23,7 +23,7 @@ source -> build artifact -> module load -> kfunc/BTF -> BPF load/attach
 
 ## Workflow
 
-1. After the active record is valid, read the root and affected subsystem `AGENTS.md` files plus `docs/runbook.md`.
+1. After the active record is valid, read the root and affected subsystem `AGENTS.md` files plus `docs/developer/debugging.md` and `docs/developer/vm-testing.md`.
 2. Record commit, kernel, architecture, headers, BTF, toolchain, module/collector state, and exact failing command.
 3. Collect `nodrop_bpf doctor`, `status --json`, `lsmod`, `/proc/nodrop_bpf`, module BTF, bpftool state, collector logs, and the matching dmesg interval.
 4. Separate build, load, symbol/BTF/kfunc, verifier, attach, workload, submit, monitor, and teardown failures.

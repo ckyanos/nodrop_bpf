@@ -13,7 +13,7 @@ description: Prepare, run, validate, and report reproducible NoDrop BPF capture 
 
 ## Workflow
 
-1. After the active record is valid, read `AGENTS.md`, every applicable nested `AGENTS.md`, and `docs/benchmarks.md`.
+1. After the active record is valid, read `AGENTS.md`, every applicable nested `AGENTS.md`, and `docs/developer/benchmarking.md`.
 2. Record commit, kernel, CPU, toolchain, module state, free disk, workloads, modes, and comparison scope.
 3. Run `make check`, `make vm-build`, and `make smoke` before a long benchmark.
 4. Use `make bench-smoke VM=kmod-noble-68` for one NoDrop I/O Guest case.

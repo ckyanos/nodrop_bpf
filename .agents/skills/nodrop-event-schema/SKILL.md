@@ -13,7 +13,7 @@ description: Implement and validate NoDrop BPF syscall, event schema, parameter,
 
 ## Workflow
 
-1. After the active record is valid, read `AGENTS.md`, `kmodule/bpf/AGENTS.md`, and `docs/development.md`.
+1. After the active record is valid, read `AGENTS.md`, `kmodule/bpf/AGENTS.md`, and `docs/developer/event-development.md`.
 2. Identify the source table, event type, parameter ABI, syscall mapping, active filler, enter/exit tail programs, and existing focused smoke.
 3. Update source definitions before generated snapshot files.
 4. Keep parameter order and sizes identical across schema, BPF append operations, typed kfunc submission, and monitor parsing.

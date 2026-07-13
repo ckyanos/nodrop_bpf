@@ -129,6 +129,20 @@ git diff --check
 
 Run only the subsystem build and runtime targets required by the changed code, and record both the executed and intentionally omitted targets. Physical-host module loading and BPF attachment remain forbidden.
 
+## Documentation Changes
+
+Human-facing documentation is split by audience:
+
+- `docs/user/` contains installation, operation, architecture, integration, and troubleshooting material;
+- `docs/developer/` contains build, source-layout, event, ABI, test, VM, debugging, and benchmark procedures;
+- `docs/agent/` is an internal navigation layer for Agent rules and repository automation.
+
+English `*.md` pages under `docs/user/` and `docs/developer/` require matching `*.zh-CN.md` pages. Each pair must link to the other language near the top, preserve the same command and interface semantics, and avoid translating code identifiers, paths, ABI names, or command-line flags. Root and documentation landing pages follow the same English-default pairing.
+
+The audience layout does not move `docs/development-workflow.md`, `docs/development-record-template.md`, or `docs/development-records/`. These paths are part of the automation contract. Public project pages should describe current capabilities and boundaries without exposing internal P0/P1/P2 milestone labels, correction logs, Hook details, or development-record history as project features.
+
+`make check` validates bilingual pairs, language links, matching heading structure and command/API blocks, public milestone-label boundaries, Markdown links, and whitespace. `make agent-check` also validates required workflow paths, file modes, canonical document inventory, and Agent/Skill references. Any documentation add, move, or removal must update `docs/development-records/archive-inventory.json` in the same task.
+
 ## Historical Evidence
 
 Commit `2f4c9ab` is the workflow cutover and remains in the historical inventory with all of its ancestors. Every one of those 182 commits maps to exactly one of eight milestone records without rewriting commits or tags; every later non-merge commit requires a `Dev-Record` trailer. All 54 archived VM metadata files map exactly once and retain their original `/srv/kernel-module-lab/logs/` locations. The inventory stores run ID, action, base commit, dirty state, result, log directory, and metadata SHA256 without copying `.buf` files, VM images, or large artifacts. Missing or ambiguous evidence is `unknown`, and a failed run remains `failed`; neither is inferred as passing from a later result.
@@ -136,3 +150,4 @@ Commit `2f4c9ab` is the workflow cutover and remains in the historical inventory
 ## Related Development Record
 
 - [DR-20260713-001-development-workflow-closure](development-records/DR-20260713-001-development-workflow-closure.md)
+- [DR-20260713-012-bilingual-documentation-structure-reorganization](development-records/DR-20260713-012-bilingual-documentation-structure-reorganization.md)

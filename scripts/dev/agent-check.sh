@@ -6,17 +6,23 @@ cd "${ROOT_DIR}"
 
 required=(
 	AGENTS.md
-	CHANGELOG.md
-	CONTRIBUTING.md
 	README.md
-	docs/architecture.md
-	docs/development.md
+	README.zh-CN.md
+	docs/README.md
+	docs/README.zh-CN.md
+	docs/user/README.md
+	docs/user/README.zh-CN.md
+	docs/developer/README.md
+	docs/developer/README.zh-CN.md
+	docs/agent/README.md
+	docs/decisions/README.md
 	docs/development-workflow.md
 	docs/development-record-template.md
 	docs/development-records/README.md
 	docs/development-records/archive-inventory.json
-	docs/runbook.md
-	docs/testing.md
+	docs/archive/README.md
+	docs/research/README.md
+	docs/research/README.zh-CN.md
 	.agents/skills/nodrop-build-smoke/SKILL.md
 	.agents/skills/nodrop-event-schema/SKILL.md
 	.agents/skills/nodrop-kernel-debug/SKILL.md
@@ -28,8 +34,10 @@ required=(
 	.githooks/pre-push
 	.githooks/post-commit
 	scripts/dev/development_record.py
+	scripts/dev/check_documentation_structure.py
 	scripts/dev/install-hooks.sh
 	scripts/tests/test_development_workflow.py
+	scripts/tests/test_markdown_links.py
 	scripts/lab/run-vm.sh
 	scripts/lab/guest-guard.sh
 	.codex/hooks/hooks.json
@@ -47,6 +55,7 @@ git check-ignore -q .agents/skills/nodrop-build-smoke/SKILL.md && {
 
 while IFS= read -r path; do
 	[[ -z "${path}" ]] && continue
+	[[ -e "${path}" ]] || continue
 	mode="$(stat -c '%a' "${path}")"
 	case "${path}" in
 		*.sh|.githooks/*) [[ "${mode}" == 755 ]] || { echo "executable workflow file must be 0755: ${path} (${mode})" >&2; exit 1; } ;;
@@ -54,8 +63,8 @@ while IFS= read -r path; do
 	esac
 done < <(
 	git ls-files --cached --others --exclude-standard \
-		'AGENTS.md' 'README.md' 'CHANGELOG.md' 'CONTRIBUTING.md' \
-		'**/AGENTS.md' 'docs/*.md' 'docs/development-records/**' '.agents/**' '.codex/**' \
+		'AGENTS.md' 'README.md' 'README.zh-CN.md' \
+		'**/AGENTS.md' 'docs/*.md' 'docs/**/*.md' 'docs/development-records/**' '.agents/**' '.codex/**' \
 		'.githooks/**' '.github/**' 'scripts/dev/**' 'scripts/lab/**'
 )
 
@@ -126,10 +135,13 @@ rg -q 'make agent-check' .githooks/pre-commit
 rg -q 'DEFAULT_BRANCH' .github/workflows/checks.yml
 rg -q 'REF_TYPE' .github/workflows/checks.yml
 rg -q -- '--require-accepted' .github/workflows/checks.yml
+rg -Fq '[[ -e "${path}" ]] || continue' scripts/dev/agent-check.sh
 
 python3 scripts/dev/development_record.py check --all
 python3 scripts/dev/development_record.py history-audit --lab-root /nonexistent --allow-missing-lab
+python3 scripts/dev/check_documentation_structure.py
 python3 scripts/dev/check_markdown_links.py
+python3 -m unittest discover -s scripts/tests -p 'test_markdown_links.py'
 python3 -m unittest discover -s scripts/tests -p 'test_development_workflow.py'
 
 make -n dev-start dev-resume dev-check dev-finalize workflow-heartbeat hooks-install hooks-test history-audit \

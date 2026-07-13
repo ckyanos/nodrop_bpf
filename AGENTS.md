@@ -20,6 +20,8 @@ make dev-check
 - Do not put credentials, private keys, sensitive command arguments, raw captures, VM images, or large logs in a record. Link to durable evidence and include hashes when required.
 - Before completion, run the applicable validation, update every result in the record, run `make workflow-heartbeat`, and finalize with `make dev-finalize RECORD=...`. A record may be `accepted` only when required evidence and final safety state are present.
 - Every post-cutover non-merge commit must contain the trailer `Dev-Record: DR-YYYYMMDD-NNN-slug`. Records may span multiple commits, but merge readiness requires all related records to be `accepted`; use `completion_commit: SELF` for the commit that contains the final record.
+- Parallel agents must stay within their assigned path ownership. Unless explicitly delegated, only the coordinating agent updates shared workflow state such as the active development record, canonical document inventory, generated indexes, or final validation evidence.
+- After any failed multi-file patch, inspect the actual worktree and diff before retrying; earlier hunks may already be present. Prefer small, ownership-scoped patches for shared workflow files and records.
 
 ## Architecture Invariants
 
@@ -29,6 +31,15 @@ make dev-check
 - Preserve per-thread ownership and process/thread exit flushing.
 - A monitor failure must not silently corrupt kernel runtime state or host context restoration.
 - Do not directly edit files under `kmodule/bpf/generated/` without updating and validating their source snapshot.
+
+## Documentation Structure
+
+- Keep human-facing documentation under `docs/user/` and `docs/developer/`. Every English `*.md` page there must have a matching `*.zh-CN.md` page with reciprocal language links near the top; commands, paths, ABI names, and technical meaning must remain aligned.
+- Keep `README.md` as the English project entry and `README.zh-CN.md` as its Simplified Chinese counterpart. The same pairing applies to `docs/README.md`.
+- Do not place Agent instructions, correction history, development-record details, Hook internals, or milestone labels in the primary user navigation. Link maintainers to `docs/agent/README.md` instead.
+- Present NoDrop BPF publicly as a lossless capture system. Any drop or invariant failure is a violation requiring investigation, not an acceptable steady-state result; intentional filtering or skipping must remain explicit policy behavior.
+- Preserve the physical paths `docs/development-workflow.md`, `docs/development-record-template.md`, and `docs/development-records/`; scripts, Hooks, CI, Skills, and historical inventory depend on this contract.
+- Run the documentation structure and Markdown link checks through `make check`; update the canonical document inventory whenever first-party documentation is added, removed, or moved.
 
 ## Required Commands
 
@@ -74,3 +85,4 @@ Include the development-record ID, branch/commit, kernel and toolchain used, fil
 ## Related Development Record
 
 - [DR-20260713-001-development-workflow-closure](docs/development-records/DR-20260713-001-development-workflow-closure.md)
+- [DR-20260713-012-bilingual-documentation-structure-reorganization](docs/development-records/DR-20260713-012-bilingual-documentation-structure-reorganization.md)

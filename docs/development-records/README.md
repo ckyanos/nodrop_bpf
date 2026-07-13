@@ -9,7 +9,7 @@ This directory is the human entry point for the historical backfill. The machine
 - Total commit mappings: 182, with every hash present exactly once.
 - Archived VM metadata: 54 runs, with every run ID and metadata SHA256 present exactly once.
 - Run results: 25 `pass`, 28 `failed`, and 1 `unknown`.
-- Document mappings: 34 current and archived first-party documents and Agent files.
+- Document mappings: 62 current and archived first-party documents and Agent files.
 - Git history and tags were not rewritten. Raw `.buf` files, VM images, captures, and large logs remain outside Git.
 
 ## Milestones

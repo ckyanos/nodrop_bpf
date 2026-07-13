@@ -1,149 +1,119 @@
+English | [简体中文](README.zh-CN.md)
+
 # NoDrop BPF
 
-NoDrop BPF is a Linux system-event capture pipeline that combines eBPF event construction, typed kfunc handoff, a per-thread kernel data plane, and a same-thread monitor for durable event output.
+NoDrop BPF is a lossless Linux system-event capture pipeline built around eBPF event construction, a typed-kfunc handoff, per-thread kernel buffers, and same-thread monitor execution.
 
 ```text
 syscall tracepoints
-  -> eBPF event schema and fillers
-  -> typed kfunc begin/append/commit
+  -> eBPF schema and event fillers
+  -> typed kfunc begin / append / commit
   -> nodrop_bpf.ko per-thread buffer
-  -> same-thread monitor invocation
+  -> same-thread monitor
   -> /tmp/nodrop/*.buf
-       + optional Lua policy / non-blocking Falco JSONL bridge
+       + optional Lua analysis JSONL
+       + optional Falco FIFO bridge
 ```
 
-## Core Properties
+## Why this project
 
-- Event semantics and parameter capture stay in eBPF.
-- The kernel module owns per-thread buffering, lifecycle, and monitor invocation.
-- The main path does not use a centralized ring buffer.
-- The monitor runs in the traced thread context, writes formatted `.buf` output, and can execute an optional Lua policy without changing the default output contract.
-- The control plane exposes global, PID-targeted, and process-name capture modes.
-- Runtime status includes capture, drop, attach, flush, and invariant counters.
+- Event selection, parameter order, and payload construction stay in eBPF.
+- Each traced thread owns its capture state and buffer; the primary path has no centralized event ring.
+- The monitor runs in the traced thread context and returns through an explicit context-restoration path.
+- Capture, filtering, drops, flushes, invariant failures, and Lua health are exposed through structured status.
+- Optional Lua policies, Falco integration, Prometheus metrics, and Grafana dashboards build on the same capture path.
 
-## Quick Start
+Lossless capture is NoDrop BPF's defining contract: events are never silently discarded. Every event has a traceable terminal outcome; any drop or invariant failure is exposed explicitly and treated as a violation of the lossless contract.
 
-NoDrop BPF requires Linux, matching kernel headers, kernel BTF, CMake, Clang, bpftool, and the repository submodules.
+## Build
+
+Use a recursive clone on x86-64 Linux with matching kernel headers and BTF:
 
 ```bash
-git clone --recursive <repo-url> /root/nodrop_bpf
-cd /root/nodrop_bpf
+git clone --recursive https://github.com/ckyanos/nodrop_bpf.git
+cd nodrop_bpf
 
 make bootstrap
 make build
-make smoke VM=kmod-noble-68
 ```
 
-The strict smoke verifies the BPF attach path, typed kfunc gate, kernel data plane, target payload, `.buf` output, drop counters, and the corresponding kernel log interval.
-
-## Development Workflow
-
-Any code, documentation, test, Skill, Hook, CI, or configuration change must begin with one development record for the task or pull request:
+The build produces the eBPF loader, control tool, kernel module, and static monitor. Kernel-facing validation should be performed in a recoverable VM before deployment:
 
 ```bash
-make dev-start TITLE="short task title" TYPE=<type> RISK=<risk>
-# or resume the task's existing record
-make dev-resume RECORD=DR-YYYYMMDD-NNN-<slug>
-make dev-check
-# implement, keep the record current, and run the required checks
-make workflow-heartbeat
-make dev-finalize RECORD=DR-YYYYMMDD-NNN-<slug>
+make vm-build VM=my-disposable-vm
+make smoke VM=my-disposable-vm
 ```
 
-Every related post-cutover non-merge commit carries exactly one `Dev-Record: DR-YYYYMMDD-NNN-<slug>` trailer. `make bootstrap` installs the repository Hooks unless a different `core.hooksPath` is already configured; use `make hooks-install FORCE=1` only when intentionally replacing that configuration. Hooks validate local commits and pushes, while hosted CI checks the complete pull-request range and requires all referenced records to be `accepted` before merge. Read-only investigation does not require a record. See [Mandatory Development Record Workflow](docs/development-workflow.md).
+See [Getting started](docs/user/getting-started.md) for prerequisites and installation, or [VM testing](docs/developer/vm-testing.md) for the project test-lab boundary.
 
-## Installed Workflow
+## Run
+
+After building and installing inside the intended Linux system or disposable Guest:
 
 ```bash
 sudo -E make install MONITOR_PATH=/usr/lib/nodrop_bpf/monitor
-
 sudo nodrop_bpf load
 sudo nodrop_bpf start --mode global
 nodrop_bpf status --json
 sudo nodrop_bpf stop
-nodrop_bpf doctor
 ```
 
-Target a process name with:
+Capture can also target a PID or a process name. Output is written beneath `/tmp/nodrop/`; the exact paths and lifecycle are documented in [Using NoDrop BPF](docs/user/usage.md).
+
+## Lua analysis and Falco
+
+Start capture with one of the installed per-thread Lua policies:
 
 ```bash
-sudo nodrop_bpf start --mode targeted --name helloworld
+sudo nodrop_bpf start \
+  --mode global \
+  --script /usr/lib/nodrop_bpf/lua/syscall_count.lua
 ```
 
-## Validation
+`output.emit(type, fields)` produces bounded JSONL analysis records without accepting a caller-selected output path. The bundled policies cover syscall counts, error rates, and high-rate detection. A separate fixed FIFO bridge can feed raw event JSONL to the optional Falco plugin.
 
-```bash
-make check
-make agent-check
-make vm-build VM=kmod-noble-68
-make smoke VM=kmod-noble-68
-make lua-smoke VM=kmod-noble-68
-make falco-smoke VM=kmod-noble-68
-make demo-up
-make demo-check
-make demo-runtime VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
-make bench-smoke VM=kmod-noble-68
-```
+- [Lua policies](docs/user/lua-policies.md)
+- [Falco integration](docs/user/falco-integration.md)
 
-The physical host never loads NoDrop BPF or attaches its BPF programs. Runtime Make targets restore a disposable Guest from its `clean` snapshot, execute there, collect evidence, and restore the VM to a shut-off clean state. Direct `insmod`, `rmmod`, and BPF attach operations are Guest-only.
+## Observability
 
-## Lua Policies and Falco
-
-Pass an absolute Lua policy path with `--script`; `--lua` remains a compatibility alias. Without a policy, runtime behavior and `.buf` output remain unchanged:
-
-```bash
-sudo nodrop_bpf start --mode global --script /usr/lib/nodrop_bpf/lua/syscall_count.lua
-nodrop_bpf status --json
-```
-
-Each traced thread owns an independent Lua state. Policies read schema fields through `chisel.request_field` and `evt.field`, then emit flat analysis records with `output.emit(type, fields)`. Results are JSONL files under `/tmp/nodrop/*.analysis.jsonl` with the `nodrop.lua.result/v1` envelope. Installed policies include `syscall_count.lua`, `error_rate.lua`, and `high_rate_detector.lua`.
-
-The sandbox exposes only the base, table, string, math, and UTF-8 libraries, with file loading and `io`, `os`, `package`, and `debug` unavailable. `evt.emit_json()` is a dedicated non-blocking raw-event bridge to the fixed `/tmp/nodrop.fifo` Falco path; it does not accept a caller-selected path.
-
-Build the optional Falco source/extractor plugin with `make falco-plugin`. `make falco-smoke VM=kmod-noble-68` installs the pinned Falco userspace package with its kernel driver disabled, then validates a real NoDrop → Lua FIFO → Falco rule path in the disposable Guest. Once the `falco-clean` baseline exists, use `VM_SNAPSHOT=falco-clean` to reuse the preinstalled tools. See [Falco plugin](falco_plugin/README.md) for FIFO and rule configuration.
-
-## Observability Demo
-
-The repository includes a Python Prometheus exporter, Prometheus alert rules, and Grafana dashboards for capture throughput, drops, gate state, active threadlets, and flush reasons. `make demo-check` performs static configuration validation on the host; `make demo-runtime` performs live acceptance in the Guest.
+The optional observability stack exports `nodrop_bpf status --json` and runtime statistics to Prometheus, then provisions alert rules and Grafana dashboards:
 
 ```bash
 make demo-up
 make demo-check
 ```
 
-See [Observability](docs/observability.md) for the complete runtime acceptance flow.
-
-## Repository Guide
-
-- `kmodule/bpf/`: eBPF programs, syscall dispatch, active fillers, and generated tables.
-- `kmodule/nodrop_bpf/`: typed kfunc provider, per-thread data plane, exit handling, and control interface.
-- `include/nodrop_bpf/`: shared kernel/userspace ABI.
-- `user/`: libbpf loader, runtime control, filters, and statistics.
-- `monitor/`: injected same-thread monitor and event formatter.
-- `falco_plugin/`: optional Falco JSONL source and field extractor.
-- `scripts/tests/`: static, payload, runtime, and benchmark tests.
-- `observability/`: exporter and dashboard stack.
+See [Observability](docs/user/observability.md) for metrics, endpoints, and runtime acceptance.
 
 ## Documentation
 
-- [Architecture](docs/architecture.md)
-- [Development](docs/development.md)
-- [Mandatory development record workflow](docs/development-workflow.md)
-- [Development record template](docs/development-record-template.md)
-- [Runbook](docs/runbook.md)
-- [Testing](docs/testing.md)
-- [Benchmarks](docs/benchmarks.md)
-- [Observability](docs/observability.md)
-- [Roadmap](docs/roadmap.md)
-- [Contributing](CONTRIBUTING.md)
+- [Documentation home](docs/README.md)
+- [User guide](docs/user/README.md)
+- [Developer guide](docs/developer/README.md)
+- [Architecture](docs/user/architecture.md)
+- [Troubleshooting](docs/user/troubleshooting.md)
+- [Architecture decisions](docs/decisions/README.md)
 
-## Project Evolution
+## Repository map
 
-- **2026.03-2026.05:** implemented the eBPF capture path, typed kfunc handoff, per-thread kernel data plane, monitor execution model, control interface, event coverage, smoke tests, and benchmark tooling.
-- **2026.07:** consolidated developer and Agent rules, unified Make targets, repository Skills, deterministic checks, and layered CI workflows.
+| Path | Responsibility |
+| --- | --- |
+| `kmodule/bpf/` | eBPF programs, syscall dispatch, fillers, and generated tables |
+| `kmodule/nodrop_bpf/` | typed-kfunc provider, per-thread data plane, exit handling, and control interface |
+| `include/nodrop_bpf/` | shared kernel/userspace ABI |
+| `user/` | loader, control CLI, filters, and statistics |
+| `monitor/` | same-thread monitor, event formatter, and Lua runtime |
+| `falco_plugin/` | optional Falco source and field-extractor plugin |
+| `observability/` | Prometheus exporter, alerts, and Grafana provisioning |
+| `scripts/` | development, VM, smoke, demo, and benchmark automation |
 
-NoDrop BPF is Linux-only. Load and runtime tests should use a recoverable VM when changing kfunc registration, thread context restoration, ftrace exit handling, RCU ownership, or module teardown.
+## Safety and support boundary
 
-## Related Development Record
+The current NoDrop BPF build and runtime baseline is Linux x86-64 with kernel-version-compatible headers, BTF, module interfaces, and eBPF support. First execution of changes to kfunc registration, ftrace exit handling, context restoration, RCU ownership, or module teardown belongs in a disposable VM. VM-backed development and test targets keep module loading and BPF attachment inside the configured Guest; installed `nodrop_bpf load` and `nodrop_bpf start` commands act on the current system and therefore require an explicit operator decision.
 
-- [DR-20260713-001-development-workflow-closure](docs/development-records/DR-20260713-001-development-workflow-closure.md)
+## License
+
+See [LICENSE](LICENSE).
+
+<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->

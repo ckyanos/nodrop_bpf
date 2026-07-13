@@ -1337,31 +1337,27 @@
   "documents": [
     {
       "path": "AGENTS.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
-    },
-    {
-      "path": "CHANGELOG.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
-    },
-    {
-      "path": "CONTRIBUTING.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
       "path": "README.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
-      "path": "docs/BENCHMARK_FLOW.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
+      "path": "README.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
-      "path": "docs/EVENT_ADD_PLAYBOOK.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
+      "path": "docs/README.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
-      "path": "docs/architecture.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
+      "path": "docs/README.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/agent/README.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
       "path": "docs/archive/BENCHMARK_FLOW_2026-05-06_pre_rewrite.md",
@@ -1384,20 +1380,16 @@
       "record_id": "DR-20260713-005-history-event-coverage-restructure"
     },
     {
+      "path": "docs/archive/README.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
       "path": "docs/archive/STARTUP_2026-05-07_legacy.md",
       "record_id": "DR-20260713-005-history-event-coverage-restructure"
     },
     {
       "path": "docs/archive/TEST_FLOW_2026-05-07_legacy.md",
       "record_id": "DR-20260713-005-history-event-coverage-restructure"
-    },
-    {
-      "path": "docs/benchmark.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
-    },
-    {
-      "path": "docs/benchmarks.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
     },
     {
       "path": "docs/decisions/0001-ebpf-kfunc-threadlet-pipeline.md",
@@ -1412,44 +1404,164 @@
       "record_id": "DR-20260713-001-development-workflow-closure"
     },
     {
+      "path": "docs/decisions/README.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/README.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/README.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/benchmarking.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/benchmarking.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/build.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/build.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/debugging.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/debugging.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/event-development.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/event-development.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/kernel-and-abi.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/kernel-and-abi.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/repository-layout.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/repository-layout.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/testing.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/testing.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/vm-testing.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/vm-testing.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
       "path": "docs/development-record-template.md",
       "record_id": "DR-20260713-001-development-workflow-closure"
     },
     {
       "path": "docs/development-workflow.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
-      "path": "docs/development.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
+      "path": "docs/research/README.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
-      "path": "docs/lua-p0-acceptance.md",
-      "record_id": "DR-20260713-009-history-lua-p0"
+      "path": "docs/research/README.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
-      "path": "docs/observability.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
+      "path": "docs/user/README.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
-      "path": "docs/roadmap.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
+      "path": "docs/user/README.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
-      "path": "docs/runbook.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
+      "path": "docs/user/architecture.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
-      "path": "docs/start.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
+      "path": "docs/user/architecture.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
-      "path": "docs/testing.md",
-      "record_id": "DR-20260713-001-development-workflow-closure"
+      "path": "docs/user/falco-integration.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/user/falco-integration.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/user/getting-started.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/user/getting-started.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/user/lua-policies.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/user/lua-policies.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/user/observability.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/user/observability.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/user/troubleshooting.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/user/troubleshooting.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/user/usage.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/user/usage.zh-CN.md",
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
       "path": "falco_plugin/README.md",
-      "record_id": "DR-20260713-008-history-lua-falco-integration"
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
       "path": "kmodule/bpf/AGENTS.md",
@@ -1465,7 +1577,7 @@
     },
     {
       "path": "observability/README.md",
-      "record_id": "DR-20260713-006-history-observability-resource-branch"
+      "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
     },
     {
       "path": "user/AGENTS.md",

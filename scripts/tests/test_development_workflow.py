@@ -659,6 +659,40 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         self.workflow("post-commit")
         self.assertFalse(self.active.exists())
 
+    def test_prepare_commit_msg_accepts_amend_commit_object(self) -> None:
+        self.activate(FIXTURE_RECORD)
+        message = self.repo / "amend-message.txt"
+        message.write_text("test: amend existing commit\n", encoding="utf-8")
+
+        result = self.workflow(
+            "prepare-commit-msg", str(message), "commit", "HEAD"
+        )
+
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(message.read_text(encoding="utf-8").count("Dev-Record:"), 1)
+
+    def test_post_commit_preserves_pointer_for_modified_accepted_record(self) -> None:
+        record_id = "DR-20260713-912-modified-accepted-pointer"
+        path = self.write_record(record_id, status="accepted")
+        self.commit_without_hooks(
+            "test: accepted record before amendment",
+            record_id,
+            str(path.relative_to(self.repo)),
+        )
+        self.activate(record_id)
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                "title: Temporary workflow fixture",
+                "title: Temporary workflow fixture with amendment",
+            ),
+            encoding="utf-8",
+        )
+
+        self.workflow("post-commit")
+
+        self.assertTrue(self.active.is_file())
+        self.assertIn(record_id, self.active.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

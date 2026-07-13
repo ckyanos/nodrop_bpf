@@ -1,0 +1,75 @@
+# Getting Started
+
+English | [简体中文](getting-started.zh-CN.md)
+
+This guide builds NoDrop BPF from source, installs its runtime components, and starts a global capture.
+
+## Requirements
+
+- x86-64 Linux with matching kernel headers and readable kernel BTF.
+- Git, CMake, Make, Python 3, a C compiler, Clang/LLVM, Cargo, pkg-config, bpftool, wget, tar, and `sha256sum`.
+- `llvm-objcopy`, or a compatible `objcopy` fallback; recursive repository submodules are initialized by bootstrap.
+- Root privileges for installation, module loading, and capture startup.
+
+NoDrop BPF includes a kernel module and eBPF programs. Evaluate a new build in a recoverable test environment before using it on an important system.
+
+## Clone and Build
+
+```bash
+git clone --recursive https://github.com/ckyanos/nodrop_bpf.git
+cd nodrop_bpf
+
+make bootstrap
+make build MONITOR_PATH=/usr/lib/nodrop_bpf/monitor
+```
+
+`make bootstrap` validates host tools and kernel inputs, initializes submodules, and prepares the bundled musl and Lua sources. It does not install missing system packages. A normal rebuild only needs `make build`.
+
+## Install
+
+```bash
+sudo -E make install MONITOR_PATH=/usr/lib/nodrop_bpf/monitor
+```
+
+The default installation provides:
+
+```text
+/usr/bin/nodrop_bpf
+/usr/bin/nodrop_bpf_ctl
+/usr/bin/nodrop_bpf_collector
+/usr/lib/nodrop_bpf/monitor
+/usr/lib/nodrop_bpf/nodrop_bpf.ko
+/usr/lib/nodrop_bpf/lua/*.lua
+```
+
+## Run a First Capture
+
+```bash
+sudo nodrop_bpf load
+sudo nodrop_bpf start --mode global
+nodrop_bpf status --json
+```
+
+Run a small workload in another shell, then inspect the output:
+
+```bash
+ls -lh /tmp/nodrop/
+```
+
+The default capture contract is `/tmp/nodrop/*.buf`. Starting without a Lua policy does not create analysis JSONL and does not change the `.buf` output contract.
+
+## Stop Capture
+
+```bash
+sudo nodrop_bpf stop
+```
+
+Use `nodrop_bpf doctor` when the load, collector, or status path does not look healthy.
+
+## Next Steps
+
+- Select a PID or process name in [Usage](usage.md).
+- Add structured analysis with [Lua Policies](lua-policies.md).
+- Connect the capture path to [Falco](falco-integration.md) or the [observability stack](observability.md).
+
+<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->

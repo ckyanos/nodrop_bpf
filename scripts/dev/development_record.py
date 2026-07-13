@@ -891,6 +891,14 @@ def cmd_post_commit(args: argparse.Namespace) -> int:
         if pointer.exists() and pointer.read_text(encoding="utf-8").strip().endswith(
             f"/{trailer}.md"
         ):
+            try:
+                active = read_active()
+                relative = str(active.relative_to(ROOT))
+                committed_text = run_git("show", f"HEAD:{relative}")
+            except WorkflowError:
+                return 0
+            if active.read_text(encoding="utf-8").strip() != committed_text:
+                return 0
             pointer.unlink()
     return 0
 
@@ -929,8 +937,7 @@ def sha256_file(path: Path) -> str:
 def canonical_documents() -> set[str]:
     paths = {
         "README.md",
-        "CHANGELOG.md",
-        "CONTRIBUTING.md",
+        "README.zh-CN.md",
         "AGENTS.md",
         "falco_plugin/README.md",
         "observability/README.md",
@@ -1191,6 +1198,7 @@ def build_parser() -> argparse.ArgumentParser:
     prepare = sub.add_parser("prepare-commit-msg")
     prepare.add_argument("message_file")
     prepare.add_argument("source", nargs="?", default="")
+    prepare.add_argument("commit_object", nargs="?", default="")
     prepare.set_defaults(func=cmd_prepare_commit_msg)
 
     message = sub.add_parser("commit-msg")

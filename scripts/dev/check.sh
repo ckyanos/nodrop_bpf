@@ -8,6 +8,8 @@ python3 scripts/nodrop_bpf_active_check.py
 python3 scripts/nodrop_bpf_table_check.py
 python3 -m unittest discover -s observability/exporter -p 'test_*.py'
 python3 -m compileall -q scripts observability
+python3 scripts/dev/check_documentation_structure.py
+python3 -m unittest discover -s scripts/tests -p 'test_markdown_links.py'
 
 abi_test="$(mktemp /tmp/nodrop-bpf-abi-layout.XXXXXX)"
 trap 'rm -f "${abi_test}"' EXIT

@@ -12,18 +12,20 @@ REPO = Path(__file__).resolve().parents[2]
 LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
 
 
-def main() -> int:
+def check_repository(repo: Path) -> list[str]:
     errors: list[str] = []
     proc = subprocess.run(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard", "*.md"],
-        cwd=REPO,
+        cwd=repo,
         check=True,
         text=True,
         stdout=subprocess.PIPE,
     )
     for relative in proc.stdout.splitlines():
-        path = REPO / relative
+        path = repo / relative
         if relative.startswith("docs/archive/"):
+            continue
+        if not path.is_file():
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         for raw_target in LINK_RE.findall(text):
@@ -33,12 +35,17 @@ def main() -> int:
             target = unquote(target.split("#", 1)[0])
             resolved = (path.parent / target).resolve()
             try:
-                resolved.relative_to(REPO)
+                resolved.relative_to(repo)
             except ValueError:
-                errors.append(f"{path.relative_to(REPO)}: link escapes repository: {raw_target}")
+                errors.append(f"{path.relative_to(repo)}: link escapes repository: {raw_target}")
                 continue
             if not resolved.exists():
-                errors.append(f"{path.relative_to(REPO)}: missing link target: {raw_target}")
+                errors.append(f"{path.relative_to(repo)}: missing link target: {raw_target}")
+    return errors
+
+
+def main() -> int:
+    errors = check_repository(REPO)
 
     if errors:
         print("Markdown link check failed:", file=sys.stderr)

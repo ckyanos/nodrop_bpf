@@ -1,0 +1,44 @@
+# NoDrop BPF User Guide
+
+English | [简体中文](README.zh-CN.md)
+
+NoDrop BPF provides lossless Linux system-event capture through an eBPF-to-kernel-module pipeline and writes per-thread file output. An optional Lua layer produces structured analysis results, while optional Falco and Prometheus integrations connect the capture path to detection and dashboards.
+
+## Start Here
+
+- [Getting Started](getting-started.md): build, install, and run a first capture.
+- [Usage](usage.md): choose a capture target, inspect status, and find runtime output.
+- [Architecture](architecture.md): understand the data path and ownership model.
+- [Lua Policies](lua-policies.md): run bundled policies and consume analysis JSONL.
+- [Falco Integration](falco-integration.md): send raw events to Falco through the fixed FIFO bridge.
+- [Observability](observability.md): expose metrics through Prometheus and Grafana.
+- [Troubleshooting](troubleshooting.md): diagnose common load, capture, Lua, and integration problems.
+
+## Project at a Glance
+
+```text
+syscall tracepoints
+  -> eBPF schema and fillers
+  -> typed kfunc handoff
+  -> nodrop_bpf.ko per-thread buffer
+  -> same-thread monitor
+  -> /tmp/nodrop/*.buf
+       + optional Lua analysis JSONL
+       + optional non-blocking Falco FIFO
+```
+
+The primary path does not use a centralized event buffer. Event meaning and parameter order remain in eBPF; the kernel module manages per-thread state, flushing, monitor execution, and lifecycle cleanup.
+
+## Runtime Outputs
+
+| Output | Purpose |
+| --- | --- |
+| `/tmp/nodrop/*.buf` | Default formatted capture output |
+| `/tmp/nodrop/*.analysis.jsonl` | Per-thread Lua analysis results |
+| `/tmp/nodrop.fifo` | Fixed non-blocking raw-event bridge for Falco |
+| `nodrop_bpf status --json` | Capture and Lua health status |
+| `http://localhost:9108/metrics` | Optional Prometheus exporter endpoint |
+
+For source builds, testing, and subsystem changes, see the [Developer Guide](../developer/README.md).
+
+<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->

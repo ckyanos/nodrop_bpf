@@ -1,6 +1,6 @@
 # NoDrop BPF Observability Demo
 
-The canonical observability documentation is [docs/observability.md](../docs/observability.md). This file retains directory-local commands and implementation notes for the stack assets below.
+The maintained user guide is [Observability](../docs/user/observability.md). This file retains directory-local commands and implementation notes for the stack assets below.
 
 This directory turns NoDrop BPF into a small observability portfolio project:
 
@@ -28,11 +28,11 @@ Boundary: this is observability for NoDrop BPF's eBPF sensing and threadlet data
 
 ## Quick Start
 
-Build and start NoDrop BPF on the host:
+Build and start NoDrop BPF on the intended Linux target or inside a disposable Guest. Do not load the experimental module on the physical development host:
 
 ```bash
 cd /root/nodrop_bpf
-cmake --build build --target bpf -j"$(nproc)"
+make build
 sudo nodrop_bpf load
 sudo nodrop_bpf start --mode global
 ```
@@ -186,3 +186,7 @@ python3 scripts/nodrop_bpf_table_check.py
 ## Related Development Record
 
 - [DR-20260713-006-history-observability-resource-branch](../docs/development-records/DR-20260713-006-history-observability-resource-branch.md)
+
+<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+
+<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
