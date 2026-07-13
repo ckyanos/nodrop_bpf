@@ -104,3 +104,7 @@ sudo nodrop_hybrid_ctl stop
 - `collector exited too early`：
   - 先看 `--log-file` 对应日志（默认 `/tmp/nodrop_bpf/hybrid_collector.log`）。
   - 若日志包含 `RLIMIT_MEMLOCK -EPERM`，需为运行环境放开 memlock（例如 systemd limit / 容器能力设置），否则 `start` 会 fail-fast 回滚。
+
+## Related Development Record
+
+- [DR-20260713-005-history-event-coverage-restructure](../development-records/DR-20260713-005-history-event-coverage-restructure.md)

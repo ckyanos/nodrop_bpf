@@ -651,3 +651,7 @@ hybrid 的 `delivery_gap = seen - success = dropped + skipped + isolated`。这�
 1. 继续收敛 hybrid-full 的 `skipped` 来源，尤其是 IO producer 大压力下剩余无法 fallback 的事件；优先补小栈事件，谨慎处理 `exec` 这类带 pathname 大缓冲的事件。
 2. 根据三类 workload 的短烟测结果，固定正式三轮 benchmark 的机器空闲状态、CPU 频率和后台进程约束。
 3. 如需扩展 Redis 压力模型，可增加 `/root/nodrop_bpf/benchmark/redis/memtier_/memtier_benchmark` workload。
+
+## Related Development Record
+
+- [DR-20260713-005-history-event-coverage-restructure](../development-records/DR-20260713-005-history-event-coverage-restructure.md)

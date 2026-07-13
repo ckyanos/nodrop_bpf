@@ -1,5 +1,17 @@
 # NoDrop BPF Testing
 
+## Workflow Gate
+
+Every mutating task has an active development record before implementation. The record selects the test levels required by the affected `AGENTS.md`, then captures each command, result, evidence path, intentionally omitted test, and final safety state. Validate the workflow metadata with:
+
+```bash
+make dev-check
+make workflow-heartbeat
+make hooks-test
+```
+
+`make dev-finalize RECORD=<record-id>` requires concrete validation and risk information before changing a record to `accepted`. Hosted CI validates `Dev-Record` trailers over the complete pull-request commit range and rejects merge while any referenced record remains incomplete. See [Mandatory Development Record Workflow](development-workflow.md).
+
 ## Level 1: Deterministic Checks
 
 ```bash
@@ -13,6 +25,9 @@ Coverage:
 - generated table snapshot;
 - exporter unit tests;
 - stable ioctl structure sizes and command numbers;
+- every layered `AGENTS.md` file and its `0644` mode;
+- repository Skill names, frontmatter, `openai.yaml`, and relative references;
+- Hook configuration, development-record template, and historical indexes;
 - Python and shell syntax;
 - repository Markdown links;
 - whitespace errors.
@@ -96,3 +111,7 @@ Use the `kmod-noble-68` clean snapshot for every kernel runtime execution, inclu
 - module unload behavior.
 
 Archive the exact commit, kernel, config, commands, stdout/stderr, status JSON, verifier log, dmesg delta, and output sample.
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](development-records/DR-20260713-001-development-workflow-closure.md)

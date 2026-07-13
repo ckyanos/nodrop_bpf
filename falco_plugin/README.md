@@ -33,3 +33,7 @@ If the lab has a preprovisioned `falco-clean` snapshot, select it explicitly:
 ```bash
 make falco-smoke VM=kmod-noble-68 VM_SNAPSHOT=falco-clean
 ```
+
+## Related Development Record
+
+- [DR-20260713-008-history-lua-falco-integration](../docs/development-records/DR-20260713-008-history-lua-falco-integration.md)

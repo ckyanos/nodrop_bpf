@@ -1,5 +1,6 @@
 # Kernel Data Plane Instructions
 
+- Follow the root mandatory development-record workflow before modifying this subsystem. Write lifecycle decisions, exact commands, dmesg evidence, failures, and initial/final module state to the active record as work proceeds.
 - Preserve per-thread `nod_proc_info` and buffer ownership.
 - Keep typed kfunc begin/append/commit validation consistent with the shared event ABI.
 - Maintain correct behavior for watermark, event exit, process exit, and stop flush reasons.
@@ -18,3 +19,7 @@ scripts/tests/nodrop_bpf_kfunc_selfcheck.sh
 ```
 
 Capture the matching dmesg interval and report final module state.
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](../../docs/development-records/DR-20260713-001-development-workflow-closure.md)

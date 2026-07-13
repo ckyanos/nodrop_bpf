@@ -23,3 +23,7 @@ Load a static PIE monitor image, prepare a separated stack and mapped buffer sta
 ## Validation
 
 Static PIE build checks, strict payload output, control-byte validation, context restoration, exit flush tests, dmesg inspection, and module unload testing.
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](../development-records/DR-20260713-001-development-workflow-closure.md)

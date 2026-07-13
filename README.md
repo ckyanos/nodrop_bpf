@@ -36,6 +36,22 @@ make smoke VM=kmod-noble-68
 
 The strict smoke verifies the BPF attach path, typed kfunc gate, kernel data plane, target payload, `.buf` output, drop counters, and the corresponding kernel log interval.
 
+## Development Workflow
+
+Any code, documentation, test, Skill, Hook, CI, or configuration change must begin with one development record for the task or pull request:
+
+```bash
+make dev-start TITLE="short task title" TYPE=<type> RISK=<risk>
+# or resume the task's existing record
+make dev-resume RECORD=DR-YYYYMMDD-NNN-<slug>
+make dev-check
+# implement, keep the record current, and run the required checks
+make workflow-heartbeat
+make dev-finalize RECORD=DR-YYYYMMDD-NNN-<slug>
+```
+
+Every related post-cutover non-merge commit carries exactly one `Dev-Record: DR-YYYYMMDD-NNN-<slug>` trailer. `make bootstrap` installs the repository Hooks unless a different `core.hooksPath` is already configured; use `make hooks-install FORCE=1` only when intentionally replacing that configuration. Hooks validate local commits and pushes, while hosted CI checks the complete pull-request range and requires all referenced records to be `accepted` before merge. Read-only investigation does not require a record. See [Mandatory Development Record Workflow](docs/development-workflow.md).
+
 ## Installed Workflow
 
 ```bash
@@ -112,6 +128,8 @@ See [Observability](docs/observability.md) for the complete runtime acceptance f
 
 - [Architecture](docs/architecture.md)
 - [Development](docs/development.md)
+- [Mandatory development record workflow](docs/development-workflow.md)
+- [Development record template](docs/development-record-template.md)
 - [Runbook](docs/runbook.md)
 - [Testing](docs/testing.md)
 - [Benchmarks](docs/benchmarks.md)
@@ -125,3 +143,7 @@ See [Observability](docs/observability.md) for the complete runtime acceptance f
 - **2026.07:** consolidated developer and Agent rules, unified Make targets, repository Skills, deterministic checks, and layered CI workflows.
 
 NoDrop BPF is Linux-only. Load and runtime tests should use a recoverable VM when changing kfunc registration, thread context restoration, ftrace exit handling, RCU ownership, or module teardown.
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](docs/development-records/DR-20260713-001-development-workflow-closure.md)

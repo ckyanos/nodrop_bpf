@@ -1,5 +1,6 @@
 # Userspace Loader Instructions
 
+- Follow the root mandatory development-record workflow before modifying this subsystem. Write ABI/status decisions, exact commands, results, failures, and cleanup evidence to the active record as work proceeds.
 - Preserve the load sequence: open object, apply configuration, create maps, verify/load programs, install tail fillers, attach, enable kmod runtime, then start recording.
 - Keep global, PID, TID, UID, and process-name filter semantics explicit.
 - Synchronize ioctl structures and status fields with the shared ABI and control CLI.
@@ -14,3 +15,7 @@ make build
 make check
 make smoke VM=kmod-noble-68
 ```
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](../docs/development-records/DR-20260713-001-development-workflow-closure.md)

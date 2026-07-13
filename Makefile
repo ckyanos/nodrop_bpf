@@ -17,6 +17,10 @@ SSH_KEY ?= /root/.ssh/kernel_module_lab
 VM_TIMEOUT ?= 900
 KEEP_VM_ON_FAILURE ?= 0
 FALCO_VERSION ?= 0.44.1
+FORCE ?= 0
+HISTORY_ALLOW_MISSING_LAB ?= 0
+
+export TITLE TYPE RISK RECORD FORCE LAB_ROOT
 
 NODROP_KERNEL_RELEASE ?=
 NODROP_KDIR ?=
@@ -37,7 +41,8 @@ ifneq ($(strip $(MONITOR_PATH)),)
 CMAKE_CONFIG_ARGS += -DMONITOR_PATH=$(MONITOR_PATH)
 endif
 
-.PHONY: help bootstrap configure build falco-plugin vm-build check agent-check smoke lua-smoke falco-smoke demo-up demo-down \
+.PHONY: help bootstrap configure build falco-plugin vm-build check agent-check dev-start dev-resume dev-check \
+	dev-finalize workflow-heartbeat hooks-install hooks-test history-audit smoke lua-smoke falco-smoke demo-up demo-down \
 	demo-check demo-runtime bench-smoke bench guest-build guest-smoke \
 	guest-lua-smoke guest-falco-smoke guest-demo-runtime guest-bench-smoke guest-bench install uninstall clean \
 	bpf bpf_load bpf_verify bpf_unified_bench nodrop_kmod_cli \
@@ -55,6 +60,14 @@ help:
 		'  make vm-build        - build in the disposable VM (default: kmod-noble-68)' \
 		'  make check           - run deterministic non-root validation' \
 		'  make agent-check     - run fast checks intended for Agent completion gates' \
+		'  make dev-start       - create and activate a mandatory development record' \
+		'  make dev-resume      - resume an in-progress development record' \
+		'  make dev-check       - validate the active development record' \
+		'  make dev-finalize    - validate and accept a completed development record' \
+		'  make workflow-heartbeat - audit repeated corrections and promotion actions' \
+		'  make hooks-install   - select the tracked repository Git Hooks' \
+		'  make hooks-test      - test records and Hooks in temporary Git repositories' \
+		'  make history-audit   - validate historical commit, VM, and document mappings' \
 		'  make smoke           - run strict smoke inside the disposable VM' \
 		'  make lua-smoke       - validate Lua policy execution inside the disposable VM' \
 		'  make falco-smoke     - install Falco and validate the plugin end to end in the VM' \
@@ -72,7 +85,7 @@ help:
 		'NODROP_KBUILD_BTF, MONITOR_PATH, BENCH_OUT, VM, GUEST_USER,' \
 		'LAB_ROOT, SSH_KEY, VM_TIMEOUT, KEEP_VM_ON_FAILURE, VM_SNAPSHOT, DEMO_DURATION_SEC, FALCO_VERSION.'
 
-bootstrap:
+bootstrap: hooks-install
 	@BOOTSTRAP_MUSL=$(BOOTSTRAP_MUSL) ./scripts/dev/bootstrap.sh
 
 configure:
@@ -92,6 +105,40 @@ check:
 
 agent-check:
 	@BUILD_DIR=$(BUILD_DIR) ./scripts/dev/agent-check.sh
+
+dev-start:
+	@test -n "$${TITLE}" || { echo 'TITLE is required' >&2; exit 2; }
+	@test -n "$${TYPE}" || { echo 'TYPE is required' >&2; exit 2; }
+	@test -n "$${RISK}" || { echo 'RISK is required' >&2; exit 2; }
+	@python3 scripts/dev/development_record.py start --title "$${TITLE}" --type "$${TYPE}" --risk "$${RISK}"
+
+dev-resume:
+	@test -n "$${RECORD}" || { echo 'RECORD is required' >&2; exit 2; }
+	@python3 scripts/dev/development_record.py resume --record "$${RECORD}"
+
+dev-check:
+	@if [[ -n "$${RECORD}" ]]; then \
+		python3 scripts/dev/development_record.py check --record "$${RECORD}"; \
+	else \
+		python3 scripts/dev/development_record.py check; \
+	fi
+
+dev-finalize:
+	@test -n "$${RECORD}" || { echo 'RECORD is required' >&2; exit 2; }
+	@python3 scripts/dev/development_record.py finalize --record "$${RECORD}"
+
+workflow-heartbeat:
+	@python3 scripts/dev/development_record.py heartbeat
+
+hooks-install:
+	@./scripts/dev/install-hooks.sh
+
+hooks-test:
+	@python3 -m unittest discover -s scripts/tests -p 'test_development_workflow.py'
+
+history-audit:
+	@python3 scripts/dev/development_record.py history-audit --lab-root "$${LAB_ROOT}" \
+		$(if $(filter 1,$(HISTORY_ALLOW_MISSING_LAB)),--allow-missing-lab)
 
 define run_vm
 VM=$(VM) VM_SNAPSHOT=$(VM_SNAPSHOT) GUEST_USER=$(GUEST_USER) LAB_ROOT=$(LAB_ROOT) SSH_KEY=$(SSH_KEY) \

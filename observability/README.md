@@ -182,3 +182,7 @@ Project static checks:
 python3 scripts/nodrop_bpf_active_check.py
 python3 scripts/nodrop_bpf_table_check.py
 ```
+
+## Related Development Record
+
+- [DR-20260713-006-history-observability-resource-branch](../docs/development-records/DR-20260713-006-history-observability-resource-branch.md)

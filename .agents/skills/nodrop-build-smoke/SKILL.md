@@ -5,9 +5,15 @@ description: Build and validate the NoDrop BPF repository from dependency prefli
 
 # NoDrop Build and Smoke
 
+## Development record
+
+1. Use `nodrop-development-workflow` to create or resume exactly one active record before bootstrap, build, smoke, or repository changes, then run `make dev-check`.
+2. Update the record after every material command with the exact command, result, failure evidence, and artifact or log path. Preserve the first failing build or runtime boundary.
+3. Before completion, record the final worktree and module/BPF/collector/VM state, unrun tests, risks, and follow-up work. Run `make workflow-heartbeat`, then finalize the record with `make dev-finalize RECORD=...` only when its acceptance evidence is complete.
+
 ## Workflow
 
-1. Read the root `AGENTS.md` and the nearest subsystem `AGENTS.md` files.
+1. After the active record is valid, read the root `AGENTS.md` and the nearest subsystem `AGENTS.md` files.
 2. Record `git status`, commit, kernel release, architecture, headers/KDIR, BTF, compiler, CMake, and submodule status.
 3. Run `make bootstrap` only when dependencies or submodules are not prepared.
 4. Run `make check`, then `make build`.

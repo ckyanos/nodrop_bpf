@@ -10,3 +10,7 @@ flowchart LR
     F --> G["Threadlet<br/>same-thread consume/flush"]
     F --> H["nodrop_hybrid_ctl<br/>start / stop / status"]
 ```
+
+## Related Development Record
+
+- [DR-20260713-005-history-event-coverage-restructure](../development-records/DR-20260713-005-history-event-coverage-restructure.md)

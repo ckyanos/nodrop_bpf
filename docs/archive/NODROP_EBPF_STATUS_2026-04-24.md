@@ -5388,3 +5388,7 @@ M5. 统计与基准收敛
 - 这样便于控制面脚本区分：
   - 异常 collector 崩溃；
   - 目标正常结束导致 collector 退出。
+
+## Related Development Record
+
+- [DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68](../development-records/DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68.md)

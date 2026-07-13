@@ -6,6 +6,10 @@ All notable workflow and user-facing changes are recorded here.
 
 ### Added
 
+- Mandatory one-task/PR development records with a validated template, active-record lifecycle, correction promotion, historical inventory, and related-record links from canonical documentation.
+- Repository-local Git Hooks and hosted CI enforcement for `Dev-Record` commit trailers and accepted pull-request records.
+- Make entry points for `dev-start`, `dev-resume`, `dev-check`, `dev-finalize`, `workflow-heartbeat`, `hooks-install`, `hooks-test`, and `history-audit`.
+- Eight historical milestone records plus exhaustive inventories for 182 commits, 54 archived VM-run metadata files, and canonical documentation, without rewriting Git history or copying large VM artifacts.
 - Unified Make targets for bootstrap, build, deterministic checks, strict smoke, observability, benchmark, install, and Agent completion checks.
 - Explicit CMake inputs for kernel release, Kbuild directory, and kernel BTF.
 - Repository and subsystem `AGENTS.md` files.
@@ -29,3 +33,7 @@ All notable workflow and user-facing changes are recorded here.
 - Existing Make targets remain available as aliases.
 - Existing documentation paths point to the new canonical documents.
 - The shared enable/status ioctl structures now include Lua policy metadata, and ioctl 12 exposes the current policy to the same-thread monitor. Kernel module, loader, control CLI, and monitor must be upgraded together.
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](docs/development-records/DR-20260713-001-development-workflow-closure.md)

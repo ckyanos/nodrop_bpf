@@ -1,0 +1,1475 @@
+{
+  "schema_version": 1,
+  "cutover_commit": "2f4c9abbd92b588ad15b97a637628c05a1b29eae",
+  "extra_historical_commits": [
+    "1773fa08d86b00021dadfb89e2516da3e71525ff"
+  ],
+  "milestones": [
+    {
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor",
+      "period": "2021-12-12/2022-11-02",
+      "title": "Legacy kprobe and monitor foundation",
+      "commit_count": 113,
+      "vm_run_count": 0
+    },
+    {
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting",
+      "period": "2023-06-10/2025-07-13",
+      "title": "Maintenance and kernel porting",
+      "commit_count": 13,
+      "vm_run_count": 0
+    },
+    {
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68",
+      "period": "2026-02-01/2026-04-25",
+      "title": "eBPF and LKM hybrid on Linux 6.8",
+      "commit_count": 26,
+      "vm_run_count": 0
+    },
+    {
+      "record_id": "DR-20260713-005-history-event-coverage-restructure",
+      "period": "2026-05-03/2026-05-14",
+      "title": "Event coverage and repository restructure",
+      "commit_count": 25,
+      "vm_run_count": 0
+    },
+    {
+      "record_id": "DR-20260713-006-history-observability-resource-branch",
+      "period": "2026-06-04",
+      "title": "Observability and resource-sensing side branch",
+      "commit_count": 2,
+      "vm_run_count": 0
+    },
+    {
+      "record_id": "DR-20260713-007-history-agent-workflow",
+      "period": "2026-07-12",
+      "title": "Initial Agent workflow",
+      "commit_count": 1,
+      "vm_run_count": 11
+    },
+    {
+      "record_id": "DR-20260713-008-history-lua-falco-integration",
+      "period": "2026-07-13",
+      "title": "Initial Lua and Falco integration",
+      "commit_count": 1,
+      "vm_run_count": 12
+    },
+    {
+      "record_id": "DR-20260713-009-history-lua-p0",
+      "period": "2026-07-13",
+      "title": "Lua P0 completion and acceptance",
+      "commit_count": 1,
+      "vm_run_count": 31
+    }
+  ],
+  "commits": [
+    {
+      "commit": "67952b2b4dcd573cb9c3f4b27439cd0d56a6f61f",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "3656b83fe4edf1f77bd8e8ebbddca318de13ed91",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "f5551dac34a0b1c73b4d301282d5ad9abfcf9fd1",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "64011b42aaff0c8962a780eb333b8eb791391c42",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "724463343601a49e066f19d65dbc72f4a446365a",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "39f5ff3652e9cf086402004e317023b2a8f00f04",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "6be6b8e01dfc0b363e7f615e409fa2feafbcc238",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "fc5c9ad92873e535fe59d46d4aac60d552c0d7fe",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "20511c5594cb2a2b5fbb086f807ee377a408f226",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "00e672f5c68f3f5e94a6e36ab940be8c190a14ad",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "76680a5000fb8cc19ff9bb2f96306cb9343cb00c",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "d7e68fd16a49ef58a979d1928c1d9aa61a23add7",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "6aa60d285b323c00ebe096adbe8c1eaebe4f71b1",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "31d47587df0e5a27f9c4c1749d5fa6e3db79ab14",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "4bb067dd22a9c2eafb6d6a0f2d0948756a8c4c2e",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "bf831991d264e983e7e99384fe81a4e7b8d68048",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "264922532263eae459f7fe5e4c47b77c0e7a7d41",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "2e2c218f8ac7fc11e17c3f5619fdc04f4a4e5d25",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "302725c69ac6371871d234a73a63e33b6d71b54a",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "a4c31831bf37c268b37e75d45161c61344bcf9b4",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "59793189df058b79469fee02881a7e5b1c6f1da2",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "5ae1a8f0e5793144ba22d0001a0002c726c03066",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "68b3f4e8dd409bc31945d343bc08d837eee74cf9",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "e25bd96c0e0ead6471166b36a26a217509522636",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "534ab4f84396696ae9aafa349caad69a16e0da3a",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "5446a92ed32ddf73b749b10e72124aefd4fa3afd",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "168ae54448ec5d3174b3978d265d29279a17d808",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "b2ec997e078a8ec2d38493b4fda1fb583fc32378",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "79048ef2241e9d7b2c31b613403e7ff2426aede0",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "c2193deaad1727ed202ea9b83ff19994abcc3858",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "4d9a081c1f86c07f17eb5ed7b399941db4e53d28",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "4939d5b89d411194fd31d8d733e390b2251316e9",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "5531d79eb1856e5d07c2db44e939275005cd499b",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "1d9ed3faf312806460407c8499218e199689e3e4",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "2d4ba518a28f36b057e62331a5f7f444873ae966",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "c9de55e7af61949564ac2b3572c091db97d17a5c",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "6a3da58b7e3b6f2c5729dbaf9484e461249da09a",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "45489420c2f5559cc935198fca4af855a5f6d535",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "f679d241d98997bef8c3d2ef890acc5590ec5a7b",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "126ffecd864f5f10b099a3b731249768677fc5e3",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "822546a52487152e138ca0e7df20195e3cdb7b6d",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "3742bdbc1ddcfe0ed521d102e294b5d0cedde1b4",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "847535ed384aaa00bd3e17d8999a8b79a4fe5f3e",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "c5fe16fce5cede33fe95156e075c4b2bbc1cbedc",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "a8e9dae9712b99e3091e2c66110b4673ffc3d5d1",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "6dfc3c7f5c5b3ab53faecc754d5bbfac47a06051",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "82ed7cd5e7964e04f73967191051d90ab6db04e5",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "18fca59f56c1e8c0178c8556a4e907d3bc934272",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "c4a1e6fe4fa97c494b556094cd7063d4e4955679",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "d59b298e76415f6e9801f4ad4b097d9912036e9e",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "be5405564ab16dbab4dca7fe146d38cbd0e6c88b",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "c00189e6a188e86c81147080d76a016efd4ea7c1",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "9bfd018928ef027e59cca5367f9f824d57f44867",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "63c574b4b9c64e9b9078fbcfdcf09f40d3a731f8",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "ed157bc0f292e821f3aab8387115feb643e8b1ff",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "4a1822daf60c5a4db85ce85bf2b7029b6ce2e7d4",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "da7871216a0a1678a19b3b79a45302146146e12d",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "e277bdf9dc259530fbf9d4f1579c7f217233645e",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "3bf018040b53db79ab3930872bcc55cbc7176f7d",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "22157f3ea341c7a835c3ea067d5a3930dd587b57",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "d5b632baf99f7c2861114402095adf98fd5ea57a",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "e0f5140bfe493e15287740adba201ad03686d756",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "9dd2a825478b900e9e40ff7a62839b584c396e9a",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "0bbc11dc2a8356dbf84ae3fee7d4f43a2bac90e4",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "7ac381df0e8d0484ba2303153b7dbb3700cbfc23",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "7a8225a163de359022177382e00174b175c8d432",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "ef0cf03c572cb21160d11a11c1c8d01f355b4053",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "13be06025e1c49af1ee3192bb0e1458b05efecf3",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "3ed75b20bde81f856cb04bf15065a4dbef5ead8f",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "5d4f1e0d6d935eb1a303b54fb440e3c90229262b",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "eaec0122523cc20b73adcd341e7d7b536e7d73e0",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "65be01b751a049a32e07865622912ed56e75f7ce",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "e96922284175ec079d4993758d687bf1cc893308",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "2cee1bac1c15aac86c592459e0dce966364a654b",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "f9043d5581b8f01a2588b8a3f269fc636c46cbb9",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "e0855c15554c4b87b90994d36e53b447ffc1c48f",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "5ee1a0483819874b1d1e0c3c22eba91b93184c0d",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "a83194607ee3b88da10352e200370a91c1401277",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "ec862794792d2b26ac92b9ac0fc6838fbaef6e74",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "54fd79324f2087927f829978720f41bc3f7e1166",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "7f9557f06cba701a3f75404486d1c0542d370990",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "d249ed22fe3ec8fc55839f984bda6c300dfb12c7",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "b1df692318172049fd7c3ab2f5bc8ab8ea10d8aa",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "6b3b5b235b7e35f1c03734df287e8d7a79781d7a",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "3e56719efc765ce30478a3c86345baaeb34ca3ce",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "a9b8340acb4dccc26c47c0641fe81395467da4d8",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "e751a2458b17f33c8439d587b228b2aee5d70372",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "913c0e361a373b67b6a59e3a53da9dc53eeb910a",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "0206baad8216bd3b3788bbafd889f2992c8ba7cc",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "f9740e7c443b53bf91a4ad79df8694c6d8d948ba",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "188f8643f81ccd3e8ddaa38cdbc220ca804b3062",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "60f0a5e00dcd74390967e6ac2fce90a6607ee281",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "51f66c5421f390601bdfa4927ff62d571cea663e",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "a9e788cb88d998a7650e764d4c047a4f4bd3a457",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "014672451ac13a082aaa182147d7ae8e901908b0",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "1098cd85277ba8a7bca06553c0c4eeebd6b8e6f0",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "22d42b58e8f395954bb2ae870ea94c5b1e5bec22",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "eb8a48f14d2998c22b2bccda21122cd664b04313",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "b1563771384b7ff4a7ab79d4b249eb09c185c72d",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "0fec849167ba0df9580bde384bc3ad04cb31d513",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "2255ac2b148089f8aa9abd9b3316523df0096e66",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "e0c8b5bdbb06fb62d7fea3ea87c543928c0bd48f",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "4cd8384f6eee03d23c537b9fd2e19a17ebdb457c",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "b24a343fce438fcd33b8042fbf52106934719fb1",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "60a52609266cdd9ba1ae513efb1764bc40a64221",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "cfaf77adf37d0aa9363f53fc5a6fae30475e9830",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "0df387541ac3560e97e54c8a426d1f65ce38fb23",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "2feaf93bc42f5e1df41414114c311c9d66782805",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "ea179767f2a0697ea4a2a2e2cdf3d3b3558a5708",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "788156809039e2b0248db1b079e1e758bbd92b3b",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "ad7b72e2df5137dc97c7da5396464acdc191f6da",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "a4a6ddae59f9bf875732d839abde25f5d3a53558",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "bba1e4733d00300cb6952198cc0aef7154a12556",
+      "record_id": "DR-20260713-002-history-legacy-kprobe-monitor"
+    },
+    {
+      "commit": "072751fec0cd3902379fd10716bf3f7b51cc3113",
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting"
+    },
+    {
+      "commit": "733a884ab3e44d322203ecf31677db665aa7b83e",
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting"
+    },
+    {
+      "commit": "cb500e0134109c119c155155b7ca1f2578c9867b",
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting"
+    },
+    {
+      "commit": "1a95700b0836b8d4158ca59262ee486f0af9ed14",
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting"
+    },
+    {
+      "commit": "91795fd3a151dc79b5f0420f0219d557cbf123fe",
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting"
+    },
+    {
+      "commit": "80629fd19c1d20418368b9d769063992807f680c",
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting"
+    },
+    {
+      "commit": "eebad3f696e1c9e0128b1493a8b9fd712b008326",
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting"
+    },
+    {
+      "commit": "99805614501ae01103304245930ece19104f7b3b",
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting"
+    },
+    {
+      "commit": "83dc2eb1669062b8288849f586fd80603271dabb",
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting"
+    },
+    {
+      "commit": "c7acc8626a825cd92ebc0bc8cd5dee50396868d7",
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting"
+    },
+    {
+      "commit": "2faa8ed997b383fe0a58b3dbc7756cd083395c37",
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting"
+    },
+    {
+      "commit": "88d7815dc833493d5d3c56cc859f1a4a5f412676",
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting"
+    },
+    {
+      "commit": "1a492b816a651fe34a6d84588dad006c7badd04e",
+      "record_id": "DR-20260713-003-history-maintenance-kernel-porting"
+    },
+    {
+      "commit": "9c99c37399886a48e38dbc219fc6f52963011bf1",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "950a81392cfb9c427ef63eba1be28e4ec6fb8a8c",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "6e4a1195d4fc73850775bfebab1e1af4f63f62b0",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "210314b582a2692cc6d55c56753042ddf9fd79b7",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "117b89ce87e091f4a54dc1d888d02e4782098340",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "f74e0bc63ad6aa9031e6983cf07d689446c020b3",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "dcdc82a35eb9baf4e16ae210eba5689884108507",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "58beed5cd390767e23a3f2bf6eb131a2921b401e",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "b1c2e0c712e1adf84cdc7819e2cf9a2e6a002935",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "f0f98973afaaa572f6956bf4194546348bf066fe",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "2ac41833f76d6d530cf0434f014e52960bf052ef",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "3665a47e3c26262689c1f333c53bfcc4fb9be406",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "3442d5571e50bad7bd83a7bdbf932486d0ada8cf",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "08e65050b2fb725c0aef3e7ecdff83b34c36797b",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "1d9eb34afbf610ce487559f344d470900d27d837",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "ab924679e8ab3e84893c931ac2a0cddd7831f47a",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "95fccb4ebc3ca69f1633c9e7a29542436de34a63",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "b249738bdad3a5ab93742b0784590eae302d809b",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "4333b8edf03c8fcaff67e4cec841933f5cb6096e",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "d3485b538486b00c84c36ba0d3890c3de38eda79",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "0450d8833f23fcf9012a11ab94941b14ab21e49f",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "12364340722a3a2d48c9fc36e1bbd333aa8830c0",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "7af977317219cbf07797cee3f729c053161cf140",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "993cbe3ad09b5732ece0d43339a91fb753f94537",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "c68af9f7adb7d36d8af83d4b5f2bd15da9b9880f",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "a132093a6686f2db314e0068fa9e1fbd40247e13",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "commit": "40a473fa15d98b157adc82e786ab3d0035aac9e3",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "c0fe6b16a33fa273922ae7cbb2297ce7f2e35e1f",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "8a22172bf494910ab8c95124d20c175da4a1b588",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "8c3103cf9960ffd251c6787570928709882cdf78",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "b0f7e033f2fefcdf4e47b4eb23da9ff981ea05c2",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "b20c5e40437bdb7f330d3649371abafde9dd50ee",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "b2de007d60cb5e92fb0a83c0a66c9879dc2daa5f",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "b3d1e10bb27922d2875e9f53363dcbeabfbd1d53",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "8db6039c735efa27045f9275a48680452dfb34ba",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "e7d8e20cb4775aa18e890d67195b1284f7fa6f62",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "a621e184b17992194c80fd15fa57585d023feb4f",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "cf592204fbb5e8e7f4e28a87bf3ae42e27c8fb30",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "a49953601c3d5ba7d2153ad8cfc9ef1e87208923",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "df8b7799531a4e34ce402d4bc82a24430c2e688c",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "08c1c21808071337d765b9f18c176931a928ae43",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "b6c147bacfe373a8fabcdab0c42740872534580e",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "8fcb892f8631c2704e8725c2693922e8338332b1",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "357832748c34f79ecd3073d0ccef5d299d5dba6a",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "394d03714008a7c838860fe0e3a4eb52e349143e",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "5006aec1a7361e1a3a45778e72a89ecf69eae1b2",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "9a32f592b7b859d670784011eac52c5c4785193a",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "5ea709abc4176a9281c8dcc80b2d6eebf6ff4ffe",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "93918b2e673c0dd0b1c7ae0040eeaa9a3ed5fedc",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "f06b084b6b1e6279cfbdfe3e3df29d10185bb558",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "f552b09e6f71d07d9ac3f86b1ce391a6cfe8e35d",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "commit": "ac714d78762b5ca650b6b1bdf93650612d4ef335",
+      "record_id": "DR-20260713-006-history-observability-resource-branch"
+    },
+    {
+      "commit": "2ef063af5c13360b657dbac3e37d667d7edb6672",
+      "record_id": "DR-20260713-007-history-agent-workflow"
+    },
+    {
+      "commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "commit": "2f4c9abbd92b588ad15b97a637628c05a1b29eae",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "commit": "1773fa08d86b00021dadfb89e2516da3e71525ff",
+      "record_id": "DR-20260713-006-history-observability-resource-branch"
+    }
+  ],
+  "vm_runs": [
+    {
+      "run_id": "20260712T222014Z-ac714d7",
+      "action": "build",
+      "base_commit": "ac714d78762b5ca650b6b1bdf93650612d4ef335",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T222014Z-ac714d7",
+      "metadata_sha256": "bc3e9558f364673002bc5664dc0e0884d96560f8a61ad3d1d7d8608cb29d6ec5",
+      "record_id": "DR-20260713-007-history-agent-workflow"
+    },
+    {
+      "run_id": "20260712T222210Z-ac714d7",
+      "action": "smoke",
+      "base_commit": "ac714d78762b5ca650b6b1bdf93650612d4ef335",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T222210Z-ac714d7",
+      "metadata_sha256": "86988634423568a537f232ae37925d3e9e7b1a5cc8174b8467f7cb307e2d6eff",
+      "record_id": "DR-20260713-007-history-agent-workflow"
+    },
+    {
+      "run_id": "20260712T222339Z-ac714d7",
+      "action": "smoke",
+      "base_commit": "ac714d78762b5ca650b6b1bdf93650612d4ef335",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T222339Z-ac714d7",
+      "metadata_sha256": "28e5c9d9a56f68b950cd3deb203d8e87e66b7e579ba12c4cb1b51eee97982176",
+      "record_id": "DR-20260713-007-history-agent-workflow"
+    },
+    {
+      "run_id": "20260712T222603Z-ac714d7",
+      "action": "smoke",
+      "base_commit": "ac714d78762b5ca650b6b1bdf93650612d4ef335",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T222603Z-ac714d7",
+      "metadata_sha256": "57a23a13749c12e7163ddb4c755ee0bdce80dce0fe14a43e70fca38c4aea1ccb",
+      "record_id": "DR-20260713-007-history-agent-workflow"
+    },
+    {
+      "run_id": "20260712T222916Z-ac714d7",
+      "action": "bench-smoke",
+      "base_commit": "ac714d78762b5ca650b6b1bdf93650612d4ef335",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T222916Z-ac714d7",
+      "metadata_sha256": "031104b3d441cf19562bb3d4c855610cf649d532f5bd43edee006d73df74afe8",
+      "record_id": "DR-20260713-007-history-agent-workflow"
+    },
+    {
+      "run_id": "20260712T223101Z-ac714d7",
+      "action": "bench-smoke",
+      "base_commit": "ac714d78762b5ca650b6b1bdf93650612d4ef335",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T223101Z-ac714d7",
+      "metadata_sha256": "209d9a9e92d90624ece09aee6ffcd1ca147c29c7a556295a1e45898f59869003",
+      "record_id": "DR-20260713-007-history-agent-workflow"
+    },
+    {
+      "run_id": "20260712T223215Z-ac714d7",
+      "action": "bench-smoke",
+      "base_commit": "ac714d78762b5ca650b6b1bdf93650612d4ef335",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T223215Z-ac714d7",
+      "metadata_sha256": "5e86bbb4a5e4df9e4351029fa07b185d4ad50cb7ae01f0dc626b17375ec29e09",
+      "record_id": "DR-20260713-007-history-agent-workflow"
+    },
+    {
+      "run_id": "20260712T223450Z-ac714d7",
+      "action": "bench-smoke",
+      "base_commit": "ac714d78762b5ca650b6b1bdf93650612d4ef335",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T223450Z-ac714d7",
+      "metadata_sha256": "30d6f78da4b84834d651e8fee28eefca98134378a06fe2ef4ccc06ccc6caf43d",
+      "record_id": "DR-20260713-007-history-agent-workflow"
+    },
+    {
+      "run_id": "20260712T223627Z-ac714d7",
+      "action": "bench-smoke",
+      "base_commit": "ac714d78762b5ca650b6b1bdf93650612d4ef335",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T223627Z-ac714d7",
+      "metadata_sha256": "d2ad95401c8d08ccd56e6fba3a79283f435ef1f8328bc38f1dadf6dfa46bd0c5",
+      "record_id": "DR-20260713-007-history-agent-workflow"
+    },
+    {
+      "run_id": "20260712T223748Z-ac714d7",
+      "action": "bench-smoke",
+      "base_commit": "ac714d78762b5ca650b6b1bdf93650612d4ef335",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T223748Z-ac714d7",
+      "metadata_sha256": "556659af7a35db723d0ed290896856ce8e8b6aee90624a01f84c52c0e62cc26f",
+      "record_id": "DR-20260713-007-history-agent-workflow"
+    },
+    {
+      "run_id": "20260712T223954Z-ac714d7",
+      "action": "build",
+      "base_commit": "ac714d78762b5ca650b6b1bdf93650612d4ef335",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T223954Z-ac714d7",
+      "metadata_sha256": "c81b91f2407ffa8253bb5f4b205d20390d6bb6b94230b4bb5e9652b9c1875550",
+      "record_id": "DR-20260713-007-history-agent-workflow"
+    },
+    {
+      "run_id": "20260712T231200Z-2ef063a",
+      "action": "build",
+      "base_commit": "2ef063af5c13360b657dbac3e37d667d7edb6672",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T231200Z-2ef063a",
+      "metadata_sha256": "d4076da7f1c47dd993cde2285d941d0c3451fb2839aad2820835c45e2c32d104",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "run_id": "20260712T231337Z-2ef063a",
+      "action": "build",
+      "base_commit": "2ef063af5c13360b657dbac3e37d667d7edb6672",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T231337Z-2ef063a",
+      "metadata_sha256": "27f513ba415ca151ea6c62747c4b11d1348961e42b114335df8bc9e22a712e58",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "run_id": "20260712T231542Z-2ef063a",
+      "action": "build",
+      "base_commit": "2ef063af5c13360b657dbac3e37d667d7edb6672",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T231542Z-2ef063a",
+      "metadata_sha256": "3bf20a57504e312cee2af3f1704d301344d98aeaeb0bb7809c5821fbd9e74b08",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "run_id": "20260712T231815Z-2ef063a",
+      "action": "lua-smoke",
+      "base_commit": "2ef063af5c13360b657dbac3e37d667d7edb6672",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T231815Z-2ef063a",
+      "metadata_sha256": "1b0d8e327035b23e162d3b85cbe754d2fb62338dc06326e070ac3a4dc7e8be94",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "run_id": "20260712T231932Z-2ef063a",
+      "action": "lua-smoke",
+      "base_commit": "2ef063af5c13360b657dbac3e37d667d7edb6672",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T231932Z-2ef063a",
+      "metadata_sha256": "228c3a21818c4a1f9cc363b6a509022f3eeaf776cb32c6112abe3e7f9fc36420",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "run_id": "20260712T232109Z-2ef063a",
+      "action": "lua-smoke",
+      "base_commit": "2ef063af5c13360b657dbac3e37d667d7edb6672",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T232109Z-2ef063a",
+      "metadata_sha256": "10f1e7844f8c0b1137cf575d8565bc83ee7bd39250cb01ce8c15cfffe4db3dcc",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "run_id": "20260712T233234Z-2ef063a",
+      "action": "smoke",
+      "base_commit": "2ef063af5c13360b657dbac3e37d667d7edb6672",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T233234Z-2ef063a",
+      "metadata_sha256": "a24858411415020b32e205087a82618e8f201694221f08be98c9260c72487204",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "run_id": "20260712T233324Z-2ef063a",
+      "action": "lua-smoke",
+      "base_commit": "2ef063af5c13360b657dbac3e37d667d7edb6672",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T233324Z-2ef063a",
+      "metadata_sha256": "d2572e02ab63797f126289668f03625220c1ce9fed1efffa2834dd375e240296",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "run_id": "20260712T233556Z-2ef063a",
+      "action": "build",
+      "base_commit": "2ef063af5c13360b657dbac3e37d667d7edb6672",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260712T233556Z-2ef063a",
+      "metadata_sha256": "f13cdac74563f1ecf9452810655b70b2088f3e5b4c124f27f0b33ca7fd959c3f",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "run_id": "20260713T054508Z-2ef063a",
+      "action": "falco-smoke",
+      "base_commit": "2ef063af5c13360b657dbac3e37d667d7edb6672",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T054508Z-2ef063a",
+      "metadata_sha256": "686597ed0cfb2acc49854e939d06ed2f742ccbf5530af6c3137c153589ad11ee",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "run_id": "20260713T054958Z-2ef063a",
+      "action": "falco-smoke",
+      "base_commit": "2ef063af5c13360b657dbac3e37d667d7edb6672",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T054958Z-2ef063a",
+      "metadata_sha256": "c8ef5fed254aa8eee0efd9d325f3aaca7c705f008654d78cb85394d6e20a9da1",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "run_id": "20260713T060536Z-2ef063a",
+      "action": "falco-smoke",
+      "base_commit": "2ef063af5c13360b657dbac3e37d667d7edb6672",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T060536Z-2ef063a",
+      "metadata_sha256": "9b74ed3ae7f729684d81ccb200f4c548e04b4deeaa2028f4377c0d42d31bae4a",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "run_id": "20260713T090923Z-25b6596",
+      "action": "build",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T090923Z-25b6596",
+      "metadata_sha256": "0c93fd4874ff3859d0ec2c81c04fef14e9c0d5a0cc8e4a5af9fc50454e455b05",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T091022Z-25b6596",
+      "action": "smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T091022Z-25b6596",
+      "metadata_sha256": "88ae3ac4cbc2afed886b3d3d7ee17164a57b418942cbb048047760cd65beb8eb",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T091132Z-25b6596",
+      "action": "lua-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T091132Z-25b6596",
+      "metadata_sha256": "255d12a8e674430432337c3a7651c0d7293457e4cc852b91d49995675a13d8ad",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T091409Z-25b6596",
+      "action": "lua-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T091409Z-25b6596",
+      "metadata_sha256": "462601361381eca95ae6cb7aef465926b52e2b5ee1b9f33a54005fd3f1bdd12c",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T091640Z-25b6596",
+      "action": "lua-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T091640Z-25b6596",
+      "metadata_sha256": "3b5b86294670b1f4d2c3da91259a7a413c096e9749091b40724e534652c030d7",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T092319Z-25b6596",
+      "action": "lua-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T092319Z-25b6596",
+      "metadata_sha256": "a5bf7ad4cf9adffd67d4abc1dc96cff5e0e45280f348a10962cfe75c5c425712",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T093235Z-25b6596",
+      "action": "falco-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T093235Z-25b6596",
+      "metadata_sha256": "fe649c8c0383690081f06cb7e319bc47bad5a6ece120b426d837359e48997b60",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T093540Z-25b6596",
+      "action": "falco-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T093540Z-25b6596",
+      "metadata_sha256": "a36e42105e44f93db5f5d04417a5eca23cd2080d20b9bc65cb8893fc422ae904",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T093933Z-25b6596",
+      "action": "falco-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T093933Z-25b6596",
+      "metadata_sha256": "6936817d3e051622d8dcb344fc37a1abfdb6d20738f178d18468916191f2374d",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T094143Z-25b6596",
+      "action": "demo-runtime",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T094143Z-25b6596",
+      "metadata_sha256": "a2cb219606d0259adff5240fa08f26842bef689d266680052462073cfbca1af9",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T095709Z-25b6596",
+      "action": "demo-runtime",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T095709Z-25b6596",
+      "metadata_sha256": "74d291608a283533a1a662d3df10b74f333473d4e93c955be8826747e8c77ae7",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T095901Z-25b6596",
+      "action": "demo-runtime",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T095901Z-25b6596",
+      "metadata_sha256": "f1f5d2b3f47a1d343ac94586420947611f6cbf669b82358ad2fcb3432ae38ebb",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T100130Z-25b6596",
+      "action": "demo-runtime",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T100130Z-25b6596",
+      "metadata_sha256": "c7a57e2e6c2cdb74ceb0fce22afce5aac052561bb0faf2a07b5efca907bf37d4",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T100532Z-25b6596",
+      "action": "demo-runtime",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T100532Z-25b6596",
+      "metadata_sha256": "d8604b4debb245a72d1b87c0b232db98398736b6a0b86f0b10b4ce9289001ec7",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T101819Z-25b6596",
+      "action": "demo-runtime",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T101819Z-25b6596",
+      "metadata_sha256": "fac51cf4442ef50f7d694445817765fcc822defed0568a2e1ef5fcab89849755",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T103446Z-25b6596",
+      "action": "demo-runtime",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T103446Z-25b6596",
+      "metadata_sha256": "5d5f486c07b386ecc49953dbbd380ad664964b0ee2ae7f95049b78039a3034c5",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T104621Z-25b6596",
+      "action": "demo-runtime",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T104621Z-25b6596",
+      "metadata_sha256": "f33637ebed59ff052cc034daf042adb1fe98a4df36054d6d9a638e564f95c631",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T105917Z-25b6596",
+      "action": "demo-runtime",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T105917Z-25b6596",
+      "metadata_sha256": "465b74da63315595d11231b012545ec96524b45b9bcde0133154378f5ceebe52",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T111302Z-25b6596",
+      "action": "demo-runtime",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T111302Z-25b6596",
+      "metadata_sha256": "954ce59aec6a5069f39e4a4d09a1137e465376e6766469e57855ba03e330fcce",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T121719Z-25b6596",
+      "action": "demo-runtime",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "unknown",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T121719Z-25b6596",
+      "metadata_sha256": "a2d9b8641dd972058c48dfe86dd1b661efba4e2758bfb7e681eccf92f6650c6f",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T121841Z-25b6596",
+      "action": "demo-runtime",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T121841Z-25b6596",
+      "metadata_sha256": "45af090b7f5577265e4c2b95b8d377ecca2aff6d9221cadeff7b6fec4cb1f2c8",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T122736Z-25b6596",
+      "action": "smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T122736Z-25b6596",
+      "metadata_sha256": "ecd58622ada76aa63a99737fabb98efcc2996204dada26ce36279f04e64bdeff",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T122958Z-25b6596",
+      "action": "lua-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T122958Z-25b6596",
+      "metadata_sha256": "265cd7ac2b72d71e02b08005c7f677eb3b9d7f13f571c2a232e8d9addea04ee1",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T124154Z-25b6596",
+      "action": "lua-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T124154Z-25b6596",
+      "metadata_sha256": "8ec7e8cd496b8f61f47b68f338b0b4205a6ce9ceddf4fea993b4de122922fb7e",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T124535Z-25b6596",
+      "action": "lua-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "failed",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T124535Z-25b6596",
+      "metadata_sha256": "229359a9064630950359656a71c36a08de284cbd2f8088c2378a11aabbcb424f",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T125106Z-25b6596",
+      "action": "lua-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T125106Z-25b6596",
+      "metadata_sha256": "efb38c4f16df3d7745a4375946e1ddeec98fe4a831076e20daf0fc3e658a2816",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T125738Z-25b6596",
+      "action": "lua-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T125738Z-25b6596",
+      "metadata_sha256": "4c5c62869242482bec1266651bfe5e720cb8555b0a9ddc30b739a19ff71c4a46",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T130147Z-25b6596",
+      "action": "lua-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T130147Z-25b6596",
+      "metadata_sha256": "f3f2b96a8bbbfdc9bbb88ae676a209df8369f01cbfa94ef7f0bf98153486099a",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T133713Z-25b6596",
+      "action": "lua-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T133713Z-25b6596",
+      "metadata_sha256": "822afaaabb7f1aeca2f3c2658fdd3840beb566f61aea8f67c3fbead4400a6865",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T133907Z-25b6596",
+      "action": "falco-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T133907Z-25b6596",
+      "metadata_sha256": "9400ee2552178417aa6d5737e4622a87f4aec46ad57bfab0fa0606f2943c91e3",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "run_id": "20260713T135813Z-25b6596",
+      "action": "lua-smoke",
+      "base_commit": "25b6596d7538f3a439b31fe42a8a718b7ff75833",
+      "dirty": true,
+      "result": "pass",
+      "log_dir": "/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260713T135813Z-25b6596",
+      "metadata_sha256": "022a4cfb7d45dbb7e4935362704dac598b56ce7dbf2561b2c942baee83e7de09",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    }
+  ],
+  "documents": [
+    {
+      "path": "AGENTS.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "CONTRIBUTING.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "README.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/BENCHMARK_FLOW.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/EVENT_ADD_PLAYBOOK.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/architecture.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/archive/BENCHMARK_FLOW_2026-05-06_pre_rewrite.md",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "path": "docs/archive/HYBRID_ARCH_2026-05-07_legacy.md",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "path": "docs/archive/HYBRID_STARTUP_2026-05-07_legacy.md",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "path": "docs/archive/NODROP_EBPF_STATUS_2026-04-24.md",
+      "record_id": "DR-20260713-004-history-ebpf-lkm-hybrid-kernel-68"
+    },
+    {
+      "path": "docs/archive/NODROP_EBPF_STATUS_2026-05-05_pre_replan.md",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "path": "docs/archive/STARTUP_2026-05-07_legacy.md",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "path": "docs/archive/TEST_FLOW_2026-05-07_legacy.md",
+      "record_id": "DR-20260713-005-history-event-coverage-restructure"
+    },
+    {
+      "path": "docs/benchmark.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/benchmarks.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/decisions/0001-ebpf-kfunc-threadlet-pipeline.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/decisions/0002-per-thread-buffer-ownership.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/decisions/0003-monitor-execution-model.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/development-record-template.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/development-workflow.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/development.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/lua-p0-acceptance.md",
+      "record_id": "DR-20260713-009-history-lua-p0"
+    },
+    {
+      "path": "docs/observability.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/roadmap.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/runbook.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/start.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "docs/testing.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "falco_plugin/README.md",
+      "record_id": "DR-20260713-008-history-lua-falco-integration"
+    },
+    {
+      "path": "kmodule/bpf/AGENTS.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "kmodule/nodrop_bpf/AGENTS.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "monitor/AGENTS.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    },
+    {
+      "path": "observability/README.md",
+      "record_id": "DR-20260713-006-history-observability-resource-branch"
+    },
+    {
+      "path": "user/AGENTS.md",
+      "record_id": "DR-20260713-001-development-workflow-closure"
+    }
+  ]
+}

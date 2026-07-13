@@ -1,0 +1,4 @@
+interface:
+  display_name: "NoDrop Development Workflow"
+  short_description: "Enforce NoDrop development records and workflow gates"
+  default_prompt: "Use $nodrop-development-workflow to start, maintain, and finalize this NoDrop development task record."

@@ -75,3 +75,7 @@ The x86-64 exit path uses an ftrace IP-modify hook around `x64_sys_call` so `exi
 - [eBPF/kfunc/threadlet pipeline](decisions/0001-ebpf-kfunc-threadlet-pipeline.md)
 - [Per-thread buffer ownership](decisions/0002-per-thread-buffer-ownership.md)
 - [Monitor execution model](decisions/0003-monitor-execution-model.md)
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](development-records/DR-20260713-001-development-workflow-closure.md)

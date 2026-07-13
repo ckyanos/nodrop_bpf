@@ -117,3 +117,7 @@ sudo cp ./bpf_framework/nodrop /usr/bin/nodrop_ebpf
 ```bash
 sudo rm -f /usr/bin/nodrop_ebpf
 ```
+
+## Related Development Record
+
+- [DR-20260713-005-history-event-coverage-restructure](../development-records/DR-20260713-005-history-event-coverage-restructure.md)

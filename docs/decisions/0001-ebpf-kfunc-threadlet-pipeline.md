@@ -23,3 +23,7 @@ Use eBPF trace programs for event selection and parameter construction, typed kf
 ## Validation
 
 Active/table checks, BPF build, kfunc self-check, strict payload smoke, status counters, and dmesg evidence.
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](../development-records/DR-20260713-001-development-workflow-closure.md)

@@ -592,3 +592,7 @@ make bpf -j$(nproc)
 ls -l /proc/nodrop_hybrid
 ./bpf_framework/nodrop_hybrid_ctl status --json
 ```
+
+## Related Development Record
+
+- [DR-20260713-005-history-event-coverage-restructure](../development-records/DR-20260713-005-history-event-coverage-restructure.md)

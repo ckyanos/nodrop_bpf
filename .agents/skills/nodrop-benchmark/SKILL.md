@@ -5,9 +5,15 @@ description: Prepare, run, validate, and report reproducible NoDrop BPF capture 
 
 # NoDrop Benchmark
 
+## Development record
+
+1. Use `nodrop-development-workflow` to create or resume exactly one active record before benchmark setup, validation, or repository changes, then run `make dev-check`.
+2. Update the record after every material command with the exact command, result, failure evidence, and artifact or log path. Record benchmark comparability decisions when they are made.
+3. Before completion, record final module/process state, retained and removed artifacts, unrun cases, risks, and follow-up work. Run `make workflow-heartbeat`, then finalize the record with `make dev-finalize RECORD=...` only when its acceptance evidence is complete.
+
 ## Workflow
 
-1. Read `AGENTS.md` and `docs/benchmarks.md`.
+1. After the active record is valid, read `AGENTS.md`, every applicable nested `AGENTS.md`, and `docs/benchmarks.md`.
 2. Record commit, kernel, CPU, toolchain, module state, free disk, workloads, modes, and comparison scope.
 3. Run `make check`, `make vm-build`, and `make smoke` before a long benchmark.
 4. Use `make bench-smoke VM=kmod-noble-68` for one NoDrop I/O Guest case.

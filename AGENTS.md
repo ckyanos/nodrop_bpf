@@ -1,5 +1,26 @@
 # NoDrop BPF Agent Instructions
 
+## Mandatory Development Record
+
+- Use the `nodrop-development-workflow` Skill for every repository-changing task, together with any subsystem-specific Skill that applies.
+- Before modifying code, documentation, tests, Skills, Hooks, CI, configuration, or other repository content, create or resume exactly one active record under `docs/development-records/`:
+
+```bash
+make dev-start TITLE="..." TYPE=... RISK=...
+# or
+make dev-resume RECORD=DR-YYYYMMDD-NNN-slug
+make dev-check
+```
+
+- After the active record passes `make dev-check`, read every applicable nested `AGENTS.md` and load each subsystem-specific Skill before changing or validating that subsystem.
+- Read-only analysis is exempt. If an analysis task becomes a modification task, establish the active record before the first write.
+- Keep the record current throughout the task. Record the baseline, plan and decisions, chronological implementation notes, exact commands and results, artifact paths, failures, user corrections, safety state, unrun tests, risks, and follow-up work.
+- Give each material correction a stable `correction_id`. Its disposition must be `test`, `agents`, `skill`, `hook`, `docs`, or `none-with-reason`; record the signal, root cause, fix, and evidence.
+- Treat repository records as the project source of truth. Local Self-Improving memory may keep a sanitized cache, but must not replace or contradict the repository record.
+- Do not put credentials, private keys, sensitive command arguments, raw captures, VM images, or large logs in a record. Link to durable evidence and include hashes when required.
+- Before completion, run the applicable validation, update every result in the record, run `make workflow-heartbeat`, and finalize with `make dev-finalize RECORD=...`. A record may be `accepted` only when required evidence and final safety state are present.
+- Every post-cutover non-merge commit must contain the trailer `Dev-Record: DR-YYYYMMDD-NNN-slug`. Records may span multiple commits, but merge readiness requires all related records to be `accepted`; use `completion_commit: SELF` for the commit that contains the final record.
+
 ## Architecture Invariants
 
 - Preserve the `eBPF -> typed kfunc -> nodrop_bpf.ko per-thread buffer -> same-thread monitor` data path.
@@ -48,4 +69,8 @@ Changes under `include/nodrop_bpf/` must update every kernel and userspace consu
 
 ## Completion Report
 
-Include the branch/commit, kernel and toolchain used, files changed, commands run, results, artifact/log locations, remaining risks, and whether module state was restored.
+Include the development-record ID, branch/commit, kernel and toolchain used, files changed, commands run, results, artifact/log locations, remaining risks, and whether module state was restored.
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](docs/development-records/DR-20260713-001-development-workflow-closure.md)

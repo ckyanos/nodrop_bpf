@@ -5,6 +5,12 @@ description: Diagnose NoDrop BPF kernel module, typed kfunc, eBPF verifier/load/
 
 # NoDrop Kernel Debug
 
+## Development record
+
+1. Use `nodrop-development-workflow` to create or resume exactly one active record before running diagnostics, tests, or repository changes, then run `make dev-check`.
+2. Update the record after every material command with the exact command, result, failure evidence, dmesg interval, and artifact or log path. Preserve the first confirmed failing edge and record each hypothesis decision when it is made.
+3. Before completion, record the final module/BPF/collector/VM and taint state, cleanup evidence, unrun tests, risks, and follow-up work. Run `make workflow-heartbeat`, then finalize the record with `make dev-finalize RECORD=...` only when its acceptance evidence is complete.
+
 ## Evidence Chain
 
 Trace the first failing edge:
@@ -17,7 +23,7 @@ source -> build artifact -> module load -> kfunc/BTF -> BPF load/attach
 
 ## Workflow
 
-1. Read the root and affected subsystem `AGENTS.md` files plus `docs/runbook.md`.
+1. After the active record is valid, read the root and affected subsystem `AGENTS.md` files plus `docs/runbook.md`.
 2. Record commit, kernel, architecture, headers, BTF, toolchain, module/collector state, and exact failing command.
 3. Collect `nodrop_bpf doctor`, `status --json`, `lsmod`, `/proc/nodrop_bpf`, module BTF, bpftool state, collector logs, and the matching dmesg interval.
 4. Separate build, load, symbol/BTF/kfunc, verifier, attach, workload, submit, monitor, and teardown failures.

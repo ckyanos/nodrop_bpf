@@ -86,3 +86,7 @@
 
 当前仓库处于 Hybrid V1 到 V2 过渡阶段。  
 在 threadlet 全链路未完全打通前，本流程要求默认停用全量 benchmark，只做功能收敛。
+
+## Related Development Record
+
+- [DR-20260713-005-history-event-coverage-restructure](../development-records/DR-20260713-005-history-event-coverage-restructure.md)

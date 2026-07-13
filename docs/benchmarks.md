@@ -54,3 +54,7 @@ Module unload/reload is allowed and is part of existing benchmark setup. Cleanup
 - No unexpected kernel oops, panic, BUG, verifier rejection, or invariant violation appears.
 - Drop and comparison semantics are reported explicitly.
 - Large capture artifacts are removed unless retention was enabled.
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](development-records/DR-20260713-001-development-workflow-closure.md)

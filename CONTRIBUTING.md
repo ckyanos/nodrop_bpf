@@ -14,12 +14,26 @@ Read the root `AGENTS.md` and the nearest directory-level `AGENTS.md` before cha
 
 ## Change Workflow
 
-1. Confirm the current branch, commit, kernel release, headers, BTF, and module state.
-2. Make the smallest subsystem-scoped change.
-3. Run `make check` and the tests required by the affected `AGENTS.md`.
-4. Run kernel-facing tests in a recoverable VM for kfunc, threadlet, exit hook, context restoration, RCU, or module teardown changes.
-5. Update the canonical documentation when commands, behavior, ABI, metrics, or validation requirements change.
-6. Report commands, kernel version, test results, remaining risks, and artifact paths.
+Read-only review does not require a development record. Before any tracked code, documentation, test, Skill, Hook, CI, or configuration change:
+
+```bash
+make dev-start TITLE="short task title" TYPE=<type> RISK=<risk>
+```
+
+Then follow this sequence:
+
+1. Confirm the active record with `make dev-check`, then read the root and nearest subsystem `AGENTS.md` and the applicable Skill.
+2. Record the current branch, base commit, kernel, toolchain, worktree, module, VM, and taint baseline.
+3. Define success criteria, scope, invariants, selected tests, and expected evidence in the record.
+4. Make the smallest subsystem-scoped change, updating the chronological log, decisions, failures, corrections, commands, and artifacts as work proceeds.
+5. Run `make check` and the tests required by the affected `AGENTS.md`; perform kernel-facing tests only in a recoverable VM.
+6. Update canonical documentation when commands, behavior, ABI, metrics, or validation requirements change.
+7. Run `make workflow-heartbeat`, document skipped tests and residual risks, and finalize with `make dev-finalize RECORD=<record-id>`.
+8. Commit with exactly one `Dev-Record: <record-id>` trailer. Tracked Hooks add and validate the trailer; CI requires all pull-request records to be `accepted` before merge.
+
+One task or pull request uses one primary record across its related commits. Resume it with `make dev-resume RECORD=<record-id>`. See [Mandatory Development Record Workflow](docs/development-workflow.md) for lifecycle, Hook, CI, correction-promotion, and historical-cutover rules.
+
+`make bootstrap` installs the repository-local Hooks when no conflicting `core.hooksPath` exists. If a different path is configured, bootstrap stops and leaves it unchanged; only an intentional `make hooks-install FORCE=1` may replace it.
 
 ## Definition of Done
 
@@ -31,6 +45,8 @@ Read the root `AGENTS.md` and the nearest directory-level `AGENTS.md` before cha
 - Shared ABI changes update all kernel and userspace consumers and include runtime validation.
 - Generated files are updated from their source process and are not edited as an undocumented shortcut.
 - Documentation reflects the behavior that was actually verified.
+- The development record is complete, contains exact validation evidence and intentionally omitted tests, and is `accepted` before merge.
+- Every new non-merge commit after the workflow cutover has exactly one valid `Dev-Record` trailer.
 
 ## Module Lifecycle
 
@@ -45,3 +61,7 @@ Inside a disposable Guest, `insmod`, `rmmod nodrop_bpf`, and `modprobe -r nodrop
 ## Commit Scope
 
 Keep unrelated formatting, generated output, benchmark artifacts, and local environment files out of commits. Do not commit credentials, private keys, tokens, `.buf` captures, VM images, or large benchmark outputs.
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](docs/development-records/DR-20260713-001-development-workflow-closure.md)

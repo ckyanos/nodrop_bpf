@@ -145,3 +145,7 @@ Capture the full verifier or kernel log. Prove object build, load, attach, workl
 ### Unload or cleanup failure
 
 Preserve module references, active hooks, collector processes, status output, and dmesg. Reproduce teardown changes in the disposable VM before repeating on the host.
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](development-records/DR-20260713-001-development-workflow-closure.md)

@@ -23,3 +23,7 @@ Maintain one kernel-managed buffer and threadlet state object per traced thread.
 ## Validation
 
 Multithreaded targets, strict payload smokes, exit-event tests, active-thread counters, drop accounting, RCU cleanup, and module unload tests.
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](../development-records/DR-20260713-001-development-workflow-closure.md)

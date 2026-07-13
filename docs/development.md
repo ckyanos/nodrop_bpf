@@ -1,5 +1,25 @@
 # NoDrop BPF Development
 
+## Mandatory Task Record
+
+Read-only investigation may begin without a development record. Before changing any tracked code, documentation, test, Skill, Hook, CI, or configuration file, create the task or pull-request record:
+
+```bash
+make dev-start TITLE="short task title" TYPE=<type> RISK=<risk>
+```
+
+Use one primary record across all related commits. Capture the baseline before implementation, append decisions and results during the task, record corrections with stable IDs, and finish with:
+
+```bash
+make dev-check
+make workflow-heartbeat
+make dev-finalize RECORD=DR-YYYYMMDD-NNN-<slug>
+```
+
+Every post-cutover non-merge commit must contain exactly one `Dev-Record: <record-id>` trailer. The tracked Hooks add and validate the trailer; CI permits `in_progress` records on feature branches but requires `accepted` records for pull-request merge. The complete contract is in [Mandatory Development Record Workflow](development-workflow.md), and the required structure is in [Development Record Template](development-record-template.md).
+
+`make bootstrap` installs the tracked Hooks only when it can do so without overwriting a different `core.hooksPath`. Use `make hooks-install FORCE=1` only when replacing that configuration is deliberate.
+
 ## Environment
 
 Required baseline:
@@ -96,7 +116,14 @@ Lua or monitor changes require `make lua-smoke VM=kmod-noble-68` in addition to 
 ```bash
 make check
 make agent-check
+make dev-check
+make workflow-heartbeat
+make hooks-test
 git diff --check
 ```
 
 See [Testing](testing.md) for runtime levels and [Contributing](../CONTRIBUTING.md) for completion requirements.
+
+## Related Development Record
+
+- [DR-20260713-001-development-workflow-closure](development-records/DR-20260713-001-development-workflow-closure.md)
