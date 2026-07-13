@@ -9,6 +9,7 @@ tracepoint workload
   -> nodrop_bpf.ko per-thread state and buffer
   -> threadlet invokes monitor in the traced thread
   -> monitor parses records and writes /tmp/nodrop/*.buf
+       + optional Lua callbacks and non-blocking JSONL FIFO emission
   -> kernel restores the host thread context
 ```
 
@@ -27,7 +28,7 @@ Supported modes:
 - process-name capture using `task->comm`;
 - loader-level UID and TID filtering.
 
-Status includes enabled state, runtime state, target, active threads, capture outcomes, attach results, kfunc/threadlet readiness, flush reasons, last error, and invariant violation state.
+Status includes enabled state, runtime state, target, active threads, capture outcomes, attach results, kfunc/threadlet readiness, flush reasons, last error, invariant violation state, and optional Lua policy metadata.
 
 ## Per-Thread Ownership
 
@@ -39,7 +40,11 @@ Each traced thread receives its own `nod_proc_info` and buffer. The main path do
 
 The monitor is a static PIE executable with a custom entry path. The kernel module maps a separated stack and event buffer into the target process, transfers control to the monitor, and restores the original host context after monitor completion.
 
-The monitor currently formats event records and writes per-invocation files under `/tmp/nodrop`. It is not an independent daemon and does not contain a Lua runtime.
+The monitor formats event records and writes per-invocation files under `/tmp/nodrop`. When runtime starts with `--lua`, the same monitor also runs `on_init`, `on_event`, and `on_capture_end` callbacks. Field extraction remains driven by the shared event schema; the kernel module only stores policy metadata and does not parse syscalls.
+
+Lua uses an embedded VM. The monitor saves and restores x87, MXCSR, and XMM state around Lua entry so policy execution does not leak floating-point state into the traced program. Policy errors are reported but do not bypass the normal context-restoration path.
+
+`evt.emit_json` is an optional integration path, not a replacement for the per-thread buffer. It performs a non-blocking FIFO write; Falco consumes the JSONL through the optional plugin.
 
 ## Exit and Flush Lifecycle
 

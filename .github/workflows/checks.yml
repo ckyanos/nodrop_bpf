@@ -19,6 +19,19 @@ jobs:
           make check
           make agent-check
 
+  falco-plugin:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: falco_plugin/go.mod
+          cache-dependency-path: falco_plugin/go.sum
+      - name: Test and build optional Falco plugin
+        run: |
+          make -C falco_plugin test
+          make falco-plugin
+
   compile-only:
     runs-on: ubuntu-24.04
     steps:
@@ -50,4 +63,3 @@ jobs:
           NODROP_KDIR: ${{ steps.kernel.outputs.kdir }}
           NODROP_KBUILD_BTF: /nonexistent/compile-only-vmlinux
         run: make build
-

@@ -27,6 +27,12 @@ sudo nodrop_bpf start --mode global
 nodrop_bpf status --json
 ```
 
+Start with an installed Lua policy:
+
+```bash
+sudo nodrop_bpf start --mode global --lua /usr/lib/nodrop_bpf/lua/example.lua
+```
+
 Target a process name:
 
 ```bash
@@ -79,6 +85,19 @@ make smoke VM=kmod-noble-68 KEEP_VM_ON_FAILURE=1
 ```
 
 The next automated run refuses to reuse a VM that is not shut off. After manual investigation, destroy it and restore the `clean` snapshot.
+
+## Lua and Falco Smoke
+
+From the physical host:
+
+```bash
+make lua-smoke VM=kmod-noble-68
+make falco-smoke VM=kmod-noble-68 FALCO_VERSION=0.44.1
+```
+
+The Lua Guest test verifies policy status, event field extraction, lifecycle callbacks, default `.buf` output, non-blocking JSONL FIFO emission, dmesg, and cleanup. The Falco smoke additionally verifies the official package key, installs the pinned userspace package with its kernel driver disabled, builds the plugin, and requires a real Falco rule trigger. To use Falco manually inside a disposable Guest, build `falco_plugin/libnodrop_bpf.so`, create `/tmp/nodrop.fifo`, load the plugin/rules, and start NoDrop with `/usr/lib/nodrop_bpf/lua/falco.lua`.
+
+The original `clean` snapshot remains the generic baseline. Use `VM_SNAPSHOT=falco-clean` when the Falco/Go preprovisioned baseline is desired.
 
 ## Manual Guest Access
 

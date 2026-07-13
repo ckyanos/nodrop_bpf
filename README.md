@@ -9,6 +9,7 @@ syscall tracepoints
   -> nodrop_bpf.ko per-thread buffer
   -> same-thread monitor invocation
   -> /tmp/nodrop/*.buf
+       + optional Lua policy / non-blocking Falco JSONL bridge
 ```
 
 ## Core Properties
@@ -16,7 +17,7 @@ syscall tracepoints
 - Event semantics and parameter capture stay in eBPF.
 - The kernel module owns per-thread buffering, lifecycle, and monitor invocation.
 - The main path does not use a centralized ring buffer.
-- The monitor runs in the traced thread context and writes formatted `.buf` output.
+- The monitor runs in the traced thread context, writes formatted `.buf` output, and can execute an optional Lua policy without changing the default output contract.
 - The control plane exposes global, PID-targeted, and process-name capture modes.
 - Runtime status includes capture, drop, attach, flush, and invariant counters.
 
@@ -60,6 +61,8 @@ make check
 make agent-check
 make vm-build VM=kmod-noble-68
 make smoke VM=kmod-noble-68
+make lua-smoke VM=kmod-noble-68
+make falco-smoke VM=kmod-noble-68
 make demo-up
 make demo-check
 make demo-runtime VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
@@ -67,6 +70,19 @@ make bench-smoke VM=kmod-noble-68
 ```
 
 The physical host never loads NoDrop BPF or attaches its BPF programs. Runtime Make targets restore a disposable Guest from its `clean` snapshot, execute there, collect evidence, and restore the VM to a shut-off clean state. Direct `insmod`, `rmmod`, and BPF attach operations are Guest-only.
+
+## Lua Policies and Falco
+
+Pass an absolute Lua policy path with `--lua`; without it, runtime behavior and `.buf` output remain unchanged:
+
+```bash
+sudo nodrop_bpf start --mode global --lua /usr/lib/nodrop_bpf/lua/example.lua
+nodrop_bpf status --json
+```
+
+The monitor exposes `chisel.request_field`, `evt.field`, `evt.send`, `evt.save`, and `evt.emit_json`. `evt.emit_json` opens its FIFO with `O_NONBLOCK`, so a missing or slow Falco reader cannot block the traced thread.
+
+Build the optional Falco source/extractor plugin with `make falco-plugin`. `make falco-smoke VM=kmod-noble-68` installs the pinned Falco userspace package with its kernel driver disabled, then validates a real NoDrop → Lua FIFO → Falco rule path in the disposable Guest. Once the `falco-clean` baseline exists, use `VM_SNAPSHOT=falco-clean` to reuse the preinstalled tools. See [Falco plugin](falco_plugin/README.md) for FIFO and rule configuration.
 
 ## Observability Demo
 
@@ -86,6 +102,7 @@ See [Observability](docs/observability.md) for the complete runtime acceptance f
 - `include/nodrop_bpf/`: shared kernel/userspace ABI.
 - `user/`: libbpf loader, runtime control, filters, and statistics.
 - `monitor/`: injected same-thread monitor and event formatter.
+- `falco_plugin/`: optional Falco JSONL source and field extractor.
 - `scripts/tests/`: static, payload, runtime, and benchmark tests.
 - `observability/`: exporter and dashboard stack.
 

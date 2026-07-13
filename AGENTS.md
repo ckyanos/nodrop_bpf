@@ -18,6 +18,7 @@ make check
 make agent-check
 make vm-build VM=kmod-noble-68
 make smoke VM=kmod-noble-68
+make lua-smoke VM=kmod-noble-68
 ```
 
 Run only the commands appropriate to the change, but always report what was and was not run.
@@ -41,6 +42,7 @@ Changes under `include/nodrop_bpf/` must update every kernel and userspace consu
 - Event tables/fillers: active check, table check, build, and a payload-specific smoke.
 - Loader/control/status: build plus command/status tests and strict smoke when runtime behavior changes.
 - kfunc/threadlet/exit hook/RCU/monitor: `make vm-build` and `make smoke` in `kmod-noble-68` or an equivalent disposable VM.
+- Lua/Falco monitor path: VM build, strict smoke, `make lua-smoke`, and Falco plugin unit/build checks.
 - Observability: exporter unit tests, `make demo-check`, and runtime acceptance when metrics or status semantics change.
 - Benchmark changes: `make bench-smoke` before `make bench`.
 

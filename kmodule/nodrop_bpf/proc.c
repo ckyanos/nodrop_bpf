@@ -34,18 +34,21 @@ static ssize_t nodrop_bpf_read(struct file *filp, char __user *buf, size_t count
 
 static long nodrop_bpf_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
-	struct nodrop_bpf_enable_req req;
-	struct nodrop_bpf_status st;
+	union {
+		struct nodrop_bpf_enable_req req;
+		struct nodrop_bpf_status status;
+		struct nodrop_bpf_policy policy;
+	} payload;
 	int rc = 0;
 
 	(void)filp;
 
 	switch(cmd) {
 	case NOD_IOCTL_NODROP_BPF_ENABLE:
-		if(copy_from_user(&req, (void __user *)arg, sizeof(req))) {
+		if(copy_from_user(&payload.req, (void __user *)arg, sizeof(payload.req))) {
 			return -EFAULT;
 		}
-		rc = runtime_enable(&req);
+		rc = runtime_enable(&payload.req);
 		if(rc == 0) {
 			rc = trace_prepare_start();
 			if(rc != 0) {
@@ -57,11 +60,20 @@ static long nodrop_bpf_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 		rc = runtime_disable();
 		break;
 	case NOD_IOCTL_NODROP_BPF_QUERY:
-		rc = runtime_query(&st);
+		rc = runtime_query(&payload.status);
 		if(rc != 0) {
 			return rc;
 		}
-		if(copy_to_user((void __user *)arg, &st, sizeof(st))) {
+		if(copy_to_user((void __user *)arg, &payload.status, sizeof(payload.status))) {
+			return -EFAULT;
+		}
+		break;
+	case NOD_IOCTL_NODROP_BPF_POLICY_QUERY:
+		rc = runtime_query_policy(&payload.policy);
+		if(rc != 0) {
+			return rc;
+		}
+		if(copy_to_user((void __user *)arg, &payload.policy, sizeof(payload.policy))) {
 			return -EFAULT;
 		}
 		break;

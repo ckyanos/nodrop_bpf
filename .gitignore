@@ -26,6 +26,7 @@ memcached_/
 mcperf_/
 musl/
 musl-src/
+/lua/
 bench/
 *.txt
 !CMakeLists.txt

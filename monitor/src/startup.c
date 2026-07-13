@@ -11,6 +11,7 @@
 #include "events.h"
 #include "common.h"
 #include "ioctl.h"
+#include "nodrop_bpf_abi.h"
 
 #include "mmheap.h"
 #include "pkeys.h"
@@ -36,7 +37,8 @@ struct nod_monitor_info __info = {.fsbase = 0};
 static char mmheap_pool[NOD_MONITOR_MEM_SIZE];
 
 // declarations of processing logic
-int nod_monitor_main(char *buffer, struct nod_buffer_info *buffer_info);
+int nod_monitor_main(char *buffer, struct nod_buffer_info *buffer_info,
+                     const struct nodrop_bpf_policy *policy, int is_last);
 weak void nod_monitor_init(int argc, char *argv[], char *env[]) {};
 weak void nod_monitor_exit(long code) {};
 
@@ -243,7 +245,13 @@ nod_start_main(int argc, char **argv, char **env) {
 #endif
     }
 
-    nod_monitor_main(p->buffer, p->buffer_info);
+    {
+        struct nodrop_bpf_policy policy = {};
+        if (ioctl(p->ioctl_fd, NOD_IOCTL_NODROP_BPF_POLICY_QUERY, &policy) != 0)
+            memset(&policy, 0, sizeof(policy));
+        nod_monitor_main(p->buffer, p->buffer_info, &policy,
+                         unlikely(SYSCALL_EXIT_FAMILY(p->nr)));
+    }
 
 out:
     p->hash = nod_calc_hash(p);

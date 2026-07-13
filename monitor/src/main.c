@@ -7,6 +7,10 @@
 
 #include "config.h"
 #include "events.h"
+#include "nodrop_bpf_abi.h"
+#include "lua_runtime.h"
+#include "lua_field.h"
+#include "parser.h"
 #include "common.h"
 
 #ifndef PATH_FMT
@@ -148,13 +152,19 @@ void nod_monitor_init(int argc, char *argv[], char *env[]) {
     gettimeofday(&tv, NULL);
     tid = (unsigned int)syscall(SYS_gettid);
     sprintf((char *)path, PATH_FMT, tid, tv.tv_sec * SECOND_IN_US + tv.tv_usec);
+    set_log_path(tv, tid);
+    lua_runtime_init();
 }
 
-int nod_monitor_main(char *buffer, struct nod_buffer_info *buffer_info) {
+int nod_monitor_main(char *buffer, struct nod_buffer_info *buffer_info,
+                     const struct nodrop_bpf_policy *policy, int is_last) {
     // printf("nod_monitor_main\n");
     char *ptr, *buffer_end;
     struct nod_event_hdr *hdr;
+    struct lua_event evt;
     FILE *file;
+
+    (void)lua_run_script(policy);
 
     if(!(file = fopen((const char *)path, "wb+"))) { // TEMP
         perror("Cannot open log file");
@@ -165,9 +175,20 @@ int nod_monitor_main(char *buffer, struct nod_buffer_info *buffer_info) {
     buffer_end = ptr + buffer_info->tail;
     while (ptr < buffer_end) {
         hdr = (struct nod_event_hdr *)ptr;
+        if((size_t)(buffer_end - ptr) < sizeof(*hdr) ||
+           hdr->len > (size_t)(buffer_end - ptr) || nod_event_validate(hdr) != 0) {
+            fprintf(stderr, "invalid event length in monitor: %u\n", hdr->len);
+            break;
+        }
         buffer_info->n_solved_evts++;
+        evt.raw = hdr;
+        lua_on_event(&evt);
         _parse(file, hdr, (char *)(hdr + 1), 0);
         ptr += hdr->len;
+    }
+
+    if(is_last) {
+        lua_on_capture_end();
     }
 
     fclose(file);

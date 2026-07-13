@@ -12,8 +12,9 @@ description: Build and validate the NoDrop BPF repository from dependency prefli
 3. Run `make bootstrap` only when dependencies or submodules are not prepared.
 4. Run `make check`, then `make build`.
 5. For kernel-facing changes, run `make vm-build VM=kmod-noble-68` and `make smoke VM=kmod-noble-68`; the host-side runner owns the recoverable VM lifecycle.
-6. Inspect the smoke-reported status, `.buf` payload, final counters, dmesg interval, and final module state.
-7. Run `make agent-check` and `git diff --check` before completion.
+6. For Lua or Falco bridge changes, also run `make lua-smoke VM=kmod-noble-68`; for the Go plugin run its unit test and shared-library build, and use `make falco-smoke VM=kmod-noble-68` when the real Falco rule engine must be proven.
+7. Inspect the smoke-reported status, `.buf` payload, final counters, dmesg interval, and final module state.
+8. Run `make agent-check` and `git diff --check` before completion.
 
 ## Kernel Parameters
 

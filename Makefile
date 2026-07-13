@@ -10,11 +10,13 @@ ALLOW_MODULE_RELOAD ?= 0
 BOOTSTRAP_MUSL ?= 1
 BENCH_OUT ?= $(CURDIR)/bench/unified_capture_$$(date +%Y%m%d_%H%M%S)
 VM ?= kmod-noble-68
+VM_SNAPSHOT ?= clean
 GUEST_USER ?= kmoddebug
 LAB_ROOT ?= /srv/kernel-module-lab
 SSH_KEY ?= /root/.ssh/kernel_module_lab
 VM_TIMEOUT ?= 900
 KEEP_VM_ON_FAILURE ?= 0
+FALCO_VERSION ?= 0.44.1
 
 NODROP_KERNEL_RELEASE ?=
 NODROP_KDIR ?=
@@ -35,9 +37,9 @@ ifneq ($(strip $(MONITOR_PATH)),)
 CMAKE_CONFIG_ARGS += -DMONITOR_PATH=$(MONITOR_PATH)
 endif
 
-.PHONY: help bootstrap configure build vm-build check agent-check smoke demo-up demo-down \
+.PHONY: help bootstrap configure build falco-plugin vm-build check agent-check smoke lua-smoke falco-smoke demo-up demo-down \
 	demo-check demo-runtime bench-smoke bench guest-build guest-smoke \
-	guest-demo-runtime guest-bench-smoke guest-bench install uninstall clean \
+	guest-lua-smoke guest-falco-smoke guest-demo-runtime guest-bench-smoke guest-bench install uninstall clean \
 	bpf bpf_load bpf_verify bpf_unified_bench nodrop_kmod_cli \
 	nodrop_kmod_cli_install nodrop_kmod_cli_uninstall nodrop_bpf_ctl \
 	nodrop_bpf_ctl_install nodrop_bpf_ctl_uninstall nodrop_bpf_install \
@@ -49,10 +51,13 @@ help:
 		'  make bootstrap       - initialize submodules and prepare build dependencies' \
 		'  make configure       - configure CMake in BUILD_DIR (default: build)' \
 		'  make build           - build loader, control tool, kernel module, and monitor' \
+		'  make falco-plugin    - build the optional Falco source plugin' \
 		'  make vm-build        - build in the disposable VM (default: kmod-noble-68)' \
 		'  make check           - run deterministic non-root validation' \
 		'  make agent-check     - run fast checks intended for Agent completion gates' \
 		'  make smoke           - run strict smoke inside the disposable VM' \
+		'  make lua-smoke       - validate Lua policy execution inside the disposable VM' \
+		'  make falco-smoke     - install Falco and validate the plugin end to end in the VM' \
 		'  make demo-up         - start Prometheus/Grafana observability services' \
 		'  make demo-down       - stop observability services' \
 		'  make demo-check      - validate exporter, Prometheus, and Grafana configuration' \
@@ -65,7 +70,7 @@ help:
 		'Overrides: BUILD_DIR, BUILD_TYPE, TARGET_UID, DURATION_SEC,' \
 		'ALLOW_MODULE_RELOAD, NODROP_KERNEL_RELEASE, NODROP_KDIR,' \
 		'NODROP_KBUILD_BTF, MONITOR_PATH, BENCH_OUT, VM, GUEST_USER,' \
-		'LAB_ROOT, SSH_KEY, VM_TIMEOUT, KEEP_VM_ON_FAILURE, DEMO_DURATION_SEC.'
+		'LAB_ROOT, SSH_KEY, VM_TIMEOUT, KEEP_VM_ON_FAILURE, VM_SNAPSHOT, DEMO_DURATION_SEC, FALCO_VERSION.'
 
 bootstrap:
 	@BOOTSTRAP_MUSL=$(BOOTSTRAP_MUSL) ./scripts/dev/bootstrap.sh
@@ -75,6 +80,9 @@ configure:
 
 build: configure
 	@$(CMAKE) --build $(BUILD_DIR) --target bpf -j"$$(nproc)"
+
+falco-plugin:
+	@$(MAKE) -C falco_plugin build
 
 vm-build:
 	@$(call run_vm,build)
@@ -86,16 +94,23 @@ agent-check:
 	@BUILD_DIR=$(BUILD_DIR) ./scripts/dev/agent-check.sh
 
 define run_vm
-VM=$(VM) GUEST_USER=$(GUEST_USER) LAB_ROOT=$(LAB_ROOT) SSH_KEY=$(SSH_KEY) \
+VM=$(VM) VM_SNAPSHOT=$(VM_SNAPSHOT) GUEST_USER=$(GUEST_USER) LAB_ROOT=$(LAB_ROOT) SSH_KEY=$(SSH_KEY) \
 VM_TIMEOUT=$(VM_TIMEOUT) KEEP_VM_ON_FAILURE=$(KEEP_VM_ON_FAILURE) \
 BUILD_TYPE=$(BUILD_TYPE) TARGET_UID=$(TARGET_UID) DURATION_SEC=$(DURATION_SEC) \
 DEMO_DURATION_SEC=$(DEMO_DURATION_SEC) \
+FALCO_VERSION=$(FALCO_VERSION) \
 ALLOW_MODULE_RELOAD=$(ALLOW_MODULE_RELOAD) BENCH_OUT=$(BENCH_OUT) \
 	./scripts/lab/run-vm.sh $(1)
 endef
 
 smoke:
 	@$(call run_vm,smoke)
+
+lua-smoke:
+	@$(call run_vm,lua-smoke)
+
+falco-smoke:
+	@$(call run_vm,falco-smoke)
 
 demo-up:
 	@docker compose -f observability/docker-compose.yml up -d
@@ -125,6 +140,18 @@ guest-smoke: guest-build
 	@BUILD_DIR=$(abspath $(BUILD_DIR)) TARGET_UID=$(TARGET_UID) \
 		DURATION_SEC=$(DURATION_SEC) NODROP_BPF_ALLOW_MODULE_RELOAD=$(ALLOW_MODULE_RELOAD) \
 		./scripts/dev/smoke.sh
+
+guest-lua-smoke: guest-build
+	@./scripts/lab/guest-guard.sh
+	@BUILD_DIR=$(abspath $(BUILD_DIR)) TARGET_UID=$(TARGET_UID) \
+		DURATION_SEC=$(DURATION_SEC) NODROP_BPF_ALLOW_MODULE_RELOAD=$(ALLOW_MODULE_RELOAD) \
+		./scripts/dev/lua-smoke.sh
+
+guest-falco-smoke: guest-build
+	@./scripts/lab/guest-guard.sh
+	@BUILD_DIR=$(abspath $(BUILD_DIR)) TARGET_UID=$(TARGET_UID) \
+		DURATION_SEC=$(DURATION_SEC) NODROP_BPF_ALLOW_MODULE_RELOAD=$(ALLOW_MODULE_RELOAD) \
+		FALCO_VERSION=$(FALCO_VERSION) ./scripts/dev/falco-smoke.sh
 
 guest-demo-runtime: guest-build
 	@./scripts/lab/guest-guard.sh

@@ -281,13 +281,14 @@ static int stats_interval_reached(uint32_t interval_sec,
 static void print_usage(const char *prog)
 {
 	fprintf(stderr,
-		"Usage: %s --live [--self] [--pid N] [--comm NAME] [--tid N] [--uid N] [--data-snaplen N] [--nodrop-bpf-ioctl PATH] [--thread-ring-size-mb N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH]\n"
+		"Usage: %s --live [--self] [--pid N] [--comm NAME] [--tid N] [--uid N] [--lua PATH] [--data-snaplen N] [--nodrop-bpf-ioctl PATH] [--thread-ring-size-mb N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH]\n"
 		"  --live             load/attach eBPF and use kfunc -> nodrop_bpf data plane\n"
 		"  --self             trace only this nodrop process\n"
 		"  --pid N            trace only target pid\n"
 		"  --comm NAME        trace processes whose task comm matches NAME\n"
 		"  --tid N            trace only target tid\n"
 		"  --uid N            trace only target uid (default 1000, matching nodrop-kmod NOD_TEST)\n"
+		"  --lua PATH         execute an optional Lua policy in the same-thread monitor\n"
 		"  --data-snaplen N   max bytes captured for data params (0..80)\n"
 		"  --nodrop-bpf-ioctl PATH        nodrop_bpf control/status ioctl path (default /proc/nodrop_bpf)\n"
 		"  --thread-ring-size-mb N   accepted for config compatibility (power-of-two, default 8)\n"
@@ -306,6 +307,7 @@ int main(int argc, char **argv)
 	struct nod_runtime_config runtime = {};
 	struct timespec started_at = {};
 	struct timespec last_stats_at = {};
+	char lua_path[PATH_MAX] = {};
 	int err = 0;
 
 	runtime.data_snaplen = parse_env_u32("NODROP_DATA_SNAPLEN", NOD_BPF_DEFAULT_DATA_SNAPLEN);
@@ -348,6 +350,23 @@ int main(int argc, char **argv)
 				return 2;
 			}
 			runtime.uid_set = true;
+		} else if(strcmp(argv[i], "--lua") == 0) {
+			struct stat st;
+			if(i + 1 >= argc || !realpath(argv[++i], lua_path)) {
+				fprintf(stderr, "invalid --lua path: %s\n", i < argc ? argv[i] : "<missing>");
+				return 2;
+			}
+			if(stat(lua_path, &st) != 0 || !S_ISREG(st.st_mode) || access(lua_path, R_OK) != 0) {
+				fprintf(stderr, "Lua policy is not a readable regular file: %s\n", lua_path);
+				return 2;
+			}
+			if(strlen(lua_path) >= NODROP_BPF_POLICY_PATH_MAX) {
+				fprintf(stderr, "Lua policy path is too long: %s\n", lua_path);
+				return 2;
+			}
+			runtime.lua_path = lua_path;
+			runtime.lua_mtime_ns =
+				(uint64_t)st.st_mtim.tv_sec * 1000000000ULL + (uint64_t)st.st_mtim.tv_nsec;
 		} else if(strcmp(argv[i], "--data-snaplen") == 0) {
 			if(i + 1 >= argc ||
 			   parse_cli_u32("--data-snaplen", argv[++i], &runtime.data_snaplen) != 0) {
@@ -431,6 +450,9 @@ int main(int argc, char **argv)
 	}
 	fprintf(stderr,
 		"nodrop_bpf threadlet-full kfunc enabled: eBPF events submit directly to nodrop_bpf module\n");
+	if(runtime.lua_path) {
+		fprintf(stderr, "nodrop-bpf-lua=%s\n", runtime.lua_path);
+	}
 
 	libbpf_set_print(libbpf_print_fn);
 	signal(SIGINT, handle_signal);

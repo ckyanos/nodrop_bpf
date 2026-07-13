@@ -37,6 +37,8 @@ make build \
 - `kmodule/nodrop_bpf/`: typed kfunc provider and kernel data plane.
 - `user/`: libbpf loader, filters, runtime control, and statistics.
 - `monitor/`: injected event consumer and formatter.
+- `scripts/lua/`: example and acceptance-test policies.
+- `falco_plugin/`: optional Go source/extractor plugin and Falco rules.
 - `scripts/tests/`: payload, runtime, observability, and benchmark validation.
 
 ## Event Schema Changes
@@ -82,9 +84,12 @@ Module loading and unloading are normal operations inside a disposable Guest onl
 ```bash
 make vm-build VM=kmod-noble-68
 make smoke VM=kmod-noble-68
+make lua-smoke VM=kmod-noble-68
 ```
 
 The VM runner records host and Guest state, restores the `clean` snapshot, resolves the DHCP lease, synchronizes the current worktree, preserves logs, and returns the VM to a shut-off clean state. For manual investigation, SSH into the Guest and perform `insmod`/`rmmod` there.
+
+Lua or monitor changes require `make lua-smoke VM=kmod-noble-68` in addition to the default strict smoke. Falco plugin changes require `make -C falco_plugin test` and `make falco-plugin`; the Go SDK version is pinned in `falco_plugin/go.mod` and `go.sum`.
 
 ## Workflow Checks
 

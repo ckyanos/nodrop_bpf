@@ -60,6 +60,7 @@ void proc_destroy(void);
 int runtime_enable(const struct nodrop_bpf_enable_req *req);
 int runtime_disable(void);
 int runtime_query(struct nodrop_bpf_status *status);
+int runtime_query_policy(struct nodrop_bpf_policy *policy);
 int runtime_start_recording(void);
 int runtime_stop_recording(void);
 bool runtime_is_recording(void);

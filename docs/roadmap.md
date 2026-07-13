@@ -7,6 +7,7 @@
 - Improve cross-kernel compile and runtime evidence.
 - Keep observability and benchmark outputs reproducible.
 - Consolidate developer, Agent, and CI entry points.
+- Harden and document the optional Lua/Falco policy path without changing the primary per-thread data plane.
 
 ## Near-Term Work
 
@@ -17,8 +18,7 @@
 
 ## Out of Scope for the Current Workflow Update
 
-- Lua runtime or policy execution.
 - A new event transport or centralized buffer.
 - A public compatibility promise beyond kernels verified by compile and runtime evidence.
 
-Future programmable-consumer work requires a separate architecture decision and implementation project. It must not be documented as an existing capability until source, E2E tests, isolation behavior, and benchmark results are present.
+New programmable-consumer APIs beyond the current Lua callbacks require a separate architecture decision and end-to-end isolation evidence.

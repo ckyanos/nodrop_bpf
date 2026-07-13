@@ -21,6 +21,7 @@ typedef uint64_t nodrop_bpf_u64;
 
 #define NODROP_BPF_BPFFS_DIR_MAX 256
 #define NODROP_BPF_COMM_LEN 16
+#define NODROP_BPF_POLICY_PATH_MAX 256
 #define NODROP_BPF_IOCTL_NAME "nodrop_bpf"
 #define NODROP_BPF_IOCTL_PATH "/proc/" NODROP_BPF_IOCTL_NAME
 
@@ -38,12 +39,20 @@ enum nodrop_bpf_runtime_state {
 	NODROP_BPF_RUNTIME_STOPPING = 3,
 };
 
+struct nodrop_bpf_policy {
+	nodrop_bpf_u32 enabled;
+	nodrop_bpf_u32 reserved;
+	nodrop_bpf_u64 mtime_ns;
+	char path[NODROP_BPF_POLICY_PATH_MAX];
+};
+
 struct nodrop_bpf_enable_req {
 	nodrop_bpf_u32 mode;
 	nodrop_bpf_u32 target_pid;
 	nodrop_bpf_u32 ring_size_mb;
 	char target_comm[NODROP_BPF_COMM_LEN];
 	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
+	struct nodrop_bpf_policy policy;
 };
 
 struct nodrop_bpf_status {
@@ -72,10 +81,12 @@ struct nodrop_bpf_status {
 	nodrop_bpf_u64 flush_watermark;
 	nodrop_bpf_s32 last_error_code;
 	nodrop_bpf_u32 invariant_violation;
+	struct nodrop_bpf_policy policy;
 };
 
 #define NOD_IOCTL_NODROP_BPF_ENABLE _IOW(NOD_IOCTL_MAGIC, 9, struct nodrop_bpf_enable_req)
 #define NOD_IOCTL_NODROP_BPF_DISABLE _IO(NOD_IOCTL_MAGIC, 10)
 #define NOD_IOCTL_NODROP_BPF_QUERY _IOR(NOD_IOCTL_MAGIC, 11, struct nodrop_bpf_status)
+#define NOD_IOCTL_NODROP_BPF_POLICY_QUERY _IOR(NOD_IOCTL_MAGIC, 12, struct nodrop_bpf_policy)
 
 #endif

@@ -44,12 +44,20 @@ if [[ ! -f monitor/musl.specs || ! -f musl/lib/libc.a ]]; then
 	bash scripts/getmusl.sh "${ROOT_DIR}"
 fi
 
+if [[ ! -f lua/lua.h || ! -f lua/lapi.c ]]; then
+	bash scripts/getlua.sh "${ROOT_DIR}"
+fi
+
 [[ -f monitor/musl.specs ]] || {
 	echo "missing generated monitor/musl.specs" >&2
 	exit 1
 }
 [[ -f musl/lib/libc.a ]] || {
 	echo "missing musl/lib/libc.a" >&2
+	exit 1
+}
+[[ -f lua/lua.h && -f lua/lapi.c ]] || {
+	echo "missing prepared Lua sources under lua/" >&2
 	exit 1
 }
 

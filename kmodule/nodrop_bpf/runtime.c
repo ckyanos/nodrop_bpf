@@ -99,6 +99,12 @@ int runtime_enable(const struct nodrop_bpf_enable_req *req)
 	if(req->mode == NODROP_BPF_MODE_COMM && req->target_comm[0] == '\0') {
 		return -EINVAL;
 	}
+	if(req->policy.enabled &&
+	   (req->policy.reserved != 0 || req->policy.mtime_ns == 0 ||
+	    req->policy.path[0] != '/' ||
+	    !memchr(req->policy.path, '\0', sizeof(req->policy.path)))) {
+		return -EINVAL;
+	}
 
 	mutex_lock(&g_runtime_lock);
 	g_runtime.enabled = true;
@@ -345,6 +351,18 @@ int runtime_query(struct nodrop_bpf_status *status)
 		(nodrop_bpf_u64)atomic64_read(&g_runtime.flush_watermark);
 	status->last_error_code = g_runtime.last_error_code;
 	status->invariant_violation = g_runtime.invariant_violation ? 1U : 0U;
+	status->policy = req.policy;
 
+	return 0;
+}
+
+int runtime_query_policy(struct nodrop_bpf_policy *policy)
+{
+	if(!policy) {
+		return -EINVAL;
+	}
+	mutex_lock(&g_runtime_lock);
+	*policy = g_runtime.req.policy;
+	mutex_unlock(&g_runtime_lock);
 	return 0;
 }

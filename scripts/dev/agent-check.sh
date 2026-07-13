@@ -53,7 +53,7 @@ if not text.startswith("---\n") or "\nname:" not in text or "\ndescription:" not
 PY
 done
 
-make -n vm-build smoke demo-runtime bench-smoke >/dev/null
+make -n vm-build smoke lua-smoke falco-smoke demo-runtime bench-smoke >/dev/null
 ./scripts/lab/guest-guard.sh >/dev/null 2>&1 && {
 	echo "guest guard unexpectedly allowed execution on the physical host" >&2
 	exit 1

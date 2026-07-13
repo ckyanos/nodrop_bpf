@@ -34,6 +34,7 @@ struct ctl_config {
 	char stats_file[PATH_MAX];
 	char log_file[PATH_MAX];
 	char output_dir[PATH_MAX];
+	char lua_path[NODROP_BPF_POLICY_PATH_MAX];
 };
 
 struct ctl_state_file {
@@ -46,6 +47,7 @@ struct ctl_state_file {
 	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
 	char nodrop_bin[PATH_MAX];
 	char output_dir[PATH_MAX];
+	char lua_path[NODROP_BPF_POLICY_PATH_MAX];
 };
 
 struct ctl_stats_file {
@@ -65,7 +67,7 @@ static void print_usage(const char *prog)
 {
 	fprintf(stderr,
 		"Usage:\n"
-		"  %s start [--mode targeted|global] [--pid N] [--name COMM] [--ring-size-mb N]\n"
+		"  %s start [--mode targeted|global] [--pid N] [--name COMM] [--ring-size-mb N] [--lua PATH]\n"
 		"           [--bpffs-dir PATH] [--nodrop-bin PATH]\n"
 		"           [--state-file PATH] [--stats-file PATH] [--log-file PATH] [--output-dir PATH]\n"
 		"  %s stop  [--state-file PATH]\n"
@@ -216,6 +218,7 @@ static int write_state_file(const char *path, const struct ctl_state_file *state
 	fprintf(fp, "bpffs_dir=%s\n", state->bpffs_dir);
 	fprintf(fp, "nodrop_bin=%s\n", state->nodrop_bin);
 	fprintf(fp, "output_dir=%s\n", state->output_dir);
+	fprintf(fp, "lua_path=%s\n", state->lua_path);
 	fclose(fp);
 	return 0;
 }
@@ -261,6 +264,8 @@ static int read_state_file(const char *path, struct ctl_state_file *state)
 			snprintf(state->nodrop_bin, sizeof(state->nodrop_bin), "%s", value);
 		} else if(strcmp(key, "output_dir") == 0) {
 			snprintf(state->output_dir, sizeof(state->output_dir), "%s", value);
+		} else if(strcmp(key, "lua_path") == 0) {
+			snprintf(state->lua_path, sizeof(state->lua_path), "%s", value);
 		}
 	}
 
@@ -393,6 +398,16 @@ static int parse_start_args(int argc, char **argv, struct ctl_config *cfg)
 				return -1;
 			}
 			snprintf(cfg->output_dir, sizeof(cfg->output_dir), "%s", argv[++i]);
+		} else if(strcmp(argv[i], "--lua") == 0) {
+			char resolved[PATH_MAX];
+			struct stat st;
+			if(i + 1 >= argc || !realpath(argv[++i], resolved) ||
+			   stat(resolved, &st) != 0 || !S_ISREG(st.st_mode) || access(resolved, R_OK) != 0 ||
+			   strlen(resolved) >= sizeof(cfg->lua_path)) {
+				fprintf(stderr, "invalid --lua policy path\n");
+				return -1;
+			}
+			snprintf(cfg->lua_path, sizeof(cfg->lua_path), "%s", resolved);
 		} else {
 			return -1;
 		}
@@ -495,6 +510,10 @@ static int daemon_spawn_collector(const struct ctl_config *cfg)
 		args[idx++] = "--comm";
 		args[idx++] = comm_buf;
 	}
+	if(cfg->lua_path[0] != '\0') {
+		args[idx++] = "--lua";
+		args[idx++] = (char *)cfg->lua_path;
+	}
 	args[idx] = NULL;
 
 	execv(cfg->nodrop_bin, args);
@@ -542,6 +561,18 @@ static int do_start(const struct ctl_config *cfg)
 	snprintf(req.target_comm, sizeof(req.target_comm), "%s", cfg->target_comm);
 	req.ring_size_mb = cfg->ring_size_mb;
 	snprintf(req.bpffs_dir, sizeof(req.bpffs_dir), "%s", cfg->bpffs_dir);
+	if(cfg->lua_path[0] != '\0') {
+		struct stat st;
+		if(stat(cfg->lua_path, &st) != 0) {
+			fprintf(stderr, "cannot stat Lua policy %s: %s\n", cfg->lua_path, strerror(errno));
+			close(fd);
+			return 1;
+		}
+		req.policy.enabled = 1;
+		req.policy.mtime_ns =
+			(uint64_t)st.st_mtim.tv_sec * 1000000000ULL + (uint64_t)st.st_mtim.tv_nsec;
+		snprintf(req.policy.path, sizeof(req.policy.path), "%s", cfg->lua_path);
+	}
 
 	rc = ioctl(fd, NOD_IOCTL_NODROP_BPF_ENABLE, &req);
 	if(rc != 0) {
@@ -695,6 +726,7 @@ static int do_start(const struct ctl_config *cfg)
 	snprintf(state.bpffs_dir, sizeof(state.bpffs_dir), "%s", cfg->bpffs_dir);
 	snprintf(state.nodrop_bin, sizeof(state.nodrop_bin), "%s", cfg->nodrop_bin);
 	snprintf(state.output_dir, sizeof(state.output_dir), "%s", cfg->output_dir);
+	snprintf(state.lua_path, sizeof(state.lua_path), "%s", cfg->lua_path);
 	if(write_state_file(cfg->state_file, &state) != 0) {
 		fprintf(stderr, "failed to write state file %s\n", cfg->state_file);
 		(void)kill(collector_pid, SIGTERM);
@@ -819,6 +851,7 @@ static int do_status(const char *state_file, bool as_json)
 			       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
 			       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
 			       "\"last_error_code\":%d,\"invariant_violation\":%u,"
+			       "\"lua_enabled\":%u,\"lua_path\":\"%s\","
 			       "\"notes\":\"%s\"}\n",
 			       status_label,
 			       kstatus.enabled,
@@ -852,9 +885,11 @@ static int do_status(const char *state_file, bool as_json)
 			       (unsigned long long)kstatus.flush_watermark,
 			       (int)kstatus.last_error_code,
 			       kstatus.invariant_violation,
+			       kstatus.policy.enabled,
+			       kstatus.policy.path,
 			       note);
 		} else {
-			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s notes=%s\n",
 			       status_label,
 			       kstatus.enabled,
 			       kstatus.mode,
@@ -880,6 +915,8 @@ static int do_status(const char *state_file, bool as_json)
 			       (unsigned long long)kstatus.flush_watermark,
 			       (int)kstatus.last_error_code,
 			       kstatus.invariant_violation,
+			       kstatus.policy.enabled,
+			       kstatus.policy.path,
 			       note);
 		}
 		return 0;
@@ -934,6 +971,7 @@ static int do_status(const char *state_file, bool as_json)
 		       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
 		       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
 		       "\"last_error_code\":%d,\"invariant_violation\":%u,"
+		       "\"lua_enabled\":%u,\"lua_path\":\"%s\","
 		       "\"notes\":\"%s\"}\n",
 		       status_label,
 		       kstatus.enabled,
@@ -968,9 +1006,11 @@ static int do_status(const char *state_file, bool as_json)
 		       (unsigned long long)kstatus.flush_watermark,
 		       (int)kstatus.last_error_code,
 		       kstatus.invariant_violation,
+		       kstatus.policy.enabled,
+		       kstatus.policy.path,
 		       note);
 	} else {
-		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u notes=%s\n",
+		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s notes=%s\n",
 		       status_label,
 		       kstatus.enabled,
 		       state.mode,
@@ -1003,6 +1043,8 @@ static int do_status(const char *state_file, bool as_json)
 		       (unsigned long long)kstatus.flush_watermark,
 		       (int)kstatus.last_error_code,
 		       kstatus.invariant_violation,
+		       kstatus.policy.enabled,
+		       kstatus.policy.path,
 		       note);
 	}
 	return 0;

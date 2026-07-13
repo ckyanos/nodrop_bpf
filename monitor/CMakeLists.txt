@@ -4,11 +4,31 @@ if (NOT HAS_STATIC_PIE)
     message(FATAL_ERROR "Compiler does NOT support --static-pie, try a new version greater than 8.0, current ${CMAKE_C_COMPILER_VERSION}")
 endif ()
 
+set(LUA_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../lua")
+set(LUA_SOURCES
+        ${LUA_SRC_DIR}/lapi.c ${LUA_SRC_DIR}/lcode.c ${LUA_SRC_DIR}/lctype.c
+        ${LUA_SRC_DIR}/ldebug.c ${LUA_SRC_DIR}/ldo.c ${LUA_SRC_DIR}/ldump.c
+        ${LUA_SRC_DIR}/lfunc.c ${LUA_SRC_DIR}/lgc.c ${LUA_SRC_DIR}/llex.c
+        ${LUA_SRC_DIR}/lmem.c ${LUA_SRC_DIR}/lobject.c ${LUA_SRC_DIR}/lopcodes.c
+        ${LUA_SRC_DIR}/lparser.c ${LUA_SRC_DIR}/lstate.c ${LUA_SRC_DIR}/lstring.c
+        ${LUA_SRC_DIR}/ltable.c ${LUA_SRC_DIR}/ltm.c ${LUA_SRC_DIR}/lundump.c
+        ${LUA_SRC_DIR}/lvm.c ${LUA_SRC_DIR}/lzio.c ${LUA_SRC_DIR}/lauxlib.c
+        ${LUA_SRC_DIR}/lbaselib.c ${LUA_SRC_DIR}/lcorolib.c ${LUA_SRC_DIR}/ldblib.c
+        ${LUA_SRC_DIR}/liolib.c ${LUA_SRC_DIR}/lmathlib.c ${LUA_SRC_DIR}/loslib.c
+        ${LUA_SRC_DIR}/lstrlib.c ${LUA_SRC_DIR}/ltablib.c ${LUA_SRC_DIR}/lutf8lib.c
+        ${LUA_SRC_DIR}/linit.c)
+
 set(MONITOR_SOURCES
         src/main.c
         src/startup.c
         src/dynlink.h
         src/pkeys.h
+        src/lua_runtime.c
+        src/lua_runtime.h
+        src/lua_field.c
+        src/lua_field.h
+        src/parser.c
+        src/parser.h
         mmheap/mmheap.c
         mmheap/mmheap.h
         ../tables/dynamic_params_table.c
@@ -16,12 +36,21 @@ set(MONITOR_SOURCES
         ../tables/flags_table.c
         ../include/common.h
         ../include/events.h
-        ../include/ioctl.h)
+        ../include/ioctl.h
+        ../include/nodrop_bpf/nodrop_bpf_abi.h)
 
 foreach (FILENAME ${MONITOR_SOURCES})
     get_filename_component(TMP_NAME ${FILENAME} NAME)
     configure_file(${FILENAME} src/${TMP_NAME} COPYONLY)
 endforeach ()
+
+list(APPEND MONITOR_SOURCES ${LUA_SOURCES})
+
+# The injected monitor itself avoids vector registers so it cannot perturb the
+# traced thread. Lua's x86_64 numeric ABI requires SSE2, so compile only the Lua
+# VM with baseline SSE2; lua_runtime.c saves and restores the user FP/SSE state
+# around every entry into the VM.
+set_source_files_properties(${LUA_SOURCES} PROPERTIES COMPILE_OPTIONS "-msse2;-mfpmath=sse")
 
 if(PATH_FMT)
         add_definitions(-DPATH_FMT="${PATH_FMT}")
@@ -47,10 +76,13 @@ set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -T ${LINKER_SCRIPT}")
 include_directories(
         src/
         ../include
+        ../include/nodrop_bpf
+        ${LUA_SRC_DIR}
         mmheap/
 )
 
 add_executable(${MONITOR} ${MONITOR_SOURCES})
+target_link_libraries(${MONITOR} m)
 add_custom_command(TARGET ${MONITOR} POST_BUILD
         COMMAND strip -R .symtab ${MONITOR} -o ${MONITOR}
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different monitor "${CMAKE_CURRENT_BINARY_DIR}"

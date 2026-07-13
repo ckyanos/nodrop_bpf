@@ -947,6 +947,7 @@ static long nod_bpf_proc_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 {
 	struct nod_proc_info *p = filp->private_data;
 	struct buffer_count_info cinfo = {};
+	struct nodrop_bpf_policy policy;
 	struct nod_stack_info stack;
 	int ret = 0;
 
@@ -957,6 +958,12 @@ static long nod_bpf_proc_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 	case NOD_IOCTL_READ_BUFFER_COUNT_INFO:
 		nod_proc_traverse(__proc_bufcount_read, &cinfo);
 		if(copy_to_user((void __user *)arg, &cinfo, sizeof(cinfo))) {
+			ret = -EFAULT;
+		}
+		break;
+	case NOD_IOCTL_NODROP_BPF_POLICY_QUERY:
+		ret = runtime_query_policy(&policy);
+		if(ret == 0 && copy_to_user((void __user *)arg, &policy, sizeof(policy))) {
 			ret = -EFAULT;
 		}
 		break;

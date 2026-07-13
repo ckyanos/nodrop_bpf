@@ -38,6 +38,14 @@ jobs:
         env:
           KEEP_VM_ON_FAILURE: ${{ inputs.keep_vm_on_failure && '1' || '0' }}
         run: make smoke VM="${{ inputs.vm }}"
+      - name: Lua and Falco bridge smoke in disposable Guest
+        env:
+          KEEP_VM_ON_FAILURE: ${{ inputs.keep_vm_on_failure && '1' || '0' }}
+        run: make lua-smoke VM="${{ inputs.vm }}"
+      - name: Falco rule-engine smoke in disposable Guest
+        env:
+          KEEP_VM_ON_FAILURE: ${{ inputs.keep_vm_on_failure && '1' || '0' }}
+        run: make falco-smoke VM="${{ inputs.vm }}"
       - name: Stage latest VM evidence
         if: always()
         run: |
@@ -50,4 +58,3 @@ jobs:
         with:
           name: nodrop-bpf-${{ inputs.vm }}-evidence
           path: vm-evidence
-

@@ -39,6 +39,11 @@ int enable_nodrop_bpf_threadlet_runtime(const struct nod_runtime_config *runtime
 	snprintf(req.target_comm, sizeof(req.target_comm), "%s", filter->comm);
 	req.ring_size_mb = runtime->thread_ring_size_mb;
 	snprintf(req.bpffs_dir, sizeof(req.bpffs_dir), "%s", "/sys/fs/bpf/nodrop_bpf");
+	if(runtime->lua_path && runtime->lua_path[0] != '\0') {
+		req.policy.enabled = 1;
+		req.policy.mtime_ns = runtime->lua_mtime_ns;
+		snprintf(req.policy.path, sizeof(req.policy.path), "%s", runtime->lua_path);
+	}
 
 	if(ioctl(fd, NOD_IOCTL_NODROP_BPF_ENABLE, &req) != 0) {
 		int saved = errno;

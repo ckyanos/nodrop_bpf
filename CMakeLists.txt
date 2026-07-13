@@ -269,11 +269,16 @@ add_custom_target(install_nodrop_bpf_ctl
 
 add_custom_target(install_nodrop_bpf
         COMMAND "${CMAKE_COMMAND}" -E make_directory "/usr/lib/nodrop_bpf"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "/usr/lib/nodrop_bpf/lua"
         COMMAND install -m 0755 "${PROJECT_SOURCE_DIR}/scripts/nodrop_bpf" "/usr/bin/nodrop_bpf"
         COMMAND install -m 0755 "$<TARGET_FILE:nodrop_bpf_ctl>" "/usr/bin/nodrop_bpf_ctl"
         COMMAND install -m 0755 "$<TARGET_FILE:nodrop>" "/usr/bin/nodrop_bpf_collector"
         COMMAND install -m 0755 "${PROJECT_BINARY_DIR}/monitor/${MONITOR}" "/usr/lib/nodrop_bpf/monitor"
         COMMAND install -m 0644 "${PROJECT_BINARY_DIR}/lkm_kmodule/src/nodrop_bpf.ko" "/usr/lib/nodrop_bpf/nodrop_bpf.ko"
+        COMMAND install -m 0644 "${PROJECT_SOURCE_DIR}/scripts/lua/example.lua" "/usr/lib/nodrop_bpf/lua/example.lua"
+        COMMAND install -m 0644 "${PROJECT_SOURCE_DIR}/scripts/lua/save.lua" "/usr/lib/nodrop_bpf/lua/save.lua"
+        COMMAND install -m 0644 "${PROJECT_SOURCE_DIR}/scripts/lua/calc.lua" "/usr/lib/nodrop_bpf/lua/calc.lua"
+        COMMAND install -m 0644 "${PROJECT_SOURCE_DIR}/scripts/lua/falco.lua" "/usr/lib/nodrop_bpf/lua/falco.lua"
         DEPENDS nodrop nodrop_bpf_ctl nodrop_bpf_kmodule monitor
         COMMENT "Install /usr/bin/nodrop_bpf control entry and nodrop_bpf runtime files"
         VERBATIM

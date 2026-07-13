@@ -1,0 +1,6 @@
+- rule: NoDrop Sensitive File Access
+  desc: Detect NoDrop open/openat events targeting sensitive account files
+  condition: nodrop.type in (open, openat) and nodrop.path in (/etc/shadow, /etc/gshadow)
+  output: "Sensitive file access observed by NoDrop (type=%nodrop.type path=%nodrop.path tid=%nodrop.tid)"
+  priority: WARNING
+  source: nodrop

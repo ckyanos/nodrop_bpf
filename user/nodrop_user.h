@@ -31,6 +31,8 @@ struct nod_runtime_config {
 	uint32_t stats_interval_sec;
 	const char *stats_file_path;
 	const char *nodrop_bpf_ioctl_path;
+	const char *lua_path;
+	uint64_t lua_mtime_ns;
 };
 
 struct nod_runtime_stats {

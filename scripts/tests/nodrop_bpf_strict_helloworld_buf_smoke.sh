@@ -12,6 +12,7 @@ DURATION_SEC="${DURATION_SEC:-0}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-8}"
 TARGET_UID="${TARGET_UID:-1000}"
 NODROP_BPF_ALLOW_MODULE_RELOAD="${NODROP_BPF_ALLOW_MODULE_RELOAD:-0}"
+LUA_POLICY="${LUA_POLICY:-}"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
 BUF_BAD_RE='[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]'
 
@@ -123,13 +124,20 @@ done
 state="$(awk '/^State:/ {print $2}' "/proc/${target_pid}/status" 2>/dev/null || true)"
 [[ "${state}" == "T" ]] || fail "strict helloworld target did not stop before capture"
 
+nodrop_args=(
+	--live
+	--pid "${target_pid}"
+	--uid "${TARGET_UID}"
+	--duration-sec "${DURATION_SEC}"
+	--stats-interval-sec 0
+)
+if [[ -n "${LUA_POLICY}" ]]; then
+	[[ -r "${LUA_POLICY}" ]] || fail "Lua policy is not readable: ${LUA_POLICY}"
+	nodrop_args+=(--lua "${LUA_POLICY}")
+fi
+
 timeout "${TIMEOUT_SEC}s" \
-	"${NODROP_BIN}" \
-	--live \
-	--pid "${target_pid}" \
-	--uid "${TARGET_UID}" \
-	--duration-sec "${DURATION_SEC}" \
-	--stats-interval-sec 0 \
+	"${NODROP_BIN}" "${nodrop_args[@]}" \
 	>"${nodrop_log}" 2>&1 &
 nodrop_pid=$!
 
@@ -157,6 +165,12 @@ status_json="$("${CTL_BIN}" status --json || true)"
 	fail "kfunc path is not ready before strict target resume"
 [[ "$(json_num nodrop_bpf_gate "${status_json}")" == "1" ]] ||
 	fail "nodrop_bpf gate is not ready before strict target resume"
+if [[ -n "${LUA_POLICY}" ]]; then
+	[[ "$(json_num lua_enabled "${status_json}")" == "1" ]] ||
+		fail "Lua policy is not enabled before strict target resume"
+	grep -Fq "\"lua_path\":\"${LUA_POLICY}\"" <<<"${status_json}" ||
+		fail "Lua policy path is missing from runtime status"
+fi
 
 kill -CONT "${target_pid}"
 
@@ -175,6 +189,9 @@ wait "${target_pid}" || {
 	fail "strict helloworld target exited with ${rc}"
 }
 target_pid=""
+if [[ -n "${LUA_POLICY}" ]]; then
+	cp -a "${hello_out}" /tmp/nodrop-lua-smoke.target.log
+fi
 grep -qx "helloworld" "${hello_out}" ||
 	fail "strict helloworld target did not produce expected stdout"
 

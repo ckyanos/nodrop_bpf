@@ -39,6 +39,8 @@ A compile-only kernel CI proves compatibility with the selected headers; it does
 ```bash
 make vm-build VM=kmod-noble-68
 make smoke VM=kmod-noble-68
+make lua-smoke VM=kmod-noble-68
+make falco-smoke VM=kmod-noble-68
 ```
 
 The smoke proves:
@@ -54,9 +56,13 @@ The smoke proves:
 
 The test may load and unload `nodrop_bpf` inside the Guest. The physical host is limited to libvirt orchestration and artifact collection.
 
+The Lua smoke additionally proves policy propagation through the shared ABI and per-thread proc fd, callback execution, schema-based field access, FP/SSE state restoration boundaries, Falco JSONL emission, and preservation of the default `.buf` payload.
+
 ## Level 4: Focused Event Smokes
 
 Use the dedicated scripts under `scripts/tests/` for process, filesystem, network, IPC, memory, identity, and vector I/O event groups. New events require a focused smoke when the strict helloworld target cannot prove parameter semantics.
+
+The optional Falco plugin is validated separately with `make -C falco_plugin test` and `make falco-plugin`; those checks do not load a kernel module. `make falco-smoke` performs the full Guest-only acceptance path using Falco userspace with its own kernel driver disabled.
 
 ## Level 5: Observability Acceptance
 
