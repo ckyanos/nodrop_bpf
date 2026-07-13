@@ -28,6 +28,7 @@ set(NODROP_BPF_KMODULE_SOURCES
 	exit_hook.c
 	kfunc.c
 	../../include/nodrop_bpf/nodrop_bpf_abi.h
+	../../include/nodrop_bpf/lua_status_abi.h
 	../../include/nodrop_bpf/threadlet_abi.h
 	../../include/fillers.h
 	../../tables/dynamic_params_table.c

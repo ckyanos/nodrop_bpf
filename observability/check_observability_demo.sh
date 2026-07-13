@@ -17,6 +17,43 @@ fetch() {
   curl --noproxy '*' -fsS "$@"
 }
 
+fetch_with_retry() {
+  local output="$1"
+  local label="$2"
+  shift 2
+  local attempt
+
+  for attempt in $(seq 1 60); do
+    if fetch "$@" >"$output" 2>/dev/null; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "FAIL: ${label} did not become ready" >&2
+  return 1
+}
+
+fetch_and_check_with_retry() {
+  local output="$1"
+  local label="$2"
+  local checker="$3"
+  shift 3
+  local check_log="${output}.check"
+  local attempt
+
+  for attempt in $(seq 1 60); do
+    if fetch "$@" >"$output" 2>/dev/null &&
+       "$checker" "$output" >"$check_log" 2>&1; then
+      cat "$check_log"
+      return 0
+    fi
+    sleep 1
+  done
+  [[ ! -s "$check_log" ]] || cat "$check_log" >&2
+  echo "FAIL: ${label} did not become ready" >&2
+  return 1
+}
+
 require_metric() {
   local metrics="$1"
   local name="$2"
@@ -101,7 +138,8 @@ require_cmd python3
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
-metrics="$(fetch "${EXPORTER_URL}/metrics")"
+fetch_with_retry "${tmpdir}/metrics.txt" "NoDrop BPF exporter" "${EXPORTER_URL}/metrics"
+metrics="$(<"${tmpdir}/metrics.txt")"
 require_metric "$metrics" nodrop_bpf_up
 require_metric "$metrics" nodrop_bpf_seen_total
 require_metric "$metrics" nodrop_bpf_emitted_total
@@ -109,15 +147,36 @@ require_metric "$metrics" nodrop_bpf_dropped_total
 require_metric "$metrics" nodrop_bpf_gate
 require_metric "$metrics" nodrop_bpf_collector_alive
 require_metric "$metrics" nodrop_bpf_invariant_violation
+require_metric "$metrics" nodrop_bpf_lua_status_available
+require_metric "$metrics" nodrop_bpf_lua_ready
+require_metric "$metrics" nodrop_bpf_lua_loads_ok_total
+require_metric "$metrics" nodrop_bpf_lua_load_errors_total
+require_metric "$metrics" nodrop_bpf_lua_init_errors_total
+require_metric "$metrics" nodrop_bpf_lua_events_seen_total
+require_metric "$metrics" nodrop_bpf_lua_events_processed_total
+require_metric "$metrics" nodrop_bpf_lua_runtime_errors_total
+require_metric "$metrics" nodrop_bpf_lua_unknown_fields_total
+require_metric "$metrics" nodrop_bpf_lua_results_emitted_total
+require_metric "$metrics" nodrop_bpf_lua_result_errors_total
 echo "OK: exporter exposes required NoDrop BPF metrics"
 
-fetch "${PROMETHEUS_URL}/api/v1/targets" >"${tmpdir}/targets.json"
-require_prometheus_target "${tmpdir}/targets.json"
+fetch_and_check_with_retry \
+  "${tmpdir}/targets.json" \
+  "NoDrop BPF Prometheus target" \
+  require_prometheus_target \
+  "${PROMETHEUS_URL}/api/v1/targets"
 
-fetch "${PROMETHEUS_URL}/api/v1/rules" >"${tmpdir}/rules.json"
-require_prometheus_rules "${tmpdir}/rules.json"
+fetch_and_check_with_retry \
+  "${tmpdir}/rules.json" \
+  "NoDrop BPF Prometheus rules" \
+  require_prometheus_rules \
+  "${PROMETHEUS_URL}/api/v1/rules"
 
-fetch -u "${GRAFANA_AUTH}" "${GRAFANA_URL}/api/search?query=NoDrop%20BPF" >"${tmpdir}/grafana-search.json"
-require_grafana_dashboard "${tmpdir}/grafana-search.json"
+fetch_and_check_with_retry \
+  "${tmpdir}/grafana-search.json" \
+  "NoDrop BPF Grafana dashboard" \
+  require_grafana_dashboard \
+  -u "${GRAFANA_AUTH}" \
+  "${GRAFANA_URL}/api/search?query=NoDrop%20BPF"
 
 echo "OK: observability demo stack acceptance passed"

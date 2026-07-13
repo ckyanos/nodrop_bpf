@@ -21,6 +21,7 @@ struct runtime_ctx {
 	atomic64_t flush_watermark;
 	atomic_t active_threads;
 	nodrop_bpf_u32 runtime_state;
+	nodrop_bpf_u64 capture_generation;
 	bool trace_ready;
 	int last_error_code;
 	bool invariant_violation;
@@ -85,6 +86,9 @@ static bool __runtime_should_trace_task(const struct task_struct *task)
 
 int runtime_enable(const struct nodrop_bpf_enable_req *req)
 {
+	nodrop_bpf_u64 generation;
+	bool policy_enabled;
+
 	if(!req) {
 		return -EINVAL;
 	}
@@ -109,22 +113,37 @@ int runtime_enable(const struct nodrop_bpf_enable_req *req)
 	mutex_lock(&g_runtime_lock);
 	g_runtime.enabled = true;
 	memcpy(&g_runtime.req, req, sizeof(g_runtime.req));
+	g_runtime.capture_generation++;
+	if(g_runtime.capture_generation == 0) {
+		g_runtime.capture_generation = 1;
+	}
+	generation = g_runtime.capture_generation;
+	policy_enabled = req->policy.enabled != 0;
 	g_runtime.runtime_state = NODROP_BPF_RUNTIME_ENABLED;
 	g_runtime.trace_ready = false;
 	__runtime_reset_counters();
 	mutex_unlock(&g_runtime_lock);
+	threadlet_reset_lua_status(generation, policy_enabled, true);
 	return 0;
 }
 
 int runtime_disable(void)
 {
+	nodrop_bpf_u64 generation;
+
 	mutex_lock(&g_runtime_lock);
 	g_runtime.enabled = false;
 	memset(&g_runtime.req, 0, sizeof(g_runtime.req));
+	g_runtime.capture_generation++;
+	if(g_runtime.capture_generation == 0) {
+		g_runtime.capture_generation = 1;
+	}
+	generation = g_runtime.capture_generation;
 	g_runtime.runtime_state = NODROP_BPF_RUNTIME_DISABLED;
 	g_runtime.trace_ready = false;
 	__runtime_reset_counters();
 	mutex_unlock(&g_runtime_lock);
+	threadlet_reset_lua_status(generation, false, false);
 	return 0;
 }
 
@@ -218,6 +237,17 @@ nodrop_bpf_u32 runtime_mode(void)
 	}
 	mutex_unlock(&g_runtime_lock);
 	return mode;
+}
+
+nodrop_bpf_u64 runtime_capture_generation(void)
+{
+	return READ_ONCE(g_runtime.capture_generation);
+}
+
+bool runtime_lua_policy_enabled(void)
+{
+	return READ_ONCE(g_runtime.enabled) &&
+	       READ_ONCE(g_runtime.req.policy.enabled) != 0;
 }
 
 void runtime_note_seen(void)
@@ -364,5 +394,44 @@ int runtime_query_policy(struct nodrop_bpf_policy *policy)
 	mutex_lock(&g_runtime_lock);
 	*policy = g_runtime.req.policy;
 	mutex_unlock(&g_runtime_lock);
+	return 0;
+}
+
+int runtime_query_lua(struct nodrop_bpf_lua_status *status)
+{
+	bool enabled;
+	bool policy_enabled;
+	nodrop_bpf_u64 generation;
+	nodrop_bpf_u64 errors;
+
+	if(!status) {
+		return -EINVAL;
+	}
+
+	mutex_lock(&g_runtime_lock);
+	enabled = g_runtime.enabled;
+	policy_enabled = g_runtime.req.policy.enabled != 0;
+	generation = g_runtime.capture_generation;
+	mutex_unlock(&g_runtime_lock);
+
+	memset(status, 0, sizeof(*status));
+	status->abi_version = NODROP_BPF_LUA_STATUS_ABI_VERSION;
+	threadlet_query_lua_status(status, generation);
+
+	if(!enabled || !policy_enabled) {
+		status->state = NODROP_BPF_LUA_DISABLED;
+		return 0;
+	}
+
+	errors = status->load_errors + status->init_errors +
+		 status->runtime_errors + status->unknown_fields +
+		 status->result_errors;
+	if(status->loads_ok == 0) {
+		status->state = errors == 0 ? NODROP_BPF_LUA_PENDING :
+			NODROP_BPF_LUA_FAILED;
+	} else {
+		status->state = errors == 0 ? NODROP_BPF_LUA_READY :
+			NODROP_BPF_LUA_DEGRADED;
+	}
 	return 0;
 }

@@ -61,6 +61,7 @@ int runtime_enable(const struct nodrop_bpf_enable_req *req);
 int runtime_disable(void);
 int runtime_query(struct nodrop_bpf_status *status);
 int runtime_query_policy(struct nodrop_bpf_policy *policy);
+int runtime_query_lua(struct nodrop_bpf_lua_status *status);
 int runtime_start_recording(void);
 int runtime_stop_recording(void);
 bool runtime_is_recording(void);
@@ -69,6 +70,8 @@ bool runtime_should_trace_ids(nodrop_bpf_u32 tgid, nodrop_bpf_u32 tid);
 bool runtime_tracepoint_debug_enabled(void);
 nodrop_bpf_u32 runtime_target_pid(void);
 nodrop_bpf_u32 runtime_mode(void);
+nodrop_bpf_u64 runtime_capture_generation(void);
+bool runtime_lua_policy_enabled(void);
 void runtime_note_seen(void);
 void runtime_note_emitted(void);
 void runtime_note_dropped_ring_full(void);
@@ -126,6 +129,10 @@ int threadlet_event_abort(u32 reason);
 bool threadlet_needs_flush_current(void);
 int threadlet_flush_current(struct pt_regs *regs);
 int threadlet_force_exit_flush_current(struct pt_regs *regs);
+void threadlet_reset_lua_status(nodrop_bpf_u64 generation,
+				bool policy_enabled, bool reset_threads);
+void threadlet_query_lua_status(struct nodrop_bpf_lua_status *status,
+				nodrop_bpf_u64 generation);
 
 // privil.c
 unsigned int nod_get_seccomp(void);

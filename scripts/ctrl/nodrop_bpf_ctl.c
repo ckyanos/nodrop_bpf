@@ -67,7 +67,7 @@ static void print_usage(const char *prog)
 {
 	fprintf(stderr,
 		"Usage:\n"
-		"  %s start [--mode targeted|global] [--pid N] [--name COMM] [--ring-size-mb N] [--lua PATH]\n"
+		"  %s start [--mode targeted|global] [--pid N] [--name COMM] [--ring-size-mb N] [--script PATH]\n"
 		"           [--bpffs-dir PATH] [--nodrop-bin PATH]\n"
 		"           [--state-file PATH] [--stats-file PATH] [--log-file PATH] [--output-dir PATH]\n"
 		"  %s stop  [--state-file PATH]\n"
@@ -398,13 +398,14 @@ static int parse_start_args(int argc, char **argv, struct ctl_config *cfg)
 				return -1;
 			}
 			snprintf(cfg->output_dir, sizeof(cfg->output_dir), "%s", argv[++i]);
-		} else if(strcmp(argv[i], "--lua") == 0) {
+		} else if(strcmp(argv[i], "--script") == 0 ||
+			  strcmp(argv[i], "--lua") == 0) {
 			char resolved[PATH_MAX];
 			struct stat st;
 			if(i + 1 >= argc || !realpath(argv[++i], resolved) ||
 			   stat(resolved, &st) != 0 || !S_ISREG(st.st_mode) || access(resolved, R_OK) != 0 ||
 			   strlen(resolved) >= sizeof(cfg->lua_path)) {
-				fprintf(stderr, "invalid --lua policy path\n");
+				fprintf(stderr, "invalid --script policy path\n");
 				return -1;
 			}
 			snprintf(cfg->lua_path, sizeof(cfg->lua_path), "%s", resolved);
@@ -511,7 +512,7 @@ static int daemon_spawn_collector(const struct ctl_config *cfg)
 		args[idx++] = comm_buf;
 	}
 	if(cfg->lua_path[0] != '\0') {
-		args[idx++] = "--lua";
+		args[idx++] = "--script";
 		args[idx++] = (char *)cfg->lua_path;
 	}
 	args[idx] = NULL;
@@ -552,8 +553,8 @@ static int do_start(const struct ctl_config *cfg)
 	}
 
 	/* Best-effort stale cleanup so start is idempotent across crashes. */
-	(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 	(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+	(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 
 	memset(&req, 0, sizeof(req));
 	req.mode = cfg->mode;
@@ -600,8 +601,8 @@ static int do_start(const struct ctl_config *cfg)
 	if(collector_pid < 0) {
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			close(fd);
 		}
 		return 1;
@@ -635,8 +636,8 @@ static int do_start(const struct ctl_config *cfg)
 		if(target_gone) {
 			fd = open_ioctl_fd();
 			if(fd >= 0) {
-				(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 				(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+				(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 				close(fd);
 			}
 			(void)unlink(cfg->state_file);
@@ -675,8 +676,8 @@ static int do_start(const struct ctl_config *cfg)
 		}
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			close(fd);
 		}
 		return 1;
@@ -699,8 +700,8 @@ static int do_start(const struct ctl_config *cfg)
 		(void)kill(collector_pid, SIGTERM);
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			close(fd);
 		}
 		return 1;
@@ -710,8 +711,8 @@ static int do_start(const struct ctl_config *cfg)
 		(void)kill(collector_pid, SIGTERM);
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			close(fd);
 		}
 		return 1;
@@ -732,8 +733,8 @@ static int do_start(const struct ctl_config *cfg)
 		(void)kill(collector_pid, SIGTERM);
 		fd = open_ioctl_fd();
 		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 			close(fd);
 		}
 		return 1;
@@ -757,8 +758,8 @@ static int do_stop(const char *state_file)
 	fd = open_ioctl_fd();
 	if(fd >= 0) {
 		/* Stop inject first, then stop recording. */
-		(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 		(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
+		(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
 		close(fd);
 	}
 
@@ -782,11 +783,86 @@ static int do_stop(const char *state_file)
 	return 0;
 }
 
+static const char *lua_state_label(const struct nodrop_bpf_lua_status *status,
+				   bool available)
+{
+	if(!available || !status) {
+		return "unavailable";
+	}
+	switch(status->state) {
+	case NODROP_BPF_LUA_DISABLED:
+		return "disabled";
+	case NODROP_BPF_LUA_PENDING:
+		return "pending";
+	case NODROP_BPF_LUA_READY:
+		return "ready";
+	case NODROP_BPF_LUA_DEGRADED:
+		return "degraded";
+	case NODROP_BPF_LUA_FAILED:
+		return "failed";
+	default:
+		return "unknown";
+	}
+}
+
+static void print_lua_json_fields(const struct nodrop_bpf_lua_status *status,
+				  bool available)
+{
+	struct nodrop_bpf_lua_status zero = {};
+	const struct nodrop_bpf_lua_status *value = status ? status : &zero;
+	unsigned int ready = available && value->state == NODROP_BPF_LUA_READY;
+
+	printf("\"lua_status_available\":%u,\"lua_state\":\"%s\",\"lua_ready\":%u,"
+	       "\"lua_loads_ok\":%llu,\"lua_load_errors\":%llu,\"lua_init_errors\":%llu,"
+	       "\"lua_events_seen\":%llu,\"lua_events_processed\":%llu,"
+	       "\"lua_runtime_errors\":%llu,\"lua_unknown_fields\":%llu,"
+	       "\"lua_results_emitted\":%llu,\"lua_result_errors\":%llu",
+	       available ? 1U : 0U,
+	       lua_state_label(value, available),
+	       ready,
+	       (unsigned long long)value->loads_ok,
+	       (unsigned long long)value->load_errors,
+	       (unsigned long long)value->init_errors,
+	       (unsigned long long)value->events_seen,
+	       (unsigned long long)value->events_processed,
+	       (unsigned long long)value->runtime_errors,
+	       (unsigned long long)value->unknown_fields,
+	       (unsigned long long)value->results_emitted,
+	       (unsigned long long)value->result_errors);
+}
+
+static void print_lua_text_fields(const struct nodrop_bpf_lua_status *status,
+				  bool available)
+{
+	struct nodrop_bpf_lua_status zero = {};
+	const struct nodrop_bpf_lua_status *value = status ? status : &zero;
+	unsigned int ready = available && value->state == NODROP_BPF_LUA_READY;
+
+	printf("lua_status_available=%u lua_state=%s lua_ready=%u "
+	       "lua_loads_ok=%llu lua_load_errors=%llu lua_init_errors=%llu "
+	       "lua_events_seen=%llu lua_events_processed=%llu "
+	       "lua_runtime_errors=%llu lua_unknown_fields=%llu "
+	       "lua_results_emitted=%llu lua_result_errors=%llu",
+	       available ? 1U : 0U,
+	       lua_state_label(value, available),
+	       ready,
+	       (unsigned long long)value->loads_ok,
+	       (unsigned long long)value->load_errors,
+	       (unsigned long long)value->init_errors,
+	       (unsigned long long)value->events_seen,
+	       (unsigned long long)value->events_processed,
+	       (unsigned long long)value->runtime_errors,
+	       (unsigned long long)value->unknown_fields,
+	       (unsigned long long)value->results_emitted,
+	       (unsigned long long)value->result_errors);
+}
+
 static int do_status(const char *state_file, bool as_json)
 {
 	struct ctl_state_file state = {};
 	struct ctl_stats_file stats = {};
 	struct nodrop_bpf_status kstatus = {};
+	struct nodrop_bpf_lua_status lua_status = {};
 	unsigned long long out_active_threads;
 	unsigned long long out_seen;
 	unsigned long long out_emitted;
@@ -810,6 +886,7 @@ static int do_status(const char *state_file, bool as_json)
 	const char *status_label = "running";
 	unsigned int collector_alive = 0;
 	bool target_alive = false;
+	bool lua_status_available = false;
 
 	if(read_state_file(state_file, &state) == 0) {
 		has_state = true;
@@ -824,6 +901,10 @@ static int do_status(const char *state_file, bool as_json)
 	if(fd >= 0) {
 		if(ioctl(fd, NOD_IOCTL_NODROP_BPF_QUERY, &kstatus) != 0) {
 			fprintf(stderr, "NODROP_BPF_QUERY failed: %s\n", strerror(errno));
+		}
+		if(ioctl(fd, NOD_IOCTL_NODROP_BPF_LUA_QUERY, &lua_status) == 0 &&
+		   lua_status.abi_version == NODROP_BPF_LUA_STATUS_ABI_VERSION) {
+			lua_status_available = true;
 		}
 		close(fd);
 	}
@@ -851,8 +932,7 @@ static int do_status(const char *state_file, bool as_json)
 			       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
 			       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
 			       "\"last_error_code\":%d,\"invariant_violation\":%u,"
-			       "\"lua_enabled\":%u,\"lua_path\":\"%s\","
-			       "\"notes\":\"%s\"}\n",
+			       "\"lua_enabled\":%u,\"lua_path\":\"%s\",",
 			       status_label,
 			       kstatus.enabled,
 			       kstatus.mode,
@@ -886,10 +966,11 @@ static int do_status(const char *state_file, bool as_json)
 			       (int)kstatus.last_error_code,
 			       kstatus.invariant_violation,
 			       kstatus.policy.enabled,
-			       kstatus.policy.path,
-			       note);
+			       kstatus.policy.path);
+			print_lua_json_fields(&lua_status, lua_status_available);
+			printf(",\"notes\":\"%s\"}\n", note);
 		} else {
-			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s notes=%s\n",
+			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s ",
 			       status_label,
 			       kstatus.enabled,
 			       kstatus.mode,
@@ -916,8 +997,9 @@ static int do_status(const char *state_file, bool as_json)
 			       (int)kstatus.last_error_code,
 			       kstatus.invariant_violation,
 			       kstatus.policy.enabled,
-			       kstatus.policy.path,
-			       note);
+			       kstatus.policy.path);
+			print_lua_text_fields(&lua_status, lua_status_available);
+			printf(" notes=%s\n", note);
 		}
 		return 0;
 	}
@@ -971,8 +1053,7 @@ static int do_status(const char *state_file, bool as_json)
 		       "\"flush_event_exit\":%llu,\"flush_process_exit\":%llu,"
 		       "\"flush_stop\":%llu,\"flush_watermark\":%llu,"
 		       "\"last_error_code\":%d,\"invariant_violation\":%u,"
-		       "\"lua_enabled\":%u,\"lua_path\":\"%s\","
-		       "\"notes\":\"%s\"}\n",
+		       "\"lua_enabled\":%u,\"lua_path\":\"%s\",",
 		       status_label,
 		       kstatus.enabled,
 		       state.mode,
@@ -1007,10 +1088,11 @@ static int do_status(const char *state_file, bool as_json)
 		       (int)kstatus.last_error_code,
 		       kstatus.invariant_violation,
 		       kstatus.policy.enabled,
-		       kstatus.policy.path,
-		       note);
+		       kstatus.policy.path);
+		print_lua_json_fields(&lua_status, lua_status_available);
+		printf(",\"notes\":\"%s\"}\n", note);
 	} else {
-		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s notes=%s\n",
+		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s ",
 		       status_label,
 		       kstatus.enabled,
 		       state.mode,
@@ -1044,8 +1126,9 @@ static int do_status(const char *state_file, bool as_json)
 		       (int)kstatus.last_error_code,
 		       kstatus.invariant_violation,
 		       kstatus.policy.enabled,
-		       kstatus.policy.path,
-		       note);
+		       kstatus.policy.path);
+		print_lua_text_fields(&lua_status, lua_status_available);
+		printf(" notes=%s\n", note);
 	}
 	return 0;
 }

@@ -94,6 +94,7 @@ for _ in $(seq 1 100); do
 done
 
 LUA_POLICY="${ROOT_DIR}/scripts/lua/falco.lua" \
+LUA_REQUIRE_ANALYSIS=0 \
 BUILD_DIR="${BUILD_DIR}" \
 TARGET_UID="${TARGET_UID:-1000}" \
 DURATION_SEC="${DURATION_SEC:-0}" \

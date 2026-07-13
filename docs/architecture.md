@@ -28,7 +28,7 @@ Supported modes:
 - process-name capture using `task->comm`;
 - loader-level UID and TID filtering.
 
-Status includes enabled state, runtime state, target, active threads, capture outcomes, attach results, kfunc/threadlet readiness, flush reasons, last error, invariant violation state, and optional Lua policy metadata.
+Status includes enabled state, runtime state, target, active threads, capture outcomes, attach results, kfunc/threadlet readiness, flush reasons, last error, invariant violation state, and optional Lua policy metadata. The stable status ioctl remains unchanged; Lua health uses a versioned extension ioctl and is merged into `nodrop_bpf status --json`.
 
 ## Per-Thread Ownership
 
@@ -40,11 +40,15 @@ Each traced thread receives its own `nod_proc_info` and buffer. The main path do
 
 The monitor is a static PIE executable with a custom entry path. The kernel module maps a separated stack and event buffer into the target process, transfers control to the monitor, and restores the original host context after monitor completion.
 
-The monitor formats event records and writes per-invocation files under `/tmp/nodrop`. When runtime starts with `--lua`, the same monitor also runs `on_init`, `on_event`, and `on_capture_end` callbacks. Field extraction remains driven by the shared event schema; the kernel module only stores policy metadata and does not parse syscalls.
+The monitor formats event records and writes per-invocation files under `/tmp/nodrop`. When runtime starts with `--script` or its `--lua` alias, the same monitor also runs `on_init`, `on_event`, and `on_capture_end` callbacks. Field extraction remains driven by the shared event schema; the kernel module only stores policy metadata and does not parse syscalls.
 
-Lua uses an embedded VM. The monitor saves and restores x87, MXCSR, and XMM state around Lua entry so policy execution does not leak floating-point state into the traced program. Policy errors are reported but do not bypass the normal context-restoration path.
+Lua uses an embedded VM per traced thread. The monitor saves and restores x87, MXCSR, and XMM state around Lua entry so policy execution does not leak floating-point state into the traced program. Policy errors are reported and counted but do not bypass the normal context-restoration path. The sandbox omits file, process, dynamic-loading, package, and debug libraries.
 
-`evt.emit_json` is an optional integration path, not a replacement for the per-thread buffer. It performs a non-blocking FIFO write; Falco consumes the JSONL through the optional plugin.
+`output.emit(type, fields)` writes a bounded, flat `nodrop.lua.result/v1` JSON record to a per-thread `.analysis.jsonl` file. It does not accept a path and therefore does not create a centralized result writer. Lua counters live in the existing per-thread shared status page; the kernel aggregates live and retired thread counters for the current capture generation.
+
+The result path is fixed as `/tmp/nodrop/<tid>-<start_us>.analysis.jsonl`. Each line contains `schema`, policy basename, result `type`, decimal-string `timestamp_ns`, numeric `tid`, and `fields`. A result accepts at most 32 flat fields; keys and the result type are bounded to 64 bytes, string values to 512 bytes, and values must be finite numbers, booleans, or strings. The complete JSONL line is at most 4096 bytes. `output.emit()` returns `true` on success or `false, error` while incrementing the result error counter.
+
+`evt.emit_json()` is an optional integration path, not a replacement for the per-thread buffer or analysis result API. It performs a non-blocking write to the fixed `/tmp/nodrop.fifo`; Falco consumes the raw event JSONL through the optional plugin.
 
 ## Exit and Flush Lifecycle
 

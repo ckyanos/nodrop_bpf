@@ -73,14 +73,16 @@ The physical host never loads NoDrop BPF or attaches its BPF programs. Runtime M
 
 ## Lua Policies and Falco
 
-Pass an absolute Lua policy path with `--lua`; without it, runtime behavior and `.buf` output remain unchanged:
+Pass an absolute Lua policy path with `--script`; `--lua` remains a compatibility alias. Without a policy, runtime behavior and `.buf` output remain unchanged:
 
 ```bash
-sudo nodrop_bpf start --mode global --lua /usr/lib/nodrop_bpf/lua/example.lua
+sudo nodrop_bpf start --mode global --script /usr/lib/nodrop_bpf/lua/syscall_count.lua
 nodrop_bpf status --json
 ```
 
-The monitor exposes `chisel.request_field`, `evt.field`, `evt.send`, `evt.save`, and `evt.emit_json`. `evt.emit_json` opens its FIFO with `O_NONBLOCK`, so a missing or slow Falco reader cannot block the traced thread.
+Each traced thread owns an independent Lua state. Policies read schema fields through `chisel.request_field` and `evt.field`, then emit flat analysis records with `output.emit(type, fields)`. Results are JSONL files under `/tmp/nodrop/*.analysis.jsonl` with the `nodrop.lua.result/v1` envelope. Installed policies include `syscall_count.lua`, `error_rate.lua`, and `high_rate_detector.lua`.
+
+The sandbox exposes only the base, table, string, math, and UTF-8 libraries, with file loading and `io`, `os`, `package`, and `debug` unavailable. `evt.emit_json()` is a dedicated non-blocking raw-event bridge to the fixed `/tmp/nodrop.fifo` Falco path; it does not accept a caller-selected path.
 
 Build the optional Falco source/extractor plugin with `make falco-plugin`. `make falco-smoke VM=kmod-noble-68` installs the pinned Falco userspace package with its kernel driver disabled, then validates a real NoDrop → Lua FIFO → Falco rule path in the disposable Guest. Once the `falco-clean` baseline exists, use `VM_SNAPSHOT=falco-clean` to reuse the preinstalled tools. See [Falco plugin](falco_plugin/README.md) for FIFO and rule configuration.
 

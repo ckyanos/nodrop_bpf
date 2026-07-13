@@ -8,6 +8,48 @@ TARGET_UID="${TARGET_UID:-1000}"
 DURATION_SEC="${DURATION_SEC:-12}"
 NODROP_BPF_MAINTENANCE_WINDOW="${NODROP_BPF_MAINTENANCE_WINDOW:-0}"
 PROMETHEUS_URL="${PROMETHEUS_URL:-http://localhost:9090}"
+PREREQ_STATE_FILE="${PREREQ_STATE_FILE:-/run/nodrop-bpf-observability-prereqs.state}"
+module_loaded_before=0
+stack_started=0
+docker_active_before=1
+containerd_active_before=1
+
+if [[ -r "${PREREQ_STATE_FILE}" ]]; then
+  # The Guest provisioner writes only these two numeric assignments.
+  source "${PREREQ_STATE_FILE}"
+fi
+
+cleanup() {
+  local original_rc=$?
+  local cleanup_rc=0
+
+  trap - EXIT
+  if [[ "${stack_started}" == "1" ]]; then
+    docker compose -f observability/docker-compose.yml down --remove-orphans >/dev/null 2>&1 || cleanup_rc=1
+  fi
+  nodrop_bpf stop >/dev/null 2>&1 || true
+  if [[ "${module_loaded_before}" == "0" ]] &&
+     lsmod | awk '{print $1}' | grep -qx nodrop_bpf; then
+    rmmod nodrop_bpf || cleanup_rc=1
+  fi
+  if [[ "${docker_active_before}" == "0" ]]; then
+    systemctl stop docker.service docker.socket >/dev/null 2>&1 || cleanup_rc=1
+  fi
+  if [[ "${containerd_active_before}" == "0" ]]; then
+    systemctl stop containerd.service >/dev/null 2>&1 || cleanup_rc=1
+  fi
+
+  if [[ "${original_rc}" -eq 0 && "${cleanup_rc}" -ne 0 ]]; then
+    echo "FAIL: observability runtime cleanup did not restore Guest state" >&2
+    exit 1
+  fi
+  if [[ "${cleanup_rc}" -ne 0 ]]; then
+    echo "FAIL: observability runtime cleanup encountered an error after test failure" >&2
+  fi
+  exit "${original_rc}"
+}
+
+trap cleanup EXIT
 
 fail() {
   echo "FAIL: $*" >&2
@@ -112,14 +154,17 @@ cd "${ROOT_DIR}"
 
 [[ "$(id -u)" -eq 0 ]] || fail "run as root; runtime acceptance loads/starts NoDrop BPF"
 command -v docker >/dev/null 2>&1 || fail "docker is required"
-command -v nodrop_bpf >/dev/null 2>&1 || fail "nodrop_bpf is required"
 
 if lsmod | awk '{print $1}' | grep -qx nodrop_hybrid; then
   fail "nodrop_hybrid is loaded; refusing to alter module state"
 fi
+if lsmod | awk '{print $1}' | grep -qx nodrop_bpf; then
+  module_loaded_before=1
+fi
 
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)"
 cmake --build "${BUILD_DIR}" --target install_nodrop_bpf -j"$(nproc)"
+command -v nodrop_bpf >/dev/null 2>&1 || fail "nodrop_bpf install did not provide the control wrapper"
 
 if lsmod | awk '{print $1}' | grep -qx nodrop_bpf; then
   if [[ ! -s /sys/kernel/btf/nodrop_bpf ]]; then
@@ -137,6 +182,7 @@ fi
 [[ -s /sys/kernel/btf/nodrop_bpf ]] || fail "/sys/kernel/btf/nodrop_bpf is missing or empty after load"
 scripts/tests/nodrop_bpf_kfunc_selfcheck.sh
 
+stack_started=1
 docker compose -f observability/docker-compose.yml up -d
 observability/check_observability_demo.sh
 
@@ -152,6 +198,8 @@ smoke_output="$(
   BUILD_DIR="${BUILD_DIR}" \
   TARGET_UID="${TARGET_UID}" \
   DURATION_SEC="${DURATION_SEC}" \
+  TIMEOUT_SEC="$((DURATION_SEC + 8))" \
+  TARGET_HOLD_AFTER_WRITE_SEC=10 \
   NODROP_BPF_ALLOW_MODULE_RELOAD=0 \
   scripts/tests/nodrop_bpf_strict_helloworld_buf_smoke.sh
 )"

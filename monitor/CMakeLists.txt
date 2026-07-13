@@ -25,8 +25,12 @@ set(MONITOR_SOURCES
         src/pkeys.h
         src/lua_runtime.c
         src/lua_runtime.h
+		src/lua_health.c
+		src/lua_health.h
         src/lua_field.c
         src/lua_field.h
+		src/lua_output.c
+		src/lua_output.h
         src/parser.c
         src/parser.h
         mmheap/mmheap.c
@@ -37,7 +41,8 @@ set(MONITOR_SOURCES
         ../include/common.h
         ../include/events.h
         ../include/ioctl.h
-        ../include/nodrop_bpf/nodrop_bpf_abi.h)
+        ../include/nodrop_bpf/nodrop_bpf_abi.h
+        ../include/nodrop_bpf/lua_status_abi.h)
 
 foreach (FILENAME ${MONITOR_SOURCES})
     get_filename_component(TMP_NAME ${FILENAME} NAME)
@@ -50,7 +55,8 @@ list(APPEND MONITOR_SOURCES ${LUA_SOURCES})
 # traced thread. Lua's x86_64 numeric ABI requires SSE2, so compile only the Lua
 # VM with baseline SSE2; lua_runtime.c saves and restores the user FP/SSE state
 # around every entry into the VM.
-set_source_files_properties(${LUA_SOURCES} PROPERTIES COMPILE_OPTIONS "-msse2;-mfpmath=sse")
+set_source_files_properties(${LUA_SOURCES} src/lua_output.c
+	PROPERTIES COMPILE_OPTIONS "-msse2;-mfpmath=sse")
 
 if(PATH_FMT)
         add_definitions(-DPATH_FMT="${PATH_FMT}")

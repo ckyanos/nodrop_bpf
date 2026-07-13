@@ -34,6 +34,8 @@ make demo-runtime VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1 DURATION_SEC=12
 
 Runtime acceptance verifies:
 
+- Docker and Compose prerequisites are provisioned only inside the disposable Guest;
+- when the host exposes a loopback HTTP proxy, the VM runner forwards it only for the test SSH session; Docker uses a configurable registry mirror by default;
 - exporter metrics are available;
 - Prometheus sees the exporter target;
 - alert rules and Grafana dashboards load;
@@ -47,6 +49,7 @@ Runtime acceptance verifies:
 - Capture: seen, emitted, drops, skipped, filtered.
 - Attach: attach success and failure.
 - Threadlet: active threads and flush reasons.
+- Lua: status availability, ready state, loads, processed events, callback/field/result errors, and emitted analysis results.
 
 Run exporter unit tests with:
 

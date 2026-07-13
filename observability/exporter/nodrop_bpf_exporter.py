@@ -34,6 +34,8 @@ GAUGES = {
     "threadlet_ready": "nodrop_bpf_threadlet_ready",
     "runtime_state": "nodrop_bpf_runtime_state",
     "last_error_code": "nodrop_bpf_last_error_code",
+    "lua_status_available": "nodrop_bpf_lua_status_available",
+    "lua_ready": "nodrop_bpf_lua_ready",
 }
 
 COUNTERS = {
@@ -56,6 +58,15 @@ COUNTERS = {
     "threadlet_seen": "nodrop_bpf_threadlet_seen_total",
     "threadlet_emitted": "nodrop_bpf_threadlet_emitted_total",
     "threadlet_dropped": "nodrop_bpf_threadlet_dropped_total",
+    "lua_loads_ok": "nodrop_bpf_lua_loads_ok_total",
+    "lua_load_errors": "nodrop_bpf_lua_load_errors_total",
+    "lua_init_errors": "nodrop_bpf_lua_init_errors_total",
+    "lua_events_seen": "nodrop_bpf_lua_events_seen_total",
+    "lua_events_processed": "nodrop_bpf_lua_events_processed_total",
+    "lua_runtime_errors": "nodrop_bpf_lua_runtime_errors_total",
+    "lua_unknown_fields": "nodrop_bpf_lua_unknown_fields_total",
+    "lua_results_emitted": "nodrop_bpf_lua_results_emitted_total",
+    "lua_result_errors": "nodrop_bpf_lua_result_errors_total",
 }
 
 STATS_COUNTERS = {

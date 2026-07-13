@@ -12,7 +12,6 @@
 #include <stdbool.h> 
 #endif //__KERNEL__
 
-
 typedef uint64_t nanoseconds;
 #define _packed __attribute__((packed))
 
@@ -880,10 +879,26 @@ enum nod_event_type {
     NODE_EVENT_MAX = 150,
 };
 
+struct nod_lua_buffer_status {
+	volatile uint32_t abi_version;
+	volatile uint32_t state;
+	volatile uint64_t loads_ok;
+	volatile uint64_t load_errors;
+	volatile uint64_t init_errors;
+	volatile uint64_t events_seen;
+	volatile uint64_t events_processed;
+	volatile uint64_t runtime_errors;
+	volatile uint64_t unknown_fields;
+	volatile uint64_t results_emitted;
+	volatile uint64_t result_errors;
+};
+
 struct nod_buffer_info {
     volatile uint64_t nevents;
     volatile uint32_t tail;
     volatile uint64_t n_solved_evts;
+	volatile uint64_t capture_generation;
+	struct nod_lua_buffer_status lua;
 };
 
 #ifdef __KERNEL__

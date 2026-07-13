@@ -30,8 +30,10 @@ nodrop_bpf status --json
 Start with an installed Lua policy:
 
 ```bash
-sudo nodrop_bpf start --mode global --lua /usr/lib/nodrop_bpf/lua/example.lua
+sudo nodrop_bpf start --mode global --script /usr/lib/nodrop_bpf/lua/syscall_count.lua
 ```
+
+`--lua` is retained as a compatibility alias. Lua starts in `pending` health until the first same-thread monitor invocation loads the policy. A policy failure changes only Lua health; it does not clear the core capture gate.
 
 Target a process name:
 
@@ -56,6 +58,8 @@ Unloading is allowed. Before unload, stop active collectors and preserve status 
 
 ```text
 /tmp/nodrop/*.buf
+/tmp/nodrop/*.analysis.jsonl
+/tmp/nodrop.fifo
 /tmp/nodrop_bpf/nodrop_bpf_ctl.state
 /tmp/nodrop_bpf/nodrop_bpf_stats.env
 /tmp/nodrop_bpf/nodrop_bpf_collector.log
@@ -71,6 +75,8 @@ ls -l /proc/nodrop_bpf /sys/kernel/btf/nodrop_bpf
 tail -100 /tmp/nodrop_bpf/nodrop_bpf_collector.log 2>/dev/null || true
 dmesg --ctime | tail -120
 ```
+
+Lua health fields include `lua_state`, `lua_ready`, load/init/runtime/result errors, processed events, unknown fields, and emitted results. `lua_status_available=0` means the control tool is talking to an older kernel module without the extension ioctl.
 
 ## Strict Smoke
 

@@ -26,12 +26,14 @@ fail()
 }
 
 nodrop_pid=""
+btf_dump=""
 cleanup()
 {
 	if [[ -n "${nodrop_pid}" ]] && kill -0 "${nodrop_pid}" 2>/dev/null; then
 		kill "${nodrop_pid}" 2>/dev/null || true
 		wait "${nodrop_pid}" 2>/dev/null || true
 	fi
+	[[ -z "${btf_dump}" ]] || rm -f "${btf_dump}"
 }
 trap cleanup EXIT
 
@@ -46,9 +48,10 @@ lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
 [[ -s /sys/kernel/btf/nodrop_bpf ]] || fail "/sys/kernel/btf/nodrop_bpf is missing or empty"
 
 if command -v bpftool >/dev/null 2>&1; then
+	btf_dump="$(mktemp /tmp/nodrop-bpf-btf.XXXXXX)"
+	bpftool btf dump file /sys/kernel/btf/nodrop_bpf format raw >"${btf_dump}"
 	for fn in nod_bpf_event_begin nod_bpf_event_append_param nod_bpf_event_commit nod_bpf_event_abort; do
-		bpftool btf dump file /sys/kernel/btf/nodrop_bpf format raw |
-			grep -Fq "FUNC '${fn}'" ||
+		grep -Fq "FUNC '${fn}'" "${btf_dump}" ||
 			fail "module BTF does not expose ${fn}"
 	done
 fi
@@ -122,7 +125,7 @@ grep -q "nodrop-final stats seen=" "${nodrop_log}" ||
 	fail "nodrop final stats missing from ${nodrop_log}"
 
 dmesg_delta="$(dmesg --since "${dmesg_since}" || true)"
-if printf '%s\n' "${dmesg_delta}" | rg -q "${DMESG_BAD_RE}"; then
+if printf '%s\n' "${dmesg_delta}" | grep -Eq "${DMESG_BAD_RE}"; then
 	echo "FAIL: dmesg contains kernel/verifier error after ${dmesg_since}" >&2
 	printf '%s\n' "${dmesg_delta}" >&2
 	exit 1

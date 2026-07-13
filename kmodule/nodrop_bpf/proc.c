@@ -38,6 +38,7 @@ static long nodrop_bpf_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 		struct nodrop_bpf_enable_req req;
 		struct nodrop_bpf_status status;
 		struct nodrop_bpf_policy policy;
+		struct nodrop_bpf_lua_status lua_status;
 	} payload;
 	int rc = 0;
 
@@ -74,6 +75,16 @@ static long nodrop_bpf_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 			return rc;
 		}
 		if(copy_to_user((void __user *)arg, &payload.policy, sizeof(payload.policy))) {
+			return -EFAULT;
+		}
+		break;
+	case NOD_IOCTL_NODROP_BPF_LUA_QUERY:
+		rc = runtime_query_lua(&payload.lua_status);
+		if(rc != 0) {
+			return rc;
+		}
+		if(copy_to_user((void __user *)arg, &payload.lua_status,
+				sizeof(payload.lua_status))) {
 			return -EFAULT;
 		}
 		break;

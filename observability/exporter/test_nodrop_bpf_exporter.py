@@ -30,6 +30,17 @@ SAMPLE_STATUS = {
     "flush_stop": 9,
     "flush_watermark": 10,
     "invariant_violation": 0,
+    "lua_status_available": 1,
+    "lua_ready": 1,
+    "lua_loads_ok": 3,
+    "lua_load_errors": 0,
+    "lua_init_errors": 0,
+    "lua_events_seen": 20,
+    "lua_events_processed": 20,
+    "lua_runtime_errors": 0,
+    "lua_unknown_fields": 0,
+    "lua_results_emitted": 4,
+    "lua_result_errors": 0,
 }
 
 
@@ -51,6 +62,11 @@ class ExporterTest(unittest.TestCase):
         self.assertIn("nodrop_bpf_flush_watermark_total 10", text)
         self.assertIn("nodrop_bpf_drop_build_fail_total 11", text)
         self.assertIn("nodrop_bpf_skip_tail_call_miss_total 12", text)
+        self.assertIn("nodrop_bpf_lua_status_available 1", text)
+        self.assertIn("nodrop_bpf_lua_ready 1", text)
+        self.assertIn("nodrop_bpf_lua_loads_ok_total 3", text)
+        self.assertIn("nodrop_bpf_lua_events_processed_total 20", text)
+        self.assertIn("nodrop_bpf_lua_results_emitted_total 4", text)
 
     def test_command_failure_still_serves_up_zero(self):
         def reader(_cmd, _timeout):

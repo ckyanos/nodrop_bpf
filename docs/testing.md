@@ -12,6 +12,7 @@ Coverage:
 - active filler manifest;
 - generated table snapshot;
 - exporter unit tests;
+- stable ioctl structure sizes and command numbers;
 - Python and shell syntax;
 - repository Markdown links;
 - whitespace errors.
@@ -56,7 +57,7 @@ The smoke proves:
 
 The test may load and unload `nodrop_bpf` inside the Guest. The physical host is limited to libvirt orchestration and artifact collection.
 
-The Lua smoke additionally proves policy propagation through the shared ABI and per-thread proc fd, callback execution, schema-based field access, FP/SSE state restoration boundaries, Falco JSONL emission, and preservation of the default `.buf` payload.
+The Lua smoke additionally proves policy propagation through the shared ABI and per-thread proc fd, strict sandboxing, bounded analysis JSONL, health counters, syntax/init/runtime/result failures, the three installed policies, multi-thread state isolation, FP/SSE state restoration boundaries, fixed-path Falco JSONL emission, and preservation of the default `.buf` payload.
 
 ## Level 4: Focused Event Smokes
 

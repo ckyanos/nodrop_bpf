@@ -15,6 +15,8 @@ typedef int32_t nodrop_bpf_s32;
 typedef uint64_t nodrop_bpf_u64;
 #endif
 
+#include "lua_status_abi.h"
+
 #ifndef NOD_IOCTL_MAGIC
 #define NOD_IOCTL_MAGIC 'n'
 #endif
@@ -88,5 +90,6 @@ struct nodrop_bpf_status {
 #define NOD_IOCTL_NODROP_BPF_DISABLE _IO(NOD_IOCTL_MAGIC, 10)
 #define NOD_IOCTL_NODROP_BPF_QUERY _IOR(NOD_IOCTL_MAGIC, 11, struct nodrop_bpf_status)
 #define NOD_IOCTL_NODROP_BPF_POLICY_QUERY _IOR(NOD_IOCTL_MAGIC, 12, struct nodrop_bpf_policy)
+#define NOD_IOCTL_NODROP_BPF_LUA_QUERY _IOR(NOD_IOCTL_MAGIC, 13, struct nodrop_bpf_lua_status)
 
 #endif

@@ -17,6 +17,7 @@ DURATION_SEC="${DURATION_SEC:-0}"
 DEMO_DURATION_SEC="${DEMO_DURATION_SEC:-12}"
 ALLOW_MODULE_RELOAD="${ALLOW_MODULE_RELOAD:-0}"
 FALCO_VERSION="${FALCO_VERSION:-0.44.1}"
+VM_PROXY_URL="${VM_PROXY_URL:-${HTTPS_PROXY:-${https_proxy:-}}}"
 REMOTE_DIR="${REMOTE_DIR:-/home/${GUEST_USER}/nodrop_bpf}"
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$(git -C "${ROOT_DIR}" rev-parse --short HEAD)"
 LOG_DIR="${LAB_ROOT}/logs/nodrop_bpf/${VM}/${RUN_ID}"
@@ -140,6 +141,22 @@ for _ in $(seq 1 90); do
 done
 [[ -n "${VM_IP}" ]] || { echo "failed to obtain ${VM} DHCP address" >&2; exit 1; }
 SSH=("${SSH_BASE[@]}" "${GUEST_USER}@${VM_IP}")
+SSH_RUN=("${SSH[@]}")
+guest_proxy_url=""
+if [[ "${VM_PROXY_URL}" =~ ^https?://(127\.0\.0\.1|localhost):([0-9]+)/*$ ]]; then
+	proxy_port="${BASH_REMATCH[2]}"
+	if ! ss -ltnH "sport = :${proxy_port}" | grep -q .; then
+		echo "Configured host loopback proxy ${proxy_port} is unavailable; Guest will use direct network access" >>"${LOG_DIR}/runner.log"
+	else
+		SSH_RUN=(
+			"${SSH_BASE[@]}"
+			-o ExitOnForwardFailure=yes
+			-R "127.0.0.1:${proxy_port}:127.0.0.1:${proxy_port}"
+			"${GUEST_USER}@${VM_IP}"
+		)
+		guest_proxy_url="http://127.0.0.1:${proxy_port}"
+	fi
+fi
 "${SSH[@]}" true || { echo "SSH did not become ready for ${VM_IP}" >&2; exit 1; }
 
 "${SSH[@]}" "printf '%s\n' 'nodrop-bpf-lab:${RUN_ID}' | sudo tee '${MARKER}' >/dev/null && sudo chmod 0644 '${MARKER}'"
@@ -165,6 +182,9 @@ if [[ "${ACTION}" == "demo-runtime" ]]; then
 	runtime_duration="${DEMO_DURATION_SEC}"
 fi
 remote_command="cd '${REMOTE_DIR}' && sudo -E env PATH=\"\$PATH\" NODROP_BPF_GUEST_MARKER='${MARKER}' BUILD_DIR=build-vm BUILD_TYPE='${BUILD_TYPE}' TARGET_UID='${TARGET_UID}' DURATION_SEC='${runtime_duration}' ALLOW_MODULE_RELOAD='${ALLOW_MODULE_RELOAD}' FALCO_VERSION='${FALCO_VERSION}' BENCH_OUT='${remote_result}/bench' BENCH_SMOKE_OUT='${remote_result}/bench-smoke' make '${guest_target}'"
+if [[ -n "${guest_proxy_url}" ]]; then
+	remote_command="cd '${REMOTE_DIR}' && sudo -E env PATH=\"\$PATH\" HTTP_PROXY='${guest_proxy_url}' HTTPS_PROXY='${guest_proxy_url}' http_proxy='${guest_proxy_url}' https_proxy='${guest_proxy_url}' NO_PROXY='127.0.0.1,localhost' no_proxy='127.0.0.1,localhost' NODROP_BPF_GUEST_MARKER='${MARKER}' BUILD_DIR=build-vm BUILD_TYPE='${BUILD_TYPE}' TARGET_UID='${TARGET_UID}' DURATION_SEC='${runtime_duration}' ALLOW_MODULE_RELOAD='${ALLOW_MODULE_RELOAD}' FALCO_VERSION='${FALCO_VERSION}' BENCH_OUT='${remote_result}/bench' BENCH_SMOKE_OUT='${remote_result}/bench-smoke' make '${guest_target}'"
+fi
 
 "${SSH[@]}" "uname -a; cat /etc/os-release; clang --version | head -n1; bpftool version; cmake --version | head -n1; git --version; sudo cat /proc/sys/kernel/tainted" \
 	>"${LOG_DIR}/guest-environment.log" 2>&1
@@ -179,7 +199,7 @@ for kind in prog map link; do
 done
 
 set +e
-timeout "${VM_TIMEOUT}" "${SSH[@]}" "${remote_command}" >"${LOG_DIR}/test.log" 2>&1
+timeout "${VM_TIMEOUT}" "${SSH_RUN[@]}" "${remote_command}" >"${LOG_DIR}/test.log" 2>&1
 run_rc=$?
 set -e
 
@@ -191,13 +211,19 @@ for kind in prog map link; do
 	state_matches=0
 	if cmp -s "${LOG_DIR}/bpf-${kind}-before.json" "${LOG_DIR}/bpf-${kind}-after.json"; then
 		state_matches=1
-	elif [[ "${ACTION}" == "falco-smoke" && "${kind}" == "prog" ]]; then
-		jq -r '.[] | [.type, .name, .tag] | @tsv' "${LOG_DIR}/bpf-prog-before.json" | sort -u >"${LOG_DIR}/bpf-prog-before.signatures"
-		jq -r '.[] | [.type, .name, .tag] | @tsv' "${LOG_DIR}/bpf-prog-after.json" | sort -u >"${LOG_DIR}/bpf-prog-after.signatures"
-		if [[ ! -s "${LOG_DIR}/bpf-prog-after.signatures" ]] ||
-		   [[ -z "$(comm -13 "${LOG_DIR}/bpf-prog-before.signatures" "${LOG_DIR}/bpf-prog-after.signatures")" ]]; then
+	elif [[ "${kind}" == "prog" ]]; then
+		jq -r '.[] | [.type, .name, .tag] | @tsv' "${LOG_DIR}/bpf-prog-before.json" | sort >"${LOG_DIR}/bpf-prog-before.signatures"
+		jq -r '.[] | [.type, .name, .tag] | @tsv' "${LOG_DIR}/bpf-prog-after.json" | sort >"${LOG_DIR}/bpf-prog-after.signatures"
+		comm -13 \
+			"${LOG_DIR}/bpf-prog-before.signatures" \
+			"${LOG_DIR}/bpf-prog-after.signatures" \
+			>"${LOG_DIR}/bpf-prog-added.signatures"
+		awk '$1 != "cgroup_device" && $2 !~ /^sd_(devices|fw_egress|fw_ingress)$/ { print }' \
+			"${LOG_DIR}/bpf-prog-added.signatures" \
+			>"${LOG_DIR}/bpf-prog-added-project-sensitive.signatures"
+		if [[ ! -s "${LOG_DIR}/bpf-prog-added-project-sensitive.signatures" ]]; then
 			state_matches=1
-			echo "Falco package install rotated existing system BPF program IDs without adding a new signature" >>"${LOG_DIR}/runner.log"
+			echo "Guest BPF program changes were limited to ID/lifetime churn and known system/container-runtime signatures" >>"${LOG_DIR}/runner.log"
 		fi
 	fi
 	if [[ "${state_matches}" != "1" ]]; then
@@ -209,7 +235,7 @@ if "${SSH[@]}" "lsmod | grep -Eq '^(nodrop_bpf|nodrop_hybrid|notamper)\\b' || te
 	echo "Guest project module/control state was not restored" | tee -a "${LOG_DIR}/runner.log" >&2
 	[[ "${run_rc}" -ne 0 ]] || run_rc=72
 fi
-"${SSH[@]}" "sudo sh -c 'mkdir -p \"${remote_result}/buf\"; cp -a /tmp/nodrop-strict-helloworld-smoke.*.log /tmp/nodrop-lua-smoke.* /tmp/nodrop-falco-smoke.* \"${remote_result}/\" 2>/dev/null || true; find /tmp/nodrop -maxdepth 1 -type f -name \"*.buf\" -printf \"%T@ %p\\n\" 2>/dev/null | sort -nr | head -n5 | cut -d\" \" -f2- | xargs -r -I{} cp -a \"{}\" \"${remote_result}/buf/\"; lsmod | grep -E \"^(nodrop_bpf|nodrop_hybrid|notamper)\\b\" > \"${remote_result}/final-modules.txt\" || true; cat /proc/sys/kernel/tainted > \"${remote_result}/kernel-tainted.txt\"'; sudo chown -R '${GUEST_USER}:${GUEST_USER}' '${remote_result}'" \
+"${SSH[@]}" "sudo sh -c 'mkdir -p \"${remote_result}/buf\" \"${remote_result}/analysis\"; cp -a /tmp/nodrop-strict-helloworld-smoke.*.log /tmp/nodrop-lua-smoke.* /tmp/nodrop-lua-smoke-cases /tmp/nodrop-falco-smoke.* \"${remote_result}/\" 2>/dev/null || true; find /tmp/nodrop -maxdepth 1 -type f -name \"*.buf\" -printf \"%T@ %p\\n\" 2>/dev/null | sort -nr | head -n5 | cut -d\" \" -f2- | xargs -r -I{} cp -a \"{}\" \"${remote_result}/buf/\"; find /tmp/nodrop -maxdepth 1 -type f -name \"*.analysis.jsonl\" -exec cp -a {} \"${remote_result}/analysis/\" \\; 2>/dev/null || true; lsmod | grep -E \"^(nodrop_bpf|nodrop_hybrid|notamper)\\b\" > \"${remote_result}/final-modules.txt\" || true; cat /proc/sys/kernel/tainted > \"${remote_result}/kernel-tainted.txt\"'; sudo chown -R '${GUEST_USER}:${GUEST_USER}' '${remote_result}'" \
 	>/dev/null 2>&1 || true
 rsync -a -e "${RSYNC_SSH}" "${GUEST_USER}@${VM_IP}:${remote_result}/" "${LOG_DIR}/guest-results/" >/dev/null 2>&1 || true
 

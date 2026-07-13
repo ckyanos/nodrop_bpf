@@ -152,7 +152,6 @@ void nod_monitor_init(int argc, char *argv[], char *env[]) {
     gettimeofday(&tv, NULL);
     tid = (unsigned int)syscall(SYS_gettid);
     sprintf((char *)path, PATH_FMT, tid, tv.tv_sec * SECOND_IN_US + tv.tv_usec);
-    set_log_path(tv, tid);
     lua_runtime_init();
 }
 
@@ -164,6 +163,7 @@ int nod_monitor_main(char *buffer, struct nod_buffer_info *buffer_info,
     struct lua_event evt;
     FILE *file;
 
+    lua_runtime_bind(buffer_info, tid);
     (void)lua_run_script(policy);
 
     if(!(file = fopen((const char *)path, "wb+"))) { // TEMP

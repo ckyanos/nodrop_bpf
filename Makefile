@@ -155,6 +155,7 @@ guest-falco-smoke: guest-build
 
 guest-demo-runtime: guest-build
 	@./scripts/lab/guest-guard.sh
+	@./scripts/lab/provision-observability-guest.sh
 	@BUILD_DIR=$(abspath $(BUILD_DIR)) TARGET_UID=$(TARGET_UID) \
 		DURATION_SEC=$(DURATION_SEC) NODROP_BPF_MAINTENANCE_WINDOW=$(ALLOW_MODULE_RELOAD) \
 		./observability/run_runtime_acceptance.sh

@@ -281,14 +281,15 @@ static int stats_interval_reached(uint32_t interval_sec,
 static void print_usage(const char *prog)
 {
 	fprintf(stderr,
-		"Usage: %s --live [--self] [--pid N] [--comm NAME] [--tid N] [--uid N] [--lua PATH] [--data-snaplen N] [--nodrop-bpf-ioctl PATH] [--thread-ring-size-mb N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH]\n"
+		"Usage: %s --live [--self] [--pid N] [--comm NAME] [--tid N] [--uid N] [--script PATH] [--data-snaplen N] [--nodrop-bpf-ioctl PATH] [--thread-ring-size-mb N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH]\n"
 		"  --live             load/attach eBPF and use kfunc -> nodrop_bpf data plane\n"
 		"  --self             trace only this nodrop process\n"
 		"  --pid N            trace only target pid\n"
 		"  --comm NAME        trace processes whose task comm matches NAME\n"
 		"  --tid N            trace only target tid\n"
 		"  --uid N            trace only target uid (default 1000, matching nodrop-kmod NOD_TEST)\n"
-		"  --lua PATH         execute an optional Lua policy in the same-thread monitor\n"
+		"  --script PATH      execute an optional Lua policy in the same-thread monitor\n"
+		"  --lua PATH         compatibility alias for --script\n"
 		"  --data-snaplen N   max bytes captured for data params (0..80)\n"
 		"  --nodrop-bpf-ioctl PATH        nodrop_bpf control/status ioctl path (default /proc/nodrop_bpf)\n"
 		"  --thread-ring-size-mb N   accepted for config compatibility (power-of-two, default 8)\n"
@@ -350,10 +351,12 @@ int main(int argc, char **argv)
 				return 2;
 			}
 			runtime.uid_set = true;
-		} else if(strcmp(argv[i], "--lua") == 0) {
+		} else if(strcmp(argv[i], "--script") == 0 ||
+			  strcmp(argv[i], "--lua") == 0) {
 			struct stat st;
 			if(i + 1 >= argc || !realpath(argv[++i], lua_path)) {
-				fprintf(stderr, "invalid --lua path: %s\n", i < argc ? argv[i] : "<missing>");
+				fprintf(stderr, "invalid --script policy path: %s\n",
+					i < argc ? argv[i] : "<missing>");
 				return 2;
 			}
 			if(stat(lua_path, &st) != 0 || !S_ISREG(st.st_mode) || access(lua_path, R_OK) != 0) {

@@ -1,34 +1,19 @@
-local outfile = "/tmp/nodrop/nodrop_hello_args.log"
-local f = io.open(outfile, "w")
-
-if not f then
-    print("ERROR: cannot open log file:", outfile)
-    return
-end
+local event_type
+local event_fd
+local event_size
 
 function on_init()
-    ftype  = chisel.request_field("evt.type")
-    ffd    = chisel.request_field("evt.arg.fd")
-    fsize = chisel.request_field("evt.arg.size")
-
-    f:write("=== hello world arg test ===\n")
-    f:flush()
-    return true
+    event_type = chisel.request_field("evt.type")
+    event_fd = chisel.request_field("evt.arg.fd")
+    event_size = chisel.request_field("evt.arg.size")
 end
 
 function on_event()
-    local t = evt.field(ftype)
-    if t == "write" then
-        local fd    = evt.field(ffd)
-        local size = evt.field(fsize)
-
-        f:write(string.format(
-            "write(fd=%s, count=%s)\n",
-            tostring(fd),
-            tostring(size)
-        ))
-        f:flush()
+    if evt.field(event_type) ~= "write" then
+        return
     end
-
-    return true
+    assert(output.emit("write_event", {
+        fd = tostring(evt.field(event_fd)),
+        size = tostring(evt.field(event_size)),
+    }))
 end

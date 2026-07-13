@@ -31,8 +31,55 @@ static DEFINE_SPINLOCK(g_proc_table_lock);
 static struct kmem_cache *g_proc_cache;
 static struct proc_dir_entry *g_nodrop_proc;
 static bool g_recording;
+static nodrop_bpf_u64 g_lua_generation;
+static struct nodrop_bpf_lua_status g_lua_retired;
 
 static void nod_bpf_monitor_task_work(struct callback_head *work);
+
+static void nod_bpf_lua_status_reset(struct nod_lua_buffer_status *status,
+				     bool policy_enabled)
+{
+	memset((void *)status, 0, sizeof(*status));
+	status->abi_version = NODROP_BPF_LUA_STATUS_ABI_VERSION;
+	status->state = policy_enabled ? NODROP_BPF_LUA_PENDING :
+		NODROP_BPF_LUA_DISABLED;
+}
+
+static void nod_bpf_lua_status_add_buffer(struct nodrop_bpf_lua_status *dst,
+					  const struct nod_lua_buffer_status *src)
+{
+	if(!dst || !src ||
+	   READ_ONCE(src->abi_version) != NODROP_BPF_LUA_STATUS_ABI_VERSION) {
+		return;
+	}
+	dst->loads_ok += READ_ONCE(src->loads_ok);
+	dst->load_errors += READ_ONCE(src->load_errors);
+	dst->init_errors += READ_ONCE(src->init_errors);
+	dst->events_seen += READ_ONCE(src->events_seen);
+	dst->events_processed += READ_ONCE(src->events_processed);
+	dst->runtime_errors += READ_ONCE(src->runtime_errors);
+	dst->unknown_fields += READ_ONCE(src->unknown_fields);
+	dst->results_emitted += READ_ONCE(src->results_emitted);
+	dst->result_errors += READ_ONCE(src->result_errors);
+}
+
+static void nod_bpf_lua_status_add_status(struct nodrop_bpf_lua_status *dst,
+					  const struct nodrop_bpf_lua_status *src)
+{
+	if(!dst || !src ||
+	   src->abi_version != NODROP_BPF_LUA_STATUS_ABI_VERSION) {
+		return;
+	}
+	dst->loads_ok += src->loads_ok;
+	dst->load_errors += src->load_errors;
+	dst->init_errors += src->init_errors;
+	dst->events_seen += src->events_seen;
+	dst->events_processed += src->events_processed;
+	dst->runtime_errors += src->runtime_errors;
+	dst->unknown_fields += src->unknown_fields;
+	dst->results_emitted += src->results_emitted;
+	dst->result_errors += src->result_errors;
+}
 
 struct nod_bpf_event_builder {
 	bool active;
@@ -258,6 +305,9 @@ int init_buffer(struct nod_buffer *buffer)
 	}
 	memset(buffer->buffer, 0, BUFFER_SIZE);
 	buffer->info->n_solved_evts = 0;
+	buffer->info->capture_generation = runtime_capture_generation();
+	nod_bpf_lua_status_reset(&buffer->info->lua,
+				   runtime_lua_policy_enabled());
 	reset_buffer(buffer, NOD_INIT_INFO | NOD_INIT_COUNT);
 	return 0;
 
@@ -329,9 +379,63 @@ static void nod_bpf_remove_procinfo(struct nod_proc_info *p)
 		return;
 	}
 	spin_lock_irqsave(&g_proc_table_lock, flags);
+	if(p->buffer.info &&
+	   READ_ONCE(p->buffer.info->capture_generation) == g_lua_generation) {
+		nod_bpf_lua_status_add_buffer(&g_lua_retired, &p->buffer.info->lua);
+	}
 	hash_del(&p->rcu);
 	spin_unlock_irqrestore(&g_proc_table_lock, flags);
 	call_rcu(&p->rcu_head, nod_bpf_free_procinfo_rcu);
+}
+
+void threadlet_reset_lua_status(nodrop_bpf_u64 generation,
+				bool policy_enabled, bool reset_threads)
+{
+	struct nod_proc_info *p;
+	unsigned long flags;
+	int bkt;
+
+	spin_lock_irqsave(&g_proc_table_lock, flags);
+	g_lua_generation = generation;
+	memset(&g_lua_retired, 0, sizeof(g_lua_retired));
+	g_lua_retired.abi_version = NODROP_BPF_LUA_STATUS_ABI_VERSION;
+	g_lua_retired.state = policy_enabled ? NODROP_BPF_LUA_PENDING :
+		NODROP_BPF_LUA_DISABLED;
+	if(reset_threads) {
+		hash_for_each(g_proc_table, bkt, p, rcu) {
+			if(!p->buffer.info) {
+				continue;
+			}
+			WRITE_ONCE(p->buffer.info->capture_generation, generation);
+			nod_bpf_lua_status_reset(&p->buffer.info->lua,
+						   policy_enabled);
+		}
+	}
+	spin_unlock_irqrestore(&g_proc_table_lock, flags);
+}
+
+void threadlet_query_lua_status(struct nodrop_bpf_lua_status *status,
+				nodrop_bpf_u64 generation)
+{
+	struct nod_proc_info *p;
+	unsigned long flags;
+	int bkt;
+
+	if(!status) {
+		return;
+	}
+	spin_lock_irqsave(&g_proc_table_lock, flags);
+	if(generation == g_lua_generation) {
+		nod_bpf_lua_status_add_status(status, &g_lua_retired);
+		hash_for_each(g_proc_table, bkt, p, rcu) {
+			if(!p->buffer.info ||
+			   READ_ONCE(p->buffer.info->capture_generation) != generation) {
+				continue;
+			}
+			nod_bpf_lua_status_add_buffer(status, &p->buffer.info->lua);
+		}
+	}
+	spin_unlock_irqrestore(&g_proc_table_lock, flags);
 }
 
 int threadlet_prepare_current(struct pt_regs *regs)
