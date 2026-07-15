@@ -62,6 +62,7 @@ check_case()
 
 rm -f "${FIFO}" "${RAW_JSONL}"
 mkfifo -m 0600 "${FIFO}"
+chown "${TARGET_UID:-1000}:${TARGET_UID:-1000}" "${FIFO}"
 timeout 30 cat "${FIFO}" >"${RAW_JSONL}" &
 reader_pid=$!
 run_case smoke "${ROOT_DIR}/scripts/lua/smoke.lua" 1
@@ -153,6 +154,7 @@ run_case error_rate "${ROOT_DIR}/scripts/lua/error_rate.lua" 1 \
 check_case error_rate \
 	--state ready \
 	--policy-check error_rate \
+	--min-errors 1 \
 	--expect-type error_rate_summary \
 	--expect-type error_rate \
 	--min-counter lua_loads_ok=1
@@ -164,6 +166,16 @@ check_case high_rate \
 	--policy-check high_rate \
 	--expect-type high_rate_alert \
 	--min-counter lua_loads_ok=1
+
+run_case showcase "${ROOT_DIR}/scripts/lua/showcase.lua" 1 \
+	LUA_ERROR_EVENT=1 LUA_ALLOW_NOISY=1
+check_case showcase \
+	--state ready \
+	--policy-check showcase \
+	--min-errors 1 \
+	--expect-type syscall_window \
+	--min-counter lua_loads_ok=1 \
+	--min-counter lua_results_emitted=1
 
 echo "PASS: Lua sandbox, result API, health, policies, errors, and thread isolation verified"
 echo "case_dir=${CASE_DIR}"

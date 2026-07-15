@@ -19,6 +19,7 @@ struct runtime_ctx {
 	atomic64_t flush_process_exit;
 	atomic64_t flush_stop;
 	atomic64_t flush_watermark;
+	atomic_t stop_flush_pending;
 	atomic_t active_threads;
 	nodrop_bpf_u32 runtime_state;
 	nodrop_bpf_u64 capture_generation;
@@ -46,6 +47,7 @@ static void __runtime_reset_counters(void)
 	atomic64_set(&g_runtime.flush_process_exit, 0);
 	atomic64_set(&g_runtime.flush_stop, 0);
 	atomic64_set(&g_runtime.flush_watermark, 0);
+	atomic_set(&g_runtime.stop_flush_pending, 0);
 	atomic_set(&g_runtime.active_threads, 0);
 	g_runtime.last_error_code = 0;
 	g_runtime.invariant_violation = false;
@@ -129,9 +131,14 @@ int runtime_enable(const struct nodrop_bpf_enable_req *req)
 
 int runtime_disable(void)
 {
-	nodrop_bpf_u64 generation;
+	nodrop_bpf_u64 generation = 0;
+	bool reset_lua = false;
 
 	mutex_lock(&g_runtime_lock);
+	if(!g_runtime.enabled &&
+	   g_runtime.runtime_state == NODROP_BPF_RUNTIME_DISABLED) {
+		goto out;
+	}
 	g_runtime.enabled = false;
 	memset(&g_runtime.req, 0, sizeof(g_runtime.req));
 	g_runtime.capture_generation++;
@@ -142,8 +149,12 @@ int runtime_disable(void)
 	g_runtime.runtime_state = NODROP_BPF_RUNTIME_DISABLED;
 	g_runtime.trace_ready = false;
 	__runtime_reset_counters();
+	reset_lua = true;
+out:
 	mutex_unlock(&g_runtime_lock);
-	threadlet_reset_lua_status(generation, false, false);
+	if(reset_lua) {
+		threadlet_reset_lua_status(generation, false, false);
+	}
 	return 0;
 }
 
@@ -156,6 +167,11 @@ int runtime_start_recording(void)
 		rc = -EINVAL;
 		goto out;
 	}
+	if(g_runtime.runtime_state == NODROP_BPF_RUNTIME_RECORDING &&
+	   g_runtime.trace_ready) {
+		goto out;
+	}
+	atomic_set(&g_runtime.stop_flush_pending, 1);
 	g_runtime.trace_ready = true;
 	g_runtime.runtime_state = NODROP_BPF_RUNTIME_RECORDING;
 out:
@@ -169,12 +185,12 @@ int runtime_stop_recording(void)
 
 	mutex_lock(&g_runtime_lock);
 	if(!g_runtime.enabled) {
-		rc = -EINVAL;
 		goto out;
 	}
-	g_runtime.runtime_state = NODROP_BPF_RUNTIME_STOPPING;
-	g_runtime.trace_ready = false;
-	if(g_runtime.enabled) {
+	if(g_runtime.runtime_state == NODROP_BPF_RUNTIME_RECORDING ||
+	   g_runtime.trace_ready) {
+		g_runtime.runtime_state = NODROP_BPF_RUNTIME_STOPPING;
+		g_runtime.trace_ready = false;
 		g_runtime.runtime_state = NODROP_BPF_RUNTIME_ENABLED;
 	}
 out:
@@ -295,7 +311,9 @@ void runtime_note_flush(enum nod_threadlet_flush_reason reason)
 		atomic64_inc(&g_runtime.flush_process_exit);
 		break;
 	case NOD_THREADLET_FLUSH_STOP:
-		atomic64_inc(&g_runtime.flush_stop);
+		if(atomic_cmpxchg(&g_runtime.stop_flush_pending, 1, 0) == 1) {
+			atomic64_inc(&g_runtime.flush_stop);
+		}
 		break;
 	case NOD_THREADLET_FLUSH_BUFFER_WATERMARK:
 		atomic64_inc(&g_runtime.flush_watermark);
@@ -307,16 +325,12 @@ void runtime_note_flush(enum nod_threadlet_flush_reason reason)
 
 void runtime_set_last_error(int err)
 {
-	mutex_lock(&g_runtime_lock);
-	g_runtime.last_error_code = err;
-	mutex_unlock(&g_runtime_lock);
+	WRITE_ONCE(g_runtime.last_error_code, err);
 }
 
 void runtime_set_invariant_violation(bool violated)
 {
-	mutex_lock(&g_runtime_lock);
-	g_runtime.invariant_violation = violated;
-	mutex_unlock(&g_runtime_lock);
+	WRITE_ONCE(g_runtime.invariant_violation, violated);
 }
 
 int runtime_query(struct nodrop_bpf_status *status)
@@ -379,8 +393,9 @@ int runtime_query(struct nodrop_bpf_status *status)
 	status->flush_stop = (nodrop_bpf_u64)atomic64_read(&g_runtime.flush_stop);
 	status->flush_watermark =
 		(nodrop_bpf_u64)atomic64_read(&g_runtime.flush_watermark);
-	status->last_error_code = g_runtime.last_error_code;
-	status->invariant_violation = g_runtime.invariant_violation ? 1U : 0U;
+	status->last_error_code = READ_ONCE(g_runtime.last_error_code);
+	status->invariant_violation =
+		READ_ONCE(g_runtime.invariant_violation) ? 1U : 0U;
 	status->policy = req.policy;
 
 	return 0;

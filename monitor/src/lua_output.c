@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/syscall.h>
 #include <time.h>
@@ -17,6 +18,7 @@
 #include "lua_health.h"
 #include "lua_output.h"
 #include "nodrop_bpf_abi.h"
+#include "output_path.h"
 
 #define LUA_RESULT_LINE_MAX 4096
 #define LUA_RESULT_TYPE_MAX 64
@@ -24,9 +26,94 @@
 #define LUA_RESULT_KEY_MAX 64
 #define LUA_RESULT_STRING_MAX 512
 
-static char g_result_path[160];
+static char g_result_name[160];
 static char g_policy_name[NODROP_BPF_POLICY_PATH_MAX];
+static struct nod_output_identity g_result_identity;
 static unsigned int g_tid;
+static unsigned int g_tgid;
+static uint64_t g_capture_generation;
+static uint64_t g_process_start_ticks;
+static uint64_t g_thread_start_us;
+static int g_identity_initialized;
+
+static int stat_separator(char ch)
+{
+	return ch == ' ' || ch == '\t' || ch == '\n';
+}
+
+static uint64_t read_process_start_ticks(void)
+{
+	char stat_line[1024];
+	char *cursor;
+	char *end;
+	ssize_t len;
+	uint64_t value;
+	int field;
+	int fd;
+
+	fd = open("/proc/self/stat", O_RDONLY | O_CLOEXEC);
+	if(fd < 0) {
+		return 0;
+	}
+	do {
+		len = read(fd, stat_line, sizeof(stat_line) - 1);
+	} while(len < 0 && errno == EINTR);
+	(void)close(fd);
+	if(len <= 0) {
+		return 0;
+	}
+	stat_line[len] = '\0';
+
+	/* The comm field may contain spaces or ')', so start after its last ')'. */
+	cursor = strrchr(stat_line, ')');
+	if(!cursor) {
+		return 0;
+	}
+	++cursor;
+	for(field = 3; field <= 22; ++field) {
+		char *token;
+		char saved;
+
+		while(*cursor && stat_separator(*cursor)) {
+			++cursor;
+		}
+		if(!*cursor) {
+			return 0;
+		}
+		token = cursor;
+		while(*cursor && !stat_separator(*cursor)) {
+			++cursor;
+		}
+		if(field != 22) {
+			continue;
+		}
+		saved = *cursor;
+		*cursor = '\0';
+		errno = 0;
+		value = strtoull(token, &end, 10);
+		*cursor = saved;
+		if(errno != 0 || end == token || end != cursor) {
+			return 0;
+		}
+		return value;
+	}
+	return 0;
+}
+
+static void ensure_process_identity(void)
+{
+	if(g_identity_initialized) {
+		return;
+	}
+	g_tgid = (unsigned int)syscall(SYS_getpid);
+	g_process_start_ticks = read_process_start_ticks();
+	g_identity_initialized = 1;
+	if(g_process_start_ticks == 0) {
+		fprintf(stderr,
+			"[lua] cannot read /proc/self/stat starttime; "
+			"process_start_ticks will be 0\n");
+	}
+}
 
 static int append_bytes(char *out, size_t out_sz, size_t *off,
 			const char *value, size_t len)
@@ -37,6 +124,40 @@ static int append_bytes(char *out, size_t out_sz, size_t *off,
 	memcpy(out + *off, value, len);
 	*off += len;
 	out[*off] = '\0';
+	return 0;
+}
+
+static size_t valid_utf8_sequence(const unsigned char *value, size_t remaining)
+{
+	if(!value || remaining == 0) {
+		return 0;
+	}
+	if(value[0] < 0x80) {
+		return 1;
+	}
+	if(value[0] >= 0xc2 && value[0] <= 0xdf && remaining >= 2 &&
+	   value[1] >= 0x80 && value[1] <= 0xbf) {
+		return 2;
+	}
+	if(remaining >= 3 &&
+	   ((value[0] == 0xe0 && value[1] >= 0xa0 && value[1] <= 0xbf) ||
+	    ((value[0] >= 0xe1 && value[0] <= 0xec) &&
+	     value[1] >= 0x80 && value[1] <= 0xbf) ||
+	    (value[0] == 0xed && value[1] >= 0x80 && value[1] <= 0x9f) ||
+	    ((value[0] >= 0xee && value[0] <= 0xef) &&
+	     value[1] >= 0x80 && value[1] <= 0xbf)) &&
+	   value[2] >= 0x80 && value[2] <= 0xbf) {
+		return 3;
+	}
+	if(remaining >= 4 &&
+	   ((value[0] == 0xf0 && value[1] >= 0x90 && value[1] <= 0xbf) ||
+	    ((value[0] >= 0xf1 && value[0] <= 0xf3) &&
+	     value[1] >= 0x80 && value[1] <= 0xbf) ||
+	    (value[0] == 0xf4 && value[1] >= 0x80 && value[1] <= 0x8f)) &&
+	   value[2] >= 0x80 && value[2] <= 0xbf &&
+	   value[3] >= 0x80 && value[3] <= 0xbf) {
+		return 4;
+	}
 	return 0;
 }
 
@@ -53,6 +174,22 @@ static int append_json_string(char *out, size_t out_sz, size_t *off,
 		const char *escape = NULL;
 		char unicode[7];
 		size_t escape_len;
+		size_t sequence_len;
+
+		if(ch >= 0x80) {
+			sequence_len = valid_utf8_sequence(
+				(const unsigned char *)&value[i], value_len - i);
+			if(sequence_len > 0) {
+				if(append_bytes(out, out_sz, off, &value[i],
+						sequence_len) != 0) {
+					return -1;
+				}
+				i += sequence_len - 1;
+				continue;
+			}
+			snprintf(unicode, sizeof(unicode), "\\u%04x", ch);
+			escape = unicode;
+		}
 
 		switch(ch) {
 		case '"': escape = "\\\""; break;
@@ -63,6 +200,9 @@ static int append_json_string(char *out, size_t out_sz, size_t *off,
 		case '\r': escape = "\\r"; break;
 		case '\t': escape = "\\t"; break;
 		default:
+			if(escape) {
+				break;
+			}
 			if(ch < 0x20) {
 				snprintf(unicode, sizeof(unicode), "\\u%04x", ch);
 				escape = unicode;
@@ -155,7 +295,8 @@ static int write_result_line(const char *line, size_t len)
 	size_t off = 0;
 	int fd;
 
-	fd = open(g_result_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+	fd = nod_output_open_regular(g_result_name, 1, 0,
+				     &g_result_identity);
 	if(fd < 0) {
 		return -1;
 	}
@@ -166,7 +307,10 @@ static int write_result_line(const char *line, size_t len)
 			continue;
 		}
 		if(written <= 0) {
-			close(fd);
+			int saved_errno = written < 0 ? errno : EIO;
+
+			(void)close(fd);
+			errno = saved_errno;
 			return -1;
 		}
 		off += (size_t)written;
@@ -204,19 +348,25 @@ static int lua_output_emit(lua_State *L)
 		return emit_failure(L, "result fields must be a table");
 	}
 
+	ensure_process_identity();
 	timestamp_ns = result_timestamp_ns();
 	evt = lua_field_current_event();
 	tid = evt && evt->raw ? evt->raw->tid : g_tid;
 	if(append_bytes(out, sizeof(out), &off,
-			 "{\"schema\":\"nodrop.lua.result/v1\",\"policy\":",
-			 sizeof("{\"schema\":\"nodrop.lua.result/v1\",\"policy\":") - 1) != 0 ||
+			 "{\"schema\":\"nodrop.lua.result/v2\",\"policy\":",
+			 sizeof("{\"schema\":\"nodrop.lua.result/v2\",\"policy\":") - 1) != 0 ||
 	   append_json_string(out, sizeof(out), &off, g_policy_name,
 			      strlen(g_policy_name)) != 0 ||
 	   append_bytes(out, sizeof(out), &off, ",\"type\":", 8) != 0 ||
 	   append_json_string(out, sizeof(out), &off, result_type, type_len) != 0 ||
 	   append_format(out, sizeof(out), &off,
-			 ",\"timestamp_ns\":\"%llu\",\"tid\":%u,\"fields\":{",
-			 (unsigned long long)timestamp_ns, tid) != 0) {
+			 ",\"timestamp_ns\":\"%llu\",\"capture_generation\":\"%llu\""
+			 ",\"tgid\":%u,\"process_start_ticks\":\"%llu\",\"tid\":%u"
+			 ",\"thread_start_us\":\"%llu\",\"fields\":{",
+			 (unsigned long long)timestamp_ns,
+			 (unsigned long long)g_capture_generation, g_tgid,
+			 (unsigned long long)g_process_start_ticks, tid,
+			 (unsigned long long)g_thread_start_us) != 0) {
 		return emit_failure(L, "result exceeds line limit");
 	}
 
@@ -258,12 +408,19 @@ static int lua_output_emit(lua_State *L)
 	return 1;
 }
 
-void lua_output_init(unsigned int tid, uint64_t start_us)
+void lua_output_init(unsigned int tid, uint64_t start_us,
+		     uint64_t capture_generation)
 {
 	g_tid = tid;
+	g_tgid = 0;
+	g_capture_generation = capture_generation;
+	g_process_start_ticks = 0;
+	g_thread_start_us = start_us;
+	g_identity_initialized = 0;
+	memset(&g_result_identity, 0, sizeof(g_result_identity));
 	g_policy_name[0] = '\0';
-	(void)snprintf(g_result_path, sizeof(g_result_path),
-		       STORE_PATH "/%u-%llu.analysis.jsonl", tid,
+	(void)snprintf(g_result_name, sizeof(g_result_name),
+		       "%u-%llu.analysis.jsonl", tid,
 		       (unsigned long long)start_us);
 }
 

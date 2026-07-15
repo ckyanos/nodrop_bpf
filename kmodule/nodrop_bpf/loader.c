@@ -110,50 +110,44 @@ calc_phdr_addr(const struct elfhdr *exec,
 }
 
 static unsigned long
-create_stack_with_red_zone(unsigned long addr, unsigned long size)
+create_stack_with_red_zone(unsigned long addr, unsigned long size,
+                           unsigned long *reservation_addr,
+                           unsigned long *reservation_len)
 {
     unsigned long stack_begin;
+    unsigned long stack_addr;
+    unsigned long total_size = size + PAGE_SIZE + PAGE_SIZE;
     unsigned long prefer_addr = addr;
 
+    *reservation_addr = 0;
+    *reservation_len = 0;
     if (prefer_addr > PAGE_SIZE)
         prefer_addr -= PAGE_SIZE;
 
-    stack_begin = vm_mmap(NULL, prefer_addr, size + PAGE_SIZE + PAGE_SIZE,
-                          0, MAP_PRIVATE | MAP_ANONYMOUS, 0);
+    stack_begin = vm_mmap(NULL, prefer_addr, total_size, PROT_NONE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, 0);
     if (BAD_ADDR(stack_begin))
         return stack_begin;
 
-    addr = stack_begin + PAGE_SIZE;
-    vm_munmap(addr, size);
-
-    addr = vm_mmap(NULL, addr, size, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS, 0);
-    return addr;
-}
-
-static int
-count_current_envc(void)
-{
-    int envc = 0;
-    uint64_t env_start = current->mm->env_start;
-
-    while (env_start < current->mm->env_end) {
-        size_t len = strnlen_user((void __user *)env_start, MAX_ARG_STRLEN);
-
-        if (!len || len > MAX_ARG_STRLEN)
-            return -EFAULT;
-
-        env_start += len;
-        envc++;
+    stack_addr = stack_begin + PAGE_SIZE;
+    addr = vm_mmap(NULL, stack_addr, size, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0);
+    if (BAD_ADDR(addr) || addr != stack_addr) {
+        vm_munmap(stack_begin, total_size);
+        return BAD_ADDR(addr) ? addr : -EFAULT;
     }
 
-    return envc;
+    *reservation_addr = stack_begin;
+    *reservation_len = total_size;
+    return stack_addr;
 }
 
 static int
 plan_separated_stack(struct nod_stack_info *stack_info,
                      uint64_t *stack_info_addr,
                      uint64_t *target_sp,
+                     unsigned long *reservation_addr,
+                     unsigned long *reservation_len,
                      int argc,
                      char *argv[])
 {
@@ -161,10 +155,14 @@ plan_separated_stack(struct nod_stack_info *stack_info,
 #define STACK_ADD_LOCAL(sp, items)    ((elf_addr_t __user *)(sp) - (items))
 #define STACK_ALLOC_LOCAL(sp, len)    ({ (sp) -= (len); sp; })
     const int aux_items = 11 * 2;
-    int envc, i, items;
+    const int envc = 0;
+    int i, items;
     uint64_t p;
 
-    p = create_stack_with_red_zone(0, NOD_MONITOR_STACK_SIZE);
+    *stack_info_addr = 0;
+    *target_sp = 0;
+    p = create_stack_with_red_zone(0, NOD_MONITOR_STACK_SIZE,
+                                   reservation_addr, reservation_len);
     if (BAD_ADDR(p))
         return (int)p;
 
@@ -178,10 +176,9 @@ plan_separated_stack(struct nod_stack_info *stack_info,
     for (i = argc - 1; i >= 0; --i)
         p = STACK_ALLOC_LOCAL(p, strlen(argv[i]) + 1);
 
-    envc = count_current_envc();
-    if (envc < 0)
-        return envc;
-
+    /* create_bootstrap_tbls() deliberately supplies an empty environment.
+     * Plan the separated stack against that exact contract instead of the
+     * target process's original mm->env range. */
     items = (argc + 1) + (envc + 1) + 1 + 1;
     *target_sp = (uint64_t)STACK_ROUND_LOCAL(STACK_ADD_LOCAL(p, aux_items), items);
     return 0;
@@ -514,24 +511,209 @@ err:
 }
 
 static int
+unmap_monitor_range(unsigned long addr, unsigned long len, const char *name)
+{
+    int ret;
+
+    if (!addr || !len)
+        return 0;
+    ret = vm_munmap(addr, len);
+    if (ret)
+        vpr_warn("cannot unmap monitor %s at %lx+%lx (%d)\n",
+                 name, addr, len, ret);
+    return ret;
+}
+
+static bool monitor_range_owned(struct mm_struct *mm, unsigned long addr,
+                                unsigned long len, struct file *image_file,
+                                bool stack_range)
+{
+    struct vm_area_struct *vma;
+    unsigned long cursor;
+    unsigned long end;
+    bool owned = true;
+
+    if (!mm || !addr || !len || check_add_overflow(addr, len, &end))
+        return false;
+    mmap_read_lock(mm);
+    cursor = addr;
+    while (cursor < end) {
+        vma = find_vma(mm, cursor);
+        if (!vma || vma->vm_start > cursor || vma->vm_end <= cursor) {
+            owned = false;
+            break;
+        }
+        if (vma->vm_file && vma->vm_file != image_file) {
+            owned = false;
+            break;
+        }
+        if (stack_range && vma->vm_file) {
+            owned = false;
+            break;
+        }
+        if ((vma->vm_flags & VM_WRITE) && (vma->vm_flags & VM_EXEC)) {
+            owned = false;
+            break;
+        }
+        if (stack_range && (vma->vm_flags & VM_EXEC)) {
+            owned = false;
+            break;
+        }
+        cursor = min(end, vma->vm_end);
+    }
+    mmap_read_unlock(mm);
+    return owned;
+}
+
+static bool monitor_entry_owned(struct mm_struct *mm, unsigned long entry)
+{
+    struct vm_area_struct *vma;
+    bool owned = false;
+
+    if (!mm || !entry)
+        return false;
+    mmap_read_lock(mm);
+    vma = find_vma(mm, entry);
+    if (vma && vma->vm_start <= entry && entry < vma->vm_end &&
+        vma->vm_file == filp_monitor &&
+        (vma->vm_flags & VM_EXEC) && !(vma->vm_flags & VM_WRITE))
+        owned = true;
+    mmap_read_unlock(mm);
+    return owned;
+}
+
+static int nod_validate_monitor_mappings(struct nod_proc_info *p)
+{
+    if (!p || !current->mm || current->mm != p->mm)
+        return -EXDEV;
+    if (!monitor_range_owned(p->mm, p->monitor_image_addr,
+                             p->monitor_image_len, filp_monitor, false) ||
+        !monitor_entry_owned(p->mm, p->entry_addr) ||
+        (p->monitor_interp_addr &&
+         !monitor_range_owned(p->mm, p->monitor_interp_addr,
+                              p->monitor_interp_len, filp_interpreter, false)) ||
+        !monitor_range_owned(p->mm, p->monitor_stack_addr,
+                             p->monitor_stack_len, NULL, true) ||
+        p->stack_addr < p->stack.stack_start ||
+        p->stack_addr >= p->stack.stack_end ||
+        p->stack_info_addr < p->stack.stack_start ||
+        p->stack_info_addr >= p->stack.stack_end) {
+        runtime_set_last_error(-ESTALE);
+        runtime_set_invariant_violation(true);
+        return -ESTALE;
+    }
+    return 0;
+}
+
+int
+nod_unmap_monitor_mappings(struct nod_proc_info *p)
+{
+    int first_error = 0;
+    int ret;
+
+    if (!p)
+        return -EINVAL;
+    if (!current->mm || current->mm != p->mm)
+        return -EXDEV;
+
+    ret = 0;
+    if (p->monitor_stack_addr &&
+        !monitor_range_owned(p->mm, p->monitor_stack_addr,
+                             p->monitor_stack_len, NULL, true)) {
+        ret = -ESTALE;
+        vpr_warn("refusing to unmap replaced monitor stack at %lx+%lx\n",
+                 p->monitor_stack_addr, p->monitor_stack_len);
+    } else {
+        ret = unmap_monitor_range(p->monitor_stack_addr,
+                                  p->monitor_stack_len, "stack");
+    }
+    if (ret) {
+        if (!first_error)
+            first_error = ret;
+    } else {
+        p->monitor_stack_addr = 0;
+        p->monitor_stack_len = 0;
+        p->stack_addr = 0;
+        p->stack_info_addr = 0;
+        p->stack.stack_start = 0;
+        p->stack.stack_end = 0;
+        p->stack.stack_addr = 0;
+        p->stack.stack_info_addr = 0;
+    }
+    if (p->monitor_interp_addr &&
+        !monitor_range_owned(p->mm, p->monitor_interp_addr,
+                             p->monitor_interp_len, filp_interpreter, false)) {
+        ret = -ESTALE;
+        vpr_warn("refusing to unmap replaced monitor interpreter at %lx+%lx\n",
+                 p->monitor_interp_addr, p->monitor_interp_len);
+    } else {
+        ret = unmap_monitor_range(p->monitor_interp_addr,
+                                  p->monitor_interp_len, "interpreter");
+    }
+    if (ret) {
+        if (!first_error)
+            first_error = ret;
+    } else {
+        p->monitor_interp_addr = 0;
+        p->monitor_interp_len = 0;
+        p->interp_load_addr = 0;
+    }
+    if (p->monitor_image_addr &&
+        !monitor_range_owned(p->mm, p->monitor_image_addr,
+                             p->monitor_image_len, filp_monitor, false)) {
+        ret = -ESTALE;
+        vpr_warn("refusing to unmap replaced monitor image at %lx+%lx\n",
+                 p->monitor_image_addr, p->monitor_image_len);
+    } else {
+        ret = unmap_monitor_range(p->monitor_image_addr,
+                                  p->monitor_image_len, "image");
+    }
+    if (ret) {
+        if (!first_error)
+            first_error = ret;
+    } else {
+        p->monitor_image_addr = 0;
+        p->monitor_image_len = 0;
+        p->entry_addr = 0;
+        p->load_addr = 0;
+    }
+    if (!first_error) {
+        p->stack.buffer = NULL;
+        p->stack.buffer_info = NULL;
+        p->stack.fsbase = 0;
+        p->stack.ioctl_fd = -1;
+    }
+    return first_error;
+}
+
+static int
 do_load_monitor(const struct pt_regs *regs, uint64_t *entry, uint64_t *load,
-                uint64_t *phdr_addr, uint64_t *interp_load)
+                uint64_t *phdr_addr, uint64_t *interp_load,
+                unsigned long *image_addr, unsigned long *image_len,
+                unsigned long *interp_addr, unsigned long *interp_len)
 {
     int retval;
     uint64_t load_addr = 0;
     uint64_t interp_load_addr = 0;
     uint64_t interp_map_addr = 0;
+    unsigned long interp_map_len = 0;
     uint64_t monitor_phdr_addr = 0;
     uint64_t load_entry;
-    uint64_t monitor_map_addr;
+    uint64_t monitor_map_addr = 0;
+    unsigned long monitor_map_len = 0;
+
+    (void)regs;
 
     if (filp_interpreter) {
-        interp_load_addr = elf_load_binary(&interp_elf_ex, filp_interpreter, &interp_map_addr,
+        interp_load_addr = elf_load_binary(&interp_elf_ex, filp_interpreter,
+                        &interp_map_addr, &interp_map_len,
                         ELF_ET_DYN_BASE, interp_elf_phdata);
         if (BAD_ADDR(interp_load_addr)) {
             interp_map_addr = 0;
+            interp_map_len = 0;
             interp_load_addr = elf_load_binary(&interp_elf_ex, filp_interpreter,
-                            &interp_map_addr, 0, interp_elf_phdata);
+                            &interp_map_addr, &interp_map_len, 0,
+                            interp_elf_phdata);
         }
         if (BAD_ADDR(interp_load_addr)) {
             retval = IS_ERR((void *)interp_load_addr) ?	
@@ -540,18 +722,22 @@ do_load_monitor(const struct pt_regs *regs, uint64_t *entry, uint64_t *load,
         }
     }
 
-    monitor_map_addr = 0;
-    load_addr = elf_load_binary(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
+    load_addr = elf_load_binary(&monitor_elf_ex, filp_monitor,
+                    &monitor_map_addr, &monitor_map_len,
                     ELF_ET_DYN_BASE, monitor_elf_phdata);
     if (BAD_ADDR(load_addr)) {
         monitor_map_addr = 0;
-        load_addr = elf_load_binary(&monitor_elf_ex, filp_monitor, &monitor_map_addr,
-                        0, monitor_elf_phdata);
+        monitor_map_len = 0;
+        load_addr = elf_load_binary(&monitor_elf_ex, filp_monitor,
+                        &monitor_map_addr, &monitor_map_len, 0,
+                        monitor_elf_phdata);
     }
 
     if (BAD_ADDR(load_addr)) {
         retval = IS_ERR((void *)load_addr) ?
                 (int)load_addr : -EINVAL;
+        if (interp_map_addr)
+            vm_munmap(interp_map_addr, interp_map_len);
         goto out;
     }
 
@@ -569,6 +755,10 @@ do_load_monitor(const struct pt_regs *regs, uint64_t *entry, uint64_t *load,
     if (load)   *load = load_addr;
     if (phdr_addr) *phdr_addr = monitor_phdr_addr;
     if (interp_load) *interp_load = interp_load_addr;
+    if (image_addr) *image_addr = monitor_map_addr;
+    if (image_len) *image_len = monitor_map_len;
+    if (interp_addr) *interp_addr = interp_map_addr;
+    if (interp_len) *interp_len = interp_map_len;
 
     retval = NOD_SUCCESS;
 
@@ -580,6 +770,8 @@ int
 nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
 {
     int retval;
+    bool image_created = false;
+    bool stack_created = false;
     uint64_t active_sp;
     uint64_t active_stack_info_addr;
     uint64_t phdr_addr = 0;
@@ -608,25 +800,43 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
     }
 
     if (!p->entry_addr) {
-        retval = do_load_monitor(regs, &p->entry_addr, &p->load_addr, &phdr_addr, &p->interp_load_addr);
+        retval = do_load_monitor(regs, &p->entry_addr, &p->load_addr,
+                                 &phdr_addr, &p->interp_load_addr,
+                                 &p->monitor_image_addr,
+                                 &p->monitor_image_len,
+                                 &p->monitor_interp_addr,
+                                 &p->monitor_interp_len);
         if (retval != NOD_SUCCESS) {
             goto out;
         }
+        image_created = true;
     }
 
     phdr_addr = calc_phdr_addr(&monitor_elf_ex, monitor_elf_phdata, p->load_addr);
     p->stack.nr = syscall_get_nr(current, regs);
-    syscall_get_arguments_deprecated(current, regs, 0, 1, &p->stack.code);
+    if (p->stack.nr >= 0)
+        syscall_get_arguments_deprecated(current, regs, 0, 1,
+                                         &p->stack.code);
+    else
+        p->stack.code = 0;
 
     if (!p->stack_addr || !p->stack_info_addr || !p->stack.fsbase) {
         if (!(p->stack.stack_start && p->stack.stack_end)) {
             retval = plan_separated_stack(&p->stack, &p->stack_info_addr,
-                                          &p->stack_addr, argc, argv);
+                                          &p->stack_addr,
+                                          &p->monitor_stack_addr,
+                                          &p->monitor_stack_len,
+                                          argc, argv);
             if (retval != NOD_SUCCESS)
                 goto out;
+            stack_created = true;
         }
         p->stack.stack_addr = p->stack_addr;
         p->stack.stack_info_addr = p->stack_info_addr;
+
+        retval = nod_validate_monitor_mappings(p);
+        if (retval != 0)
+            goto out;
 
         retval = create_bootstrap_tbls(&monitor_elf_ex, p->load_addr, phdr_addr,
                                        p->interp_load_addr, regs, &p->stack,
@@ -639,15 +849,19 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
         active_stack_info_addr = p->stack_info_addr;
         p->stack.stack_addr = p->stack_addr;
         p->stack.stack_info_addr = p->stack_info_addr;
+        retval = nod_validate_monitor_mappings(p);
+        if (retval != 0)
+            goto out;
         retval = update_stack_info(&p->stack, active_stack_info_addr);
         if (retval != 0)
             goto out;
     }
 
-    nod_proc_set_in(p);
-
-    nod_prepare_security(p);
+    retval = nod_prepare_security(p);
+    if (retval != 0)
+        goto out;
     nod_prepare_context(p, regs);
+    nod_proc_set_in(p);
 
 	elf_reg_init(&current->thread, regs, 0);
 	regs->sp = active_sp;
@@ -656,10 +870,32 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
 	return NOD_SUCCESS_LOAD;
 
 out:
+    if (image_created) {
+        int cleanup_ret = nod_unmap_monitor_mappings(p);
+
+        if (cleanup_ret)
+            vpr_warn("monitor initialization rollback incomplete (%d)\n",
+                     cleanup_ret);
+    } else if (stack_created) {
+        int cleanup_ret = unmap_monitor_range(p->monitor_stack_addr,
+                                              p->monitor_stack_len,
+                                              "stack rollback");
+
+        if (cleanup_ret)
+            vpr_warn("monitor stack rollback incomplete (%d)\n", cleanup_ret);
+        p->monitor_stack_addr = 0;
+        p->monitor_stack_len = 0;
+        p->stack.stack_start = 0;
+        p->stack.stack_end = 0;
+        p->stack.stack_addr = 0;
+        p->stack.stack_info_addr = 0;
+        p->stack_addr = 0;
+        p->stack_info_addr = 0;
+    }
     vpr_err("cannot transfer logging buffer (%d), tail=%u nevents=%llu flags=0x%lx status=%d\n",
             retval,
-            (p && p->buffer.info) ? p->buffer.info->tail : 0,
-            (p && p->buffer.info) ? (unsigned long long)p->buffer.info->nevents : 0,
+            p ? p->buffer.producer_tail : 0,
+            p ? (unsigned long long)p->buffer.producer_nevents : 0,
             p ? p->bpf_flush_flags : 0,
             p ? p->status : -1);
     return retval;

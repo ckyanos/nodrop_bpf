@@ -24,7 +24,7 @@ static int ensure_store_dir(const char *path)
 		return 0;
 	}
 
-	return -1;
+	return -errno;
 }
 
 static int ensure_parent_dir(const char *path)
@@ -33,10 +33,10 @@ static int ensure_parent_dir(const char *path)
 	char *slash;
 
 	if(!path || path[0] == '\0') {
-		return -1;
+		return -EINVAL;
 	}
 	if(strlen(path) >= sizeof(dir)) {
-		return -1;
+		return -ENAMETOOLONG;
 	}
 
 	snprintf(dir, sizeof(dir), "%s", path);
@@ -55,32 +55,33 @@ static int read_runtime_stats(struct nodrop_bpf *skel, struct nod_runtime_stats 
 	int ncpus;
 	size_t values_sz;
 	struct nod_runtime_stats *values;
-	uint64_t outcome_total;
 	uint32_t key = 0;
 
 	if(!skel || !out) {
-		return -1;
+		return -EINVAL;
 	}
 
 	map_fd = bpf_map__fd(skel->maps.stats);
 	if(map_fd < 0) {
-		return -1;
+		return -ENODEV;
 	}
 
 	ncpus = libbpf_num_possible_cpus();
 	if(ncpus <= 0) {
-		return -1;
+		return -EINVAL;
 	}
 
 	values_sz = (size_t)ncpus * sizeof(*values);
 	values = calloc(1, values_sz);
 	if(!values) {
-		return -1;
+		return -ENOMEM;
 	}
 
 	if(bpf_map_lookup_elem(map_fd, &key, values) != 0) {
+		int saved = errno;
+
 		free(values);
-		return -1;
+		return -saved;
 	}
 
 	memset(out, 0, sizeof(*out));
@@ -99,11 +100,6 @@ static int read_runtime_stats(struct nodrop_bpf *skel, struct nod_runtime_stats 
 		out->drop_submit_not_ready += values[i].drop_submit_not_ready;
 		out->drop_output_full += values[i].drop_output_full;
 	}
-	outcome_total = out->emitted + out->dropped + out->skipped + out->filtered;
-	if(out->seen < outcome_total) {
-		out->seen = outcome_total;
-	}
-
 	free(values);
 	return 0;
 }
@@ -123,15 +119,19 @@ static int write_runtime_stats_file(const char *path,
 		return 0;
 	}
 	if(snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path) >= (int)sizeof(tmp_path)) {
-		return -1;
+		return -ENAMETOOLONG;
 	}
-	if(ensure_parent_dir(path) != 0) {
-		return -1;
+	{
+		int rc = ensure_parent_dir(path);
+
+		if(rc != 0) {
+			return rc;
+		}
 	}
 
 	fp = fopen(tmp_path, "w");
 	if(!fp) {
-		return -1;
+		return -errno;
 	}
 
 	fprintf(fp, "tag=%s\n", tag);
@@ -191,11 +191,18 @@ static int write_runtime_stats_file(const char *path,
 			free(values);
 		}
 	}
-	fclose(fp);
+	if(fclose(fp) != 0) {
+		int saved = errno;
+
+		(void)unlink(tmp_path);
+		return -saved;
+	}
 
 	if(rename(tmp_path, path) != 0) {
+		int saved = errno;
+
 		(void)unlink(tmp_path);
-		return -1;
+		return -saved;
 	}
 	return 0;
 }
@@ -228,16 +235,134 @@ static void print_runtime_stats(FILE *out,
 		(unsigned long long)active_threads);
 }
 
-void report_runtime_stats(struct nodrop_bpf *skel,
-			  const char *stats_file_path,
-			  const char *tag)
+int report_runtime_stats(struct nodrop_bpf *skel,
+			 const char *stats_file_path,
+			 const char *tag,
+			 struct nod_runtime_stats *out)
 {
 	struct nod_runtime_stats stats = {};
+	int rc;
 
-	if(read_runtime_stats(skel, &stats) != 0) {
-		return;
+	rc = read_runtime_stats(skel, &stats);
+	if(rc != 0) {
+		return rc;
 	}
-
+	rc = write_runtime_stats_file(stats_file_path, skel, tag, &stats, 0, 0, 0);
+	if(rc != 0) {
+		return rc;
+	}
 	print_runtime_stats(stderr, tag, &stats, 0, 0, 0);
-	(void)write_runtime_stats_file(stats_file_path, skel, tag, &stats, 0, 0, 0);
+	if(out) {
+		*out = stats;
+	}
+	return 0;
+}
+
+static bool valid_receipt_run_id(const char *run_id)
+{
+	const unsigned char *cursor = (const unsigned char *)run_id;
+
+	if(!run_id || run_id[0] == '\0' || strlen(run_id) > 255) {
+		return false;
+	}
+	for(; *cursor; ++cursor) {
+		if(*cursor < 0x21 || *cursor == 0x7f || *cursor == '=') {
+			return false;
+		}
+	}
+	return true;
+}
+
+int write_completion_receipt(const char *path,
+			     const char *run_id,
+			     const struct nod_runtime_stats *ebpf,
+			     const struct nodrop_bpf_status *threadlet,
+			     const struct nodrop_bpf_status *disabled)
+{
+	char tmp_path[PATH_MAX];
+	FILE *fp;
+	int rc;
+
+	if(!path || path[0] == '\0' || !valid_receipt_run_id(run_id) ||
+	   !ebpf || !threadlet || !disabled) {
+		return -EINVAL;
+	}
+	if(snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", path,
+		    (long)getpid()) >= (int)sizeof(tmp_path)) {
+		return -ENAMETOOLONG;
+	}
+	rc = ensure_parent_dir(path);
+	if(rc != 0) {
+		return rc;
+	}
+	fp = fopen(tmp_path, "w");
+	if(!fp) {
+		return -errno;
+	}
+	if(fprintf(fp,
+		   "schema=nodrop.collector.completion/v1\n"
+		   "run_id=%s\n"
+		   "status=success\n"
+		   "ebpf_seen=%llu\n"
+		   "ebpf_emitted=%llu\n"
+		   "ebpf_dropped=%llu\n"
+		   "ebpf_skipped=%llu\n"
+		   "ebpf_filtered=%llu\n"
+		   "ebpf_attach_fail=%llu\n"
+		   "threadlet_seen=%llu\n"
+		   "threadlet_emitted=%llu\n"
+		   "threadlet_dropped=%llu\n"
+		   "threadlet_skipped=%llu\n"
+		   "threadlet_filtered=%llu\n"
+		   "threadlet_flush_stop=%llu\n"
+		   "threadlet_active_threads=%u\n"
+		   "threadlet_invariant_violation=%u\n"
+		   "enabled=%u\n"
+		   "runtime_state=%u\n"
+		   "nodrop_bpf_gate=%u\n"
+		   "active_threads=%u\n",
+		   run_id,
+		   (unsigned long long)ebpf->seen,
+		   (unsigned long long)ebpf->emitted,
+		   (unsigned long long)ebpf->dropped,
+		   (unsigned long long)ebpf->skipped,
+		   (unsigned long long)ebpf->filtered,
+		   (unsigned long long)threadlet->attach_fail,
+		   (unsigned long long)threadlet->seen,
+		   (unsigned long long)threadlet->emitted,
+		   (unsigned long long)threadlet->dropped_total,
+		   (unsigned long long)threadlet->skipped,
+		   (unsigned long long)threadlet->filtered,
+		   (unsigned long long)threadlet->flush_stop,
+		   threadlet->threadlet_active_threads,
+		   threadlet->invariant_violation,
+		   disabled->enabled,
+		   disabled->runtime_state,
+		   disabled->nodrop_bpf_gate,
+		   disabled->active_threads) < 0) {
+		rc = errno ? -errno : -EIO;
+		goto fail;
+	}
+	if(fflush(fp) != 0 || fsync(fileno(fp)) != 0) {
+		rc = -errno;
+		goto fail;
+	}
+	if(fclose(fp) != 0) {
+		rc = -errno;
+		fp = NULL;
+		goto fail;
+	}
+	fp = NULL;
+	if(rename(tmp_path, path) != 0) {
+		rc = -errno;
+		goto fail;
+	}
+	return 0;
+
+fail:
+	if(fp) {
+		(void)fclose(fp);
+	}
+	(void)unlink(tmp_path);
+	return rc;
 }

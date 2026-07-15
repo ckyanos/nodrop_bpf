@@ -9,6 +9,11 @@ nodrop_bpf status --json
   -> Python stdlib Prometheus exporter
   -> Prometheus scrape and alert rules
   -> Grafana dashboard
+
+/tmp/nodrop/*.analysis.jsonl
+  -> read-only Python stdlib analysis sidecar
+  -> atomic JSON snapshot + bounded Prometheus process/global metrics
+  -> English and Chinese analysis dashboards
 ```
 
 The demo does not change the kernel module, BPF programs, kfunc path, or threadlet data path.
@@ -43,7 +48,7 @@ Reloading the module is a maintenance-window action because it changes the activ
 Start the observability stack:
 
 ```bash
-docker compose -f observability/docker-compose.yml up
+make demo-up
 ```
 
 Check the stack:
@@ -56,8 +61,13 @@ Open:
 
 - Prometheus: <http://localhost:9090>
 - Grafana: <http://localhost:3000> (`admin` / `admin`)
+- Analysis health: <http://localhost:9109/healthz>
+- Analysis snapshot: <http://localhost:9109/api/v1/snapshot>
+- Analysis metrics: <http://localhost:9109/metrics>
 - English dashboard: <http://localhost:3000/d/nodrop-bpf-overview/nodrop-bpf-overview>
 - 中文 dashboard: <http://localhost:3000/d/nodrop-bpf-overview-zh/20945fe>
+- English analysis dashboard: <http://localhost:3000/d/nodrop-bpf-analysis/nodrop-bpf-analysis>
+- 中文分析 dashboard: <http://localhost:3000/d/nodrop-bpf-analysis-zh/nodrop-bpf-analysis-zh>
 
 Run a workload:
 
@@ -68,20 +78,32 @@ DURATION_SEC=12 \
   sudo -E scripts/tests/nodrop_bpf_strict_helloworld_buf_smoke.sh
 ```
 
-Then inspect the `NoDrop BPF Overview` dashboard for capture rate, emit rate, drop rate, active threadlets, flush reasons, and gate status.
+Then inspect the `NoDrop BPF Overview` dashboard for capture rate, emit rate, drop evidence, active threadlets, flush reasons, and gate status.
+
+For the complete multi-process, multi-thread Analysis dashboard showcase inside a disposable Guest:
+
+```bash
+make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
+  ALLOW_MODULE_RELOAD=1
+```
+
+This target uses `showcase.lua`, checks the analysis snapshot and metrics, prints Grafana access or tunnel information, and restores the Guest and service state after the hold interval or Ctrl-C.
 
 ## Runtime Acceptance
 
 A complete runtime demo requires all of the following evidence:
 
 - Prometheus target `nodrop-bpf-exporter:9108` is `UP`.
-- Grafana auto-loads the `NoDrop BPF Overview` dashboard.
+- Prometheus target `nodrop-bpf-analysis:9109` is `UP`.
+- Grafana auto-loads the English and Chinese Overview and Analysis dashboards.
 - `/metrics` includes `nodrop_bpf_seen_total`, `nodrop_bpf_dropped_total`, and `nodrop_bpf_gate`.
+- Analysis metrics include sidecar health, generation/process availability, bounded source counts, and aggregated window values.
 - A syscall workload changes the capture/emit rate.
+- `showcase.lua` produces valid thread, process, and global snapshot views.
 - Drop evidence stays green: `nodrop_bpf_dropped_total` does not increase and the smoke output reports `dropped=0`.
+- `nodrop_bpf_invariant_violation` remains zero; Lua/runtime/result errors do not increase; dmesg and cleanup remain clean.
 
-`observability/check_observability_demo.sh` verifies the exporter metrics, Prometheus target, alert rules, and Grafana dashboard.
-It does not replace the workload smoke because only the workload can prove capture/emit movement and `dropped=0`.
+`observability/check_observability_demo.sh` verifies exporter and sidecar metrics, both Prometheus targets, alert rules, and all provisioned dashboards. It does not replace the workload smoke because only a workload can prove capture/emit and analysis movement with zero-drop evidence.
 
 Run the full runtime acceptance only during a module maintenance window:
 
@@ -89,9 +111,7 @@ Run the full runtime acceptance only during a module maintenance window:
 NODROP_BPF_MAINTENANCE_WINDOW=1 observability/run_runtime_acceptance.sh
 ```
 
-The full runtime acceptance uses a 12-second smoke by default so Prometheus has time to scrape the running capture path.
-It also checks the last 30 seconds of Prometheus samples for `seen>0`, `emitted>0`, and `dropped=0`.
-The latest local acceptance run passed with strict smoke `seen=12`, `emitted=12`, `dropped=0`, and Prometheus sample `seen=166`, `emitted=166`, `dropped=0`.
+The full runtime acceptance uses a 12-second smoke by default so Prometheus has time to scrape the running capture path. It also checks the last 30 seconds of Prometheus samples for `seen>0`, `emitted>0`, `dropped=0`, and no invariant violation. Preserve the VM run directory as the acceptance evidence rather than copying large raw captures into Git.
 
 Without `NODROP_BPF_MAINTENANCE_WINDOW=1`, the runtime script refuses to reload a loaded module if the module BTF file is missing.
 
@@ -119,6 +139,36 @@ Defaults:
 - listen address: `0.0.0.0:9108`
 
 The exporter keeps serving metrics if NoDrop BPF is stopped or the status command fails. In that case `nodrop_bpf_up` is `0`.
+
+## Analysis Sidecar
+
+Run the read-only sidecar directly:
+
+```bash
+python3 observability/aggregator/nodrop_bpf_analysis.py --once
+python3 observability/aggregator/nodrop_bpf_analysis.py --addr 0.0.0.0 --port 9109
+```
+
+Defaults:
+
+- input: `/tmp/nodrop/*.analysis.jsonl`
+- atomic snapshot: `/tmp/nodrop_bpf/analysis.snapshot.json`
+- listen address: `0.0.0.0:9109`
+- retention: 300 one-second event-time windows
+- high-rate threshold: 1000 events/s
+- retained fact limit: 50,000
+- live-window freshness grace: 5 seconds
+- environment prefix: `NODROP_ANALYSIS_`
+
+The JSON API contains complete retained thread, process, and global views. Prometheus exports only global data and the 20 most active processes; thread identities never become metric labels. Live window metrics disappear when the newest source file is older than the configured grace period; `nodrop_analysis_latest_window_fresh` and `nodrop_analysis_latest_window_age_seconds` distinguish a stopped workload from an unhealthy sidecar. A v1-only input, malformed line, unavailable process-start identity, read/write error, or explicit cardinality/fact-limit violation is reported as `degraded` without affecting capture.
+
+`nodrop_analysis_scope_window_high_rate` remains the exact latest one-second bucket. `nodrop_analysis_scope_recent_high_rate` is the bounded alert signal used by Grafana and Prometheus rules: while source data is fresh, it reports whether any scope window inside the most recent `ceil(live-window freshness grace)` fixed event-time buckets crossed the configured threshold. This handles exit-batched files whose final bucket is only a partial tail without retaining a stale alert after freshness expires.
+
+The deterministic sidecar acceptance does not load a module and is safe on the development host:
+
+```bash
+observability/run_analysis_acceptance.sh
+```
 
 ## Metrics
 
@@ -163,8 +213,10 @@ Prometheus loads `prometheus/alerts.yml` with:
 - `NoDropBpfCollectorDead`
 - `NoDropBpfInvariantViolation`
 - `NoDropBpfNoEvents`
+- `NoDropAnalysisDegraded`
+- `NoDropAnalysisHighRateDetected`
 
-For this project, a green smoke or benchmark requires drop evidence: `dropped_total=0` or equivalent `dropped=0`.
+For this project, a green smoke, demo, or benchmark requires all drop categories and invariant violations to be zero. Analysis degradation remains visible evidence; it cannot be used to excuse a core lossless-contract failure.
 
 ## Tests
 
@@ -172,8 +224,12 @@ Exporter unit tests:
 
 ```bash
 python3 -m unittest discover -s observability/exporter -p 'test_*.py'
+python3 -m unittest discover -s observability/aggregator -p 'test_*.py'
+observability/run_analysis_acceptance.sh
 observability/check_observability_demo.sh
 NODROP_BPF_MAINTENANCE_WINDOW=1 observability/run_runtime_acceptance.sh
+make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
+  ALLOW_MODULE_RELOAD=1
 ```
 
 Project static checks:
@@ -186,7 +242,6 @@ python3 scripts/nodrop_bpf_table_check.py
 ## Related Development Record
 
 - [DR-20260713-006-history-observability-resource-branch](../docs/development-records/DR-20260713-006-history-observability-resource-branch.md)
+- [DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo](../docs/development-records/DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo.md)
 
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
-
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->

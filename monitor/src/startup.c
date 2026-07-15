@@ -199,11 +199,17 @@ nod_prepare_separated_stack(int argc, char **argv, char **env,
 static void
 nod_start_main(int argc, char **argv, char **env) {
     struct nod_stack_info *p = (struct nod_stack_info *) argv[argc - 1];
+    struct nodrop_bpf_policy policy = {};
 
     if (unlikely(p->fsbase == 0)) {
         nod_initialize(p);
         nod_monitor_init(argc, argv, env);
     } else {
+        ASSERT_EXIT(likely(__info.fsbase != 0 &&
+                           syscall(SYS_arch_prctl, ARCH_SET_FS,
+                                   __info.fsbase) == 0),
+                    "restore monitor fsbase failed",);
+        p->fsbase = __info.fsbase;
 #ifdef NOD_PKEY_SUPPORT
         if (p->pkey != -1) {
             pkey_set(p->pkey, 0);
@@ -211,8 +217,12 @@ nod_start_main(int argc, char **argv, char **env) {
 #endif
     }
 
-    ASSERT_OUT(likely((p->ioctl_fd = open(NOD_IOCTL_PATH, O_RDWR)) >= 0),
+    ASSERT_OUT(likely((p->ioctl_fd = open(NOD_IOCTL_PATH, O_RDWR | O_CLOEXEC)) >= 0),
                "Open " NOD_IOCTL_PATH " failed",);
+    ASSERT_OUT(likely(ioctl(p->ioctl_fd,
+                            NOD_IOCTL_NODROP_BPF_POLICY_QUERY,
+                            &policy) == 0),
+               "Query monitor policy failed",);
 
     if (unlikely(p->buffer == NULL)) {
         p->buffer = (char *) mmap(NULL, BUFFER_SIZE,
@@ -245,13 +255,8 @@ nod_start_main(int argc, char **argv, char **env) {
 #endif
     }
 
-    {
-        struct nodrop_bpf_policy policy = {};
-        if (ioctl(p->ioctl_fd, NOD_IOCTL_NODROP_BPF_POLICY_QUERY, &policy) != 0)
-            memset(&policy, 0, sizeof(policy));
-        nod_monitor_main(p->buffer, p->buffer_info, &policy,
-                         unlikely(SYSCALL_EXIT_FAMILY(p->nr)));
-    }
+    nod_monitor_main(p->buffer, p->buffer_info, &policy,
+                     unlikely(SYSCALL_EXIT_FAMILY(p->nr)));
 
 out:
     p->hash = nod_calc_hash(p);

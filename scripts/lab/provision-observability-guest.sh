@@ -12,6 +12,11 @@ fail()
 
 [[ "$(id -u)" -eq 0 ]] || fail "observability provisioning requires root inside the Guest"
 
+APT_LOCK_TIMEOUT_SEC="${APT_LOCK_TIMEOUT_SEC:-180}"
+[[ "${APT_LOCK_TIMEOUT_SEC}" =~ ^[1-9][0-9]*$ ]] ||
+	fail "APT_LOCK_TIMEOUT_SEC must be a positive integer"
+apt_lock_option="DPkg::Lock::Timeout=${APT_LOCK_TIMEOUT_SEC}"
+
 state_file=/run/nodrop-bpf-observability-prereqs.state
 docker_active_before=0
 containerd_active_before=0
@@ -24,10 +29,11 @@ if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>
 	export DEBIAN_FRONTEND=noninteractive
 	env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
 		-u http_proxy -u https_proxy -u all_proxy \
-		apt-get update
+		apt-get -o "${apt_lock_option}" update
 	env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
 		-u http_proxy -u https_proxy -u all_proxy \
-		apt-get install -y --no-install-recommends docker.io docker-compose-v2
+		apt-get -o "${apt_lock_option}" install -y --no-install-recommends \
+			docker.io docker-compose-v2
 fi
 
 proxy_url="${HTTPS_PROXY:-${https_proxy:-}}"

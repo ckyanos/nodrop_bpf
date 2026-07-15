@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+from lua_overhead_suite import run_lua_overhead_suite
+
 
 RAW_COLUMNS = [
     "run_ts",
@@ -182,6 +184,11 @@ class UnifiedBench:
         self.redis_server = Path(args.redis_server).resolve()
         self.redis_benchmark = Path(args.redis_benchmark).resolve()
         self.raw_rows: List[Dict[str, str]] = []
+
+        if args.suite == "lua-overhead":
+            self.modes = []
+            self.workloads = []
+            return
 
         self.modes = [
             Mode("sysdig", "kmod", "global"),
@@ -1238,7 +1245,7 @@ class UnifiedBench:
                 rr.update(r)
                 w.writerow(rr)
 
-    def run(self) -> None:
+    def run_legacy_suite(self) -> None:
         self.preflight()
         try:
             total = len(self.modes) * len(self.workloads) * self.args.repeats
@@ -1298,6 +1305,12 @@ class UnifiedBench:
         print(f"merged_csv={merged_path}")
         print(f"invariant_violations={violations_path}")
 
+    def run(self) -> None:
+        if self.args.suite == "lua-overhead":
+            run_lua_overhead_suite(self.args)
+            return
+        self.run_legacy_suite()
+
 
 def default_path(*candidates: str) -> str:
     for c in candidates:
@@ -1309,15 +1322,44 @@ def default_path(*candidates: str) -> str:
 def parse_args() -> argparse.Namespace:
     repo_root = str(Path(__file__).resolve().parents[2])
     build_dir = f"{repo_root}/build"
-    io_default = default_path("/tmp/bpf_super_producer.sh", f"{repo_root}/scripts/tests/bpf_super_producer.sh")
+    legacy_io_default = default_path(
+        "/tmp/bpf_super_producer.sh",
+        f"{repo_root}/scripts/tests/bpf_super_producer.sh",
+    )
     out_dir = f"{repo_root}/bench/unified_capture_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}"
 
     p = argparse.ArgumentParser(description="Unified capture benchmark runner")
+    p.add_argument(
+        "--suite",
+        choices=("legacy", "lua-overhead"),
+        default="legacy",
+        help="benchmark suite; legacy preserves the existing NoDrop/Sysdig matrix",
+    )
     p.add_argument("--repo-root", default=repo_root)
     p.add_argument("--build-dir", default=build_dir)
     p.add_argument("--out-dir", default=out_dir)
-    p.add_argument("--repeats", type=int, default=1)
+    p.add_argument(
+        "--repeats",
+        type=int,
+        default=None,
+        help=(
+            "recorded repetitions (default: legacy=1, lua-overhead=10); "
+            "formal lua-overhead runs require at least 10"
+        ),
+    )
     p.add_argument("--cooldown-sec", type=float, default=1.0)
+    p.add_argument("--seed", type=int, default=20260713)
+    p.add_argument("--smoke", action="store_true")
+    p.add_argument(
+        "--noise-restore-mode",
+        choices=("live", "host-clean-snapshot"),
+        default="live",
+        help=(
+            "Guest maintenance-unit restore mode; host-clean-snapshot is "
+            "formal-runner-only and requires explicit ownership environment"
+        ),
+    )
+    p.add_argument("--case-retries", type=int, default=0)
     p.add_argument("--sysdig-capture-sec", type=int, default=8)
     p.add_argument("--sysdig-retry", type=int, default=2)
     p.add_argument("--strict-invariants", action="store_true")
@@ -1328,12 +1370,19 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--modes",
         default="",
-        help="comma-separated mode selectors in tool:mode format, e.g. nodrop_ebpf:strict,sysdig:kmod",
+        help=(
+            "comma-separated selectors: legacy uses tool:mode; lua-overhead "
+            "uses baseline,raw,lua-count,lua-selective (subsets require --smoke)"
+        ),
     )
     p.add_argument(
         "--workloads",
         default="",
-        help="comma-separated workload selectors, e.g. io_super_producer_6s,nginx_wrk_6s",
+        help=(
+            "comma-separated workload selectors; lua-overhead supports "
+            "io_super_producer_6s,latency_isolation_off,latency_isolation_on "
+            "(subsets require --smoke)"
+        ),
     )
 
     p.add_argument("--nodrop-ebpf-bin", default=f"{build_dir}/nodrop")
@@ -1341,12 +1390,79 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--nodrop-bpf-ko", dest="nodrop_bpf_ko", default=f"{build_dir}/nodrop_bpf.ko")
     p.add_argument("--sysdig-bin", default="/usr/bin/sysdig")
 
-    p.add_argument("--io-producer", default=io_default)
+    p.add_argument(
+        "--io-producer",
+        default="",
+        help="workload executable (lua-overhead defaults to the built C harness)",
+    )
     p.add_argument("--nginx-bin", default=f"{repo_root}/benchmark/nginx/nginx_/sbin/nginx")
     p.add_argument("--wrk-bin", default=f"{repo_root}/benchmark/nginx/wrk_/wrk")
     p.add_argument("--redis-server", default=f"{repo_root}/benchmark/redis/redis_/src/redis-server")
     p.add_argument("--redis-benchmark", default=f"{repo_root}/benchmark/redis/redis_/src/redis-benchmark")
-    return p.parse_args()
+    p.add_argument(
+        "--lua-count-script",
+        default=f"{repo_root}/scripts/lua/syscall_count.lua",
+    )
+    p.add_argument(
+        "--lua-selective-script",
+        default=f"{repo_root}/scripts/lua/bench_selective.lua",
+    )
+    p.add_argument(
+        "--latency-isolation-source",
+        default=f"{repo_root}/scripts/tests/latency_isolation.c",
+    )
+    p.add_argument(
+        "--latency-isolation-bin",
+        default=f"{build_dir}/latency_isolation",
+    )
+    p.add_argument("--nodrop-monitor-dir", default="/tmp/nodrop")
+    p.add_argument("--workload-sec", type=int, default=6)
+    p.add_argument("--smoke-workload-sec", type=int, default=2)
+    p.add_argument("--producer-workers", type=int, default=4)
+    p.add_argument("--producer-block-size", default="4096")
+    p.add_argument("--producer-block-count", default="1")
+    p.add_argument("--latency-samples", type=int, default=20000)
+    p.add_argument("--smoke-latency-samples", type=int, default=1000)
+    p.add_argument("--latency-interval-us", type=int, default=1000)
+    p.add_argument("--latency-cpu", type=int, default=1)
+    p.add_argument("--producer-cpu", type=int, default=0)
+    p.add_argument(
+        "--producer-error-every",
+        type=int,
+        default=0,
+        help="inject one intentional failing open per N producer loops (0 disables)",
+    )
+    p.add_argument("--nodrop-ready-timeout-sec", type=float, default=15.0)
+    p.add_argument("--nodrop-stop-timeout-sec", type=float, default=180.0)
+    p.add_argument("--allow-missing-cgroup-v2", action="store_true")
+    p.add_argument("--allow-existing-artifacts", action="store_true")
+    p.add_argument("--retain-raw-captures", action="store_true")
+    p.add_argument("--accepted-baseline", default="")
+    p.add_argument("--write-accepted-baseline", default="")
+    p.add_argument("--vm-name", default="")
+    p.add_argument("--host-environment", default="")
+    p.add_argument("--performance-vm-name", default="nodrop-perf-68")
+    p.add_argument("--min-performance-cpus", type=int, default=4)
+    p.add_argument("--min-performance-memory-gib", type=float, default=7.5)
+    p.add_argument("--source-commit", default="")
+    p.add_argument(
+        "--source-dirty",
+        choices=("0", "1"),
+        default="",
+        help="host source worktree dirty state; required when Guest copy has no .git",
+    )
+    p.add_argument("--cc", default=os.environ.get("CC", "cc"))
+    p.add_argument("--python-executable", default=sys.executable)
+    args = p.parse_args()
+    if args.repeats is None:
+        args.repeats = 10 if args.suite == "lua-overhead" else 1
+    if not args.io_producer:
+        args.io_producer = (
+            f"{build_dir}/scripts/tests/nodrop_io_bench"
+            if args.suite == "lua-overhead"
+            else legacy_io_default
+        )
+    return args
 
 
 def main() -> int:

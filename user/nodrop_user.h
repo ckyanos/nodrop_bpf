@@ -33,6 +33,8 @@ struct nod_runtime_config {
 	const char *nodrop_bpf_ioctl_path;
 	const char *lua_path;
 	uint64_t lua_mtime_ns;
+	const char *run_id;
+	const char *completion_receipt_path;
 };
 
 struct nod_runtime_stats {

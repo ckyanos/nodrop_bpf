@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-NoDrop BPF provides lossless Linux system-event capture through an eBPF-to-kernel-module pipeline and writes per-thread file output. An optional Lua layer produces structured analysis results, while optional Falco and Prometheus integrations connect the capture path to detection and dashboards.
+NoDrop BPF provides lossless Linux system-event capture through an eBPF-to-kernel-module pipeline and writes per-thread file output. An optional Lua layer produces structured analysis results, while optional Falco, aggregation, Prometheus, and Grafana integrations connect the capture path to detection and dashboards.
 
 ## Start Here
 
@@ -11,7 +11,7 @@ NoDrop BPF provides lossless Linux system-event capture through an eBPF-to-kerne
 - [Architecture](architecture.md): understand the data path and ownership model.
 - [Lua Policies](lua-policies.md): run bundled policies and consume analysis JSONL.
 - [Falco Integration](falco-integration.md): send raw events to Falco through the fixed FIFO bridge.
-- [Observability](observability.md): expose metrics through Prometheus and Grafana.
+- [Observability](observability.md): expose capture health and aggregated Lua analysis through Prometheus and Grafana.
 - [Troubleshooting](troubleshooting.md): diagnose common load, capture, Lua, and integration problems.
 
 ## Project at a Glance
@@ -24,6 +24,7 @@ syscall tracepoints
   -> same-thread monitor
   -> /tmp/nodrop/*.buf
        + optional Lua analysis JSONL
+         -> optional read-only thread/process/global aggregation
        + optional non-blocking Falco FIFO
 ```
 
@@ -35,10 +36,14 @@ The primary path does not use a centralized event buffer. Event meaning and para
 | --- | --- |
 | `/tmp/nodrop/*.buf` | Default formatted capture output |
 | `/tmp/nodrop/*.analysis.jsonl` | Per-thread Lua analysis results |
+| `/tmp/nodrop_bpf/analysis.snapshot.json` | Atomic optional thread/process/global analysis snapshot |
 | `/tmp/nodrop.fifo` | Fixed non-blocking raw-event bridge for Falco |
 | `nodrop_bpf status --json` | Capture and Lua health status |
 | `http://localhost:9108/metrics` | Optional Prometheus exporter endpoint |
+| `http://localhost:9109/api/v1/snapshot` | Optional analysis sidecar API |
+
+For a self-contained demonstration, `make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 ALLOW_MODULE_RELOAD=1` runs the deterministic workload and Analysis dashboard acceptance in a disposable Guest. Success requires live analysis results, healthy Lua and sidecar state, zero drops, and zero invariant failures.
 
 For source builds, testing, and subsystem changes, see the [Developer Guide](../developer/README.md).
 
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->

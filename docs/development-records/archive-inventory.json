@@ -1404,8 +1404,20 @@
       "record_id": "DR-20260713-001-development-workflow-closure"
     },
     {
+      "path": "docs/decisions/0004-userspace-aggregation-of-lua-results.md",
+      "record_id": "DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo"
+    },
+    {
       "path": "docs/decisions/README.md",
       "record_id": "DR-20260713-012-bilingual-documentation-structure-reorganization"
+    },
+    {
+      "path": "docs/developer/analysis-aggregation.md",
+      "record_id": "DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo"
+    },
+    {
+      "path": "docs/developer/analysis-aggregation.zh-CN.md",
+      "record_id": "DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo"
     },
     {
       "path": "docs/developer/README.md",

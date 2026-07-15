@@ -5,10 +5,26 @@
 #include <linux/limits.h>
 #include <linux/signal.h>
 #include <linux/hashtable.h>
+#include <linux/refcount.h>
+#include <linux/spinlock.h>
 #include <linux/types.h>
+#include <linux/workqueue.h>
 
 #include "events.h"
 #include "common.h"
+
+struct cred;
+struct file;
+struct inode;
+
+struct nod_user_mapping {
+	unsigned long addr;
+	unsigned long len;
+	unsigned long cookie_pgoff;
+	unsigned long cookie_pages;
+	struct inode *inode;
+	bool registered;
+};
 
 enum nod_proc_status {
     NOD_UNKNOWN = 0,
@@ -33,17 +49,16 @@ struct nod_proc_security {
 	unsigned long child_tid;
 	unsigned int seccomp_mode;
 	sigset_t sigset;
-	kernel_cap_t cap_permitted;
-	kernel_cap_t cap_effective;
-	struct path root_path;
-	struct rlimit rlim[RLIM_NLIMITS];
+	const struct cred *old_cred;
 };
 
 struct nod_proc_info {
 	struct hlist_node rcu;
 	struct list_head daemon_node;
 	struct rcu_head rcu_head;
+	refcount_t refs;
 	pid_t pid;
+	struct task_struct *task;
 	struct mm_struct *mm;
 	struct nod_buffer buffer;
 	int ioctl_fd;
@@ -52,10 +67,24 @@ struct nod_proc_info {
 	uint64_t entry_addr;
 	uint64_t stack_addr;
 	uint64_t stack_info_addr;
+	unsigned long monitor_image_addr;
+	unsigned long monitor_image_len;
+	unsigned long monitor_interp_addr;
+	unsigned long monitor_interp_len;
 	unsigned long monitor_stack_addr;
 	unsigned long monitor_stack_len;
+	struct work_struct monitor_cleanup_work;
+	struct work_struct storage_free_work;
+	bool monitor_cleanup_mm_held;
+	bool monitor_module_ref_held;
+	bool retired;
+	struct nod_user_mapping buffer_mapping;
+	struct nod_user_mapping buffer_info_mapping;
+	struct file *active_ioctl_file;
 	struct callback_head monitor_work;
 	bool monitor_work_queued;
+	bool monitor_work_ref_held;
+	bool mm_refresh_pending;
 	unsigned long bpf_flush_flags;
 	enum nod_proc_status status;
 	struct nod_proc_context ctx;

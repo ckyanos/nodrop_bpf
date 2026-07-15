@@ -8,6 +8,7 @@ TARGET_UID="${TARGET_UID:-1000}"
 DURATION_SEC="${DURATION_SEC:-12}"
 NODROP_BPF_MAINTENANCE_WINDOW="${NODROP_BPF_MAINTENANCE_WINDOW:-0}"
 PROMETHEUS_URL="${PROMETHEUS_URL:-http://localhost:9090}"
+ANALYSIS_URL="${ANALYSIS_URL:-http://localhost:9109}"
 PREREQ_STATE_FILE="${PREREQ_STATE_FILE:-/run/nodrop-bpf-observability-prereqs.state}"
 module_loaded_before=0
 stack_started=0
@@ -150,6 +151,54 @@ print(f"OK: Prometheus runtime sample seen={seen:g} emitted={emitted:g} dropped=
 PY
 }
 
+require_analysis_runtime_sample() {
+  local analysis_list="$1"
+  sleep 2
+  python3 - "$ANALYSIS_URL" "$analysis_list" <<'PY'
+import json
+import sys
+import urllib.request
+from pathlib import Path
+
+base = sys.argv[1].rstrip("/")
+analysis_list = Path(sys.argv[2])
+files = [Path(line) for line in analysis_list.read_text().splitlines() if line]
+if len(files) < 3:
+    raise SystemExit(f"FAIL: showcase runtime expected at least 3 per-thread files, saw {len(files)}")
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with opener.open(base + "/healthz", timeout=5) as response:
+    health = json.load(response)
+with opener.open(base + "/api/v1/snapshot", timeout=5) as response:
+    snapshot = json.load(response)
+with opener.open(base + "/metrics", timeout=5) as response:
+    metrics = response.read().decode("utf-8")
+
+if health.get("status") != "healthy" or snapshot.get("status") != "healthy":
+    raise SystemExit(f"FAIL: analysis sidecar is not healthy: health={health} reasons={snapshot.get('reasons')}")
+threads = snapshot.get("threads", [])
+processes = snapshot.get("processes", [])
+global_view = snapshot.get("global", {})
+if len(threads) < 3 or len(processes) != 1:
+    raise SystemExit(f"FAIL: unexpected aggregation dimensions threads={len(threads)} processes={len(processes)}")
+thread_events = sum(int(row.get("events", 0)) for row in threads)
+process_events = sum(int(row.get("events", 0)) for row in processes)
+global_events = int(global_view.get("events", 0))
+if global_events <= 0 or thread_events != process_events or process_events != global_events:
+    raise SystemExit(
+        f"FAIL: aggregation conservation mismatch thread={thread_events} process={process_events} global={global_events}"
+    )
+if int(global_view.get("errors", 0)) <= 0:
+    raise SystemExit("FAIL: showcase runtime produced no error-rate evidence")
+if "nodrop_analysis_window_events" not in metrics or "scope=\"thread\"" in metrics:
+    raise SystemExit("FAIL: analysis Prometheus metrics are missing or expose thread labels")
+print(
+    "OK: real showcase aggregation "
+    f"files={len(files)} threads={len(threads)} processes={len(processes)} "
+    f"events={global_events} errors={global_view.get('errors')}"
+)
+PY
+}
+
 cd "${ROOT_DIR}"
 
 [[ "$(id -u)" -eq 0 ]] || fail "run as root; runtime acceptance loads/starts NoDrop BPF"
@@ -182,6 +231,10 @@ fi
 [[ -s /sys/kernel/btf/nodrop_bpf ]] || fail "/sys/kernel/btf/nodrop_bpf is missing or empty after load"
 scripts/tests/nodrop_bpf_kfunc_selfcheck.sh
 
+observability/run_analysis_acceptance.sh
+mkdir -p /tmp/nodrop /tmp/nodrop_bpf
+chmod 1777 /tmp/nodrop
+find /tmp/nodrop -maxdepth 1 -type f -name '*.analysis.jsonl' -delete
 stack_started=1
 docker compose -f observability/docker-compose.yml up -d
 observability/check_observability_demo.sh
@@ -200,6 +253,13 @@ smoke_output="$(
   DURATION_SEC="${DURATION_SEC}" \
   TIMEOUT_SEC="$((DURATION_SEC + 8))" \
   TARGET_HOLD_AFTER_WRITE_SEC=10 \
+  LUA_TARGET_STOP_TIMEOUT_SEC=30 \
+  LUA_POLICY="${ROOT_DIR}/scripts/lua/showcase.lua" \
+  LUA_REQUIRE_ANALYSIS=1 \
+  LUA_THREADS=1 \
+  LUA_RATE_EVENTS=1100 \
+  LUA_ERROR_EVENT=1 \
+  LUA_ALLOW_NOISY=1 \
   NODROP_BPF_ALLOW_MODULE_RELOAD=0 \
   scripts/tests/nodrop_bpf_strict_helloworld_buf_smoke.sh
 )"
@@ -207,7 +267,15 @@ printf '%s\n' "${smoke_output}"
 
 nodrop_log="$(printf '%s\n' "${smoke_output}" | sed -n 's/^nodrop_log=//p' | tail -n1)"
 [[ -n "${nodrop_log}" && -f "${nodrop_log}" ]] || fail "strict smoke did not report a readable nodrop_log"
+analysis_list="$(printf '%s\n' "${smoke_output}" | sed -n 's/^lua_analysis_list=//p' | tail -n1)"
+[[ -n "${analysis_list}" && -f "${analysis_list}" ]] || fail "showcase smoke did not report a readable analysis list"
 parse_final_stats "${nodrop_log}"
+python3 scripts/tests/check_lua_analysis.py \
+  --files-from "${analysis_list}" \
+  --policy-check showcase \
+  --expect-type syscall_window \
+  --min-tids 3
+require_analysis_runtime_sample "${analysis_list}"
 require_prometheus_runtime_sample
 
 after_json="$(nodrop_bpf status --json || true)"

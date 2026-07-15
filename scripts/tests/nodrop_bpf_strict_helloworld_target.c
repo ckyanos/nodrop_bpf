@@ -114,6 +114,9 @@ int main(void)
 			close(missing);
 			_exit(1);
 		}
+		if(close(-1) >= 0) {
+			_exit(1);
+		}
 	}
 	if(devnull >= 0) {
 		close(devnull);

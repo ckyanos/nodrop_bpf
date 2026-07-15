@@ -10,9 +10,8 @@
 #include "common.h"
 #include "lua_field.h"
 #include "lua_health.h"
+#include "output_path.h"
 #include "parser.h"
-
-#define NODROP_FALCO_FIFO_PATH "/tmp/nodrop.fifo"
 
 static struct nod_field_desc g_fields[NOD_MAX_FIELDS];
 static int g_nr_fields;
@@ -264,7 +263,7 @@ static int lua_evt_emit_json(lua_State *L)
         lua_pushboolean(L, 0);
         return 1;
     }
-    fd = open(NODROP_FALCO_FIFO_PATH, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    fd = nod_output_open_falco_fifo();
     if (fd < 0) {
         lua_pushboolean(L, 0);
         return 1;

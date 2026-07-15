@@ -79,6 +79,7 @@ static __always_inline void nod_bpf_cleanup_current_tid_state(void)
 {
 	uint32_t tid = nod_bpf_tid();
 
+	bpf_map_delete_elem(&nodrop_bpf_armed_tids, &tid);
 	bpf_map_delete_elem(&inflight_open, &tid);
 	bpf_map_delete_elem(&inflight_rw, &tid);
 	bpf_map_delete_elem(&inflight_exec, &tid);
@@ -86,7 +87,7 @@ static __always_inline void nod_bpf_cleanup_current_tid_state(void)
 	bpf_map_delete_elem(&inflight_net, &tid);
 }
 
-static __always_inline bool nod_bpf_should_trace_current(void)
+static __always_inline bool nod_bpf_should_trace_current_stable(void)
 {
 	if(nod_bpf_target_pid_enabled() && nod_bpf_pid() != target_pid) {
 		return false;
@@ -96,15 +97,22 @@ static __always_inline bool nod_bpf_should_trace_current(void)
 		return false;
 	}
 
-	if(nod_bpf_target_uid_enabled() && nod_bpf_uid() != target_uid) {
-		return false;
-	}
-
 	if(nod_bpf_target_comm_enabled() && !nod_bpf_current_comm_matches_target()) {
 		return false;
 	}
 
 	return true;
+}
+
+static __always_inline bool nod_bpf_should_trace_current_uid(void)
+{
+	return !nod_bpf_target_uid_enabled() || nod_bpf_uid() == target_uid;
+}
+
+static __always_inline bool nod_bpf_should_trace_current(void)
+{
+	return nod_bpf_should_trace_current_stable() &&
+	       nod_bpf_should_trace_current_uid();
 }
 
 static __always_inline struct nod_bpf_stats *nod_bpf_get_stats(void)

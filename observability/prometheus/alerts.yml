@@ -45,3 +45,21 @@ groups:
         annotations:
           summary: NoDrop BPF has no incoming events
           description: NoDrop BPF is enabled but no events were seen for five minutes.
+
+      - alert: NoDropAnalysisDegraded
+        expr: nodrop_analysis_degraded != 0
+        for: 30s
+        labels:
+          severity: warning
+        annotations:
+          summary: NoDrop analysis aggregation is degraded
+          description: The read-only analysis sidecar reported malformed or duplicate input, unavailable metadata, or an explicit aggregation limit violation.
+
+      - alert: NoDropAnalysisHighRateDetected
+        expr: max(nodrop_analysis_scope_recent_high_rate) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: NoDrop high syscall rate detected
+          description: A global or process-level one-second syscall window within the fresh recent-window horizon crossed the configured high-rate threshold.

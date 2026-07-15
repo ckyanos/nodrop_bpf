@@ -39,6 +39,8 @@ required=(
 	scripts/tests/test_development_workflow.py
 	scripts/tests/test_markdown_links.py
 	scripts/lab/run-vm.sh
+	scripts/lab/benchmark-host-cpu-shield.py
+	scripts/lab/benchmark-host-cpu-shield.sh
 	scripts/lab/guest-guard.sh
 	.codex/hooks/hooks.json
 	.github/workflows/checks.yml
@@ -70,6 +72,10 @@ done < <(
 
 [[ "$(stat -c '%a' scripts/dev/development_record.py)" == 755 ]] || {
 	echo "development_record.py must be executable" >&2
+	exit 1
+}
+[[ "$(stat -c '%a' scripts/lab/benchmark-host-cpu-shield.py)" == 755 ]] || {
+	echo "benchmark-host-cpu-shield.py must be executable" >&2
 	exit 1
 }
 [[ "$(stat -c '%a' scripts/tests/test_development_workflow.py)" == 644 ]] || {
@@ -145,7 +151,9 @@ python3 -m unittest discover -s scripts/tests -p 'test_markdown_links.py'
 python3 -m unittest discover -s scripts/tests -p 'test_development_workflow.py'
 
 make -n dev-start dev-resume dev-check dev-finalize workflow-heartbeat hooks-install hooks-test history-audit \
-	vm-build smoke lua-smoke falco-smoke demo-runtime bench-smoke >/dev/null
+	vm-build smoke lua-smoke falco-smoke demo-runtime demo-showcase monitor-mt-smoke \
+	watermark-smoke raw-output-failure-smoke armed-stop-smoke bench-smoke \
+	lua-bench-smoke lua-bench >/dev/null
 make -n bootstrap | rg -q 'scripts/dev/install-hooks.sh'
 ./scripts/lab/guest-guard.sh >/dev/null 2>&1 && {
 	echo "guest guard unexpectedly allowed execution on the physical host" >&2

@@ -31,8 +31,87 @@
 #define NOD_DEFAULT_TARGET_UID 1000U
 #define NOD_DEFAULT_THREAD_RING_SIZE_MB (NOD_BPF_THREAD_RINGBUF_BYTES >> 20)
 #define NOD_MAX_THREAD_RING_SIZE_MB 1024U
+#define NOD_TEARDOWN_RETRY_USEC 100000
 
 static volatile sig_atomic_t g_stop;
+
+enum nod_teardown_phase {
+	NOD_TEARDOWN_QUIESCE_INGRESS = 0,
+	NOD_TEARDOWN_STOP_RECORDING,
+	NOD_TEARDOWN_THREADLET_EVIDENCE,
+	NOD_TEARDOWN_EBPF_EVIDENCE,
+	NOD_TEARDOWN_DISABLE_RUNTIME,
+	NOD_TEARDOWN_COMPLETION_RECEIPT,
+	NOD_TEARDOWN_COMPLETE,
+};
+
+struct nod_teardown_state {
+	enum nod_teardown_phase phase;
+	struct nod_runtime_stats ebpf;
+	struct nodrop_bpf_status threadlet;
+	struct nodrop_bpf_status disabled;
+	struct timespec next_log;
+	bool have_log_deadline;
+};
+
+static const char *teardown_phase_label(enum nod_teardown_phase phase)
+{
+	switch(phase) {
+	case NOD_TEARDOWN_QUIESCE_INGRESS:
+		return "quiesce-ingress";
+	case NOD_TEARDOWN_STOP_RECORDING:
+		return "stop-recording";
+	case NOD_TEARDOWN_THREADLET_EVIDENCE:
+		return "threadlet-evidence";
+	case NOD_TEARDOWN_EBPF_EVIDENCE:
+		return "ebpf-evidence";
+	case NOD_TEARDOWN_DISABLE_RUNTIME:
+		return "disable-runtime";
+	case NOD_TEARDOWN_COMPLETION_RECEIPT:
+		return "completion-receipt";
+	case NOD_TEARDOWN_COMPLETE:
+		return "complete";
+	}
+	return "unknown";
+}
+
+static void log_teardown_retry(struct nod_teardown_state *state, int rc)
+{
+	struct timespec now = {};
+	bool due = true;
+
+	if(clock_gettime(CLOCK_MONOTONIC, &now) == 0 && state->have_log_deadline) {
+		due = now.tv_sec > state->next_log.tv_sec ||
+		      (now.tv_sec == state->next_log.tv_sec &&
+		       now.tv_nsec >= state->next_log.tv_nsec);
+	}
+	if(!due) {
+		return;
+	}
+	fprintf(stderr, "nodrop-bpf-teardown phase=%s retry error=%d (%s)\n",
+		teardown_phase_label(state->phase), rc,
+		strerror(rc < 0 ? -rc : rc));
+	if(clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
+		state->next_log = now;
+		state->next_log.tv_sec++;
+		state->have_log_deadline = true;
+	}
+}
+
+static bool valid_completion_run_id(const char *run_id)
+{
+	const unsigned char *cursor = (const unsigned char *)run_id;
+
+	if(!run_id || run_id[0] == '\0' || strlen(run_id) > 255) {
+		return false;
+	}
+	for(; *cursor; ++cursor) {
+		if(*cursor < 0x21 || *cursor == 0x7f || *cursor == '=') {
+			return false;
+		}
+	}
+	return true;
+}
 
 static bool nod_prog_is_tail_filler(const char *name)
 {
@@ -309,6 +388,7 @@ int main(int argc, char **argv)
 	struct timespec started_at = {};
 	struct timespec last_stats_at = {};
 	char lua_path[PATH_MAX] = {};
+	bool runtime_enabled = false;
 	int err = 0;
 
 	runtime.data_snaplen = parse_env_u32("NODROP_DATA_SNAPLEN", NOD_BPF_DEFAULT_DATA_SNAPLEN);
@@ -321,6 +401,22 @@ int main(int argc, char **argv)
 	runtime.nodrop_bpf_ioctl_path = getenv("NODROP_BPF_IOCTL");
 	if(!runtime.nodrop_bpf_ioctl_path || runtime.nodrop_bpf_ioctl_path[0] == '\0') {
 		runtime.nodrop_bpf_ioctl_path = NODROP_BPF_IOCTL_PATH;
+	}
+	runtime.run_id = getenv("NODROP_RUN_ID");
+	if(runtime.run_id && runtime.run_id[0] == '\0') {
+		runtime.run_id = NULL;
+	}
+	runtime.completion_receipt_path = getenv("NODROP_COMPLETION_RECEIPT");
+	if(runtime.completion_receipt_path && runtime.completion_receipt_path[0] == '\0') {
+		runtime.completion_receipt_path = NULL;
+	}
+	if((runtime.run_id == NULL) != (runtime.completion_receipt_path == NULL) ||
+	   (runtime.run_id && !valid_completion_run_id(runtime.run_id)) ||
+	   (runtime.completion_receipt_path &&
+	    strlen(runtime.completion_receipt_path) >= PATH_MAX)) {
+		fprintf(stderr,
+			"NODROP_RUN_ID and NODROP_COMPLETION_RECEIPT must be a valid non-empty pair\n");
+		return 2;
 	}
 
 	for(int i = 1; i < argc; ++i) {
@@ -491,6 +587,7 @@ int main(int argc, char **argv)
 	if(err) {
 		goto cleanup;
 	}
+	runtime_enabled = true;
 
 	err = nodrop_bpf__attach(skel);
 	if(err) {
@@ -499,6 +596,10 @@ int main(int argc, char **argv)
 	}
 
 	err = start_nodrop_bpf_threadlet_recording();
+	if(err) {
+		goto cleanup;
+	}
+	err = open_nodrop_bpf_admission(skel);
 	if(err) {
 		goto cleanup;
 	}
@@ -524,7 +625,7 @@ int main(int argc, char **argv)
 
 		if(runtime.stats_interval_sec > 0 &&
 		   stats_interval_reached(runtime.stats_interval_sec, &last_stats_at, &last_stats_at)) {
-			report_runtime_stats(skel, runtime.stats_file_path, "nodrop");
+			(void)report_runtime_stats(skel, runtime.stats_file_path, "nodrop", NULL);
 		}
 		if(elapsed_reached(runtime.duration_sec, &started_at)) {
 			fprintf(stderr, "duration reached (%u sec), stopping\n", runtime.duration_sec);
@@ -533,10 +634,56 @@ int main(int argc, char **argv)
 		}
 	}
 
-	report_runtime_stats(skel, runtime.stats_file_path, "nodrop-final");
-
 cleanup:
-	stop_nodrop_bpf_threadlet_runtime();
+	if(runtime_enabled) {
+		struct nod_teardown_state teardown = {};
+
+		while(teardown.phase != NOD_TEARDOWN_COMPLETE) {
+			int cleanup_rc = 0;
+
+			switch(teardown.phase) {
+			case NOD_TEARDOWN_QUIESCE_INGRESS:
+				cleanup_rc = quiesce_nodrop_bpf_ingress(skel);
+				break;
+			case NOD_TEARDOWN_STOP_RECORDING:
+				cleanup_rc = stop_nodrop_bpf_threadlet_recording();
+				break;
+			case NOD_TEARDOWN_THREADLET_EVIDENCE:
+				cleanup_rc = report_nodrop_bpf_threadlet_final_status(
+					&teardown.threadlet);
+				break;
+			case NOD_TEARDOWN_EBPF_EVIDENCE:
+				cleanup_rc = report_runtime_stats(
+					skel, runtime.stats_file_path, "nodrop-final",
+					&teardown.ebpf);
+				break;
+			case NOD_TEARDOWN_DISABLE_RUNTIME:
+				cleanup_rc = disable_nodrop_bpf_threadlet_runtime(
+					&teardown.disabled);
+				break;
+			case NOD_TEARDOWN_COMPLETION_RECEIPT:
+				if(runtime.completion_receipt_path) {
+					cleanup_rc = write_completion_receipt(
+						runtime.completion_receipt_path,
+						runtime.run_id,
+						&teardown.ebpf,
+						&teardown.threadlet,
+						&teardown.disabled);
+				}
+				break;
+			case NOD_TEARDOWN_COMPLETE:
+				break;
+			}
+			if(cleanup_rc == 0) {
+				teardown.phase++;
+				teardown.have_log_deadline = false;
+				continue;
+			}
+			log_teardown_retry(&teardown, cleanup_rc);
+			usleep(NOD_TEARDOWN_RETRY_USEC);
+		}
+		runtime_enabled = false;
+	}
 	nodrop_bpf__destroy(skel);
 	return err < 0 ? -err : 0;
 }

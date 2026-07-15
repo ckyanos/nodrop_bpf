@@ -10,3 +10,8 @@ scrape_configs:
     static_configs:
       - targets:
           - nodrop-bpf-exporter:9108
+
+  - job_name: nodrop-analysis
+    static_configs:
+      - targets:
+          - nodrop-bpf-analysis:9109

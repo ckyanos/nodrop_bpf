@@ -13,7 +13,7 @@ sudo nodrop_bpf start --mode global \
   --script /usr/lib/nodrop_bpf/lua/syscall_count.lua
 ```
 
-`--lua` 保留为兼容别名。每个被跟踪线程都拥有独立的 Lua VM、策略状态、结果文件和健康计数器；结果不会跨线程聚合。
+`--lua` 保留为兼容别名。每个被跟踪线程都拥有独立的 Lua VM、策略状态、结果文件和健康计数器。即使可选的下游 sidecar 派生了 process 和 global 视图，策略本身仍保持每线程状态。
 
 ## 内置策略
 
@@ -22,8 +22,9 @@ sudo nodrop_bpf start --mode global \
 | `syscall_count.lua` | 统计 syscall 总数和不同 syscall 数，并生成确定性的 Top 10；count 相同时按 syscall 名称排序 | `syscall_summary`、`syscall_count` |
 | `error_rate.lua` | 使用 `res < 0` 计算全局和每 syscall 错误率；rate 范围为 0 到 1 | `error_rate_summary`、`error_rate` |
 | `high_rate_detector.lua` | 在固定的一秒事件时间窗口中，检测每秒达到或超过 1000 次的 syscall | `high_rate_alert` |
+| `showcase.lua` | 生成完整的每线程、每 syscall 一秒事实，用于精确的下游 Top N、错误率和高频聚合 | `syscall_window` |
 
-由于状态是每线程的，一个 Top 10 或速率告警只描述一个被跟踪线程。跨线程聚合应在消费或可视化层完成。
+由于状态是每线程的，前三个策略生成的 Top 10 或速率告警只描述一个被跟踪线程。`showcase.lua` 不共享状态；它生成足够的事实，供只读用户态聚合器之后合并。
 
 ## 策略生命周期与 API
 
@@ -60,13 +61,21 @@ local ok, err = output.emit("result_type", {
 /tmp/nodrop/<tid>-<start_us>.analysis.jsonl
 ```
 
-每行使用 `nodrop.lua.result/v1` envelope：
+新结果使用 `nodrop.lua.result/v2` envelope：
 
 ```json
-{"schema":"nodrop.lua.result/v1","policy":"syscall_count.lua","type":"syscall_summary","timestamp_ns":"1234567890","tid":1234,"fields":{"total":120,"distinct":8,"top_n":10}}
+{"schema":"nodrop.lua.result/v2","policy":"showcase.lua","type":"syscall_window","timestamp_ns":"1234567890","capture_generation":"42","tgid":1200,"process_start_ticks":"987654","tid":1234,"thread_start_us":"1234567","fields":{"window_start_ns":"1000000000","window_end_ns":"2000000000","syscall":"write","events":600,"result_events":600,"errors":2}}
 ```
 
-Envelope 包含 `schema`、策略 basename、结果 `type`、十进制字符串 `timestamp_ns`、数值 `tid` 和 `fields`。结果最多允许 32 个扁平字段。值只能是有限数值、布尔或字符串；不接受嵌套 table。结果类型和 key 最多 64 bytes，字符串最多 512 bytes，完整单行最多 4096 bytes。策略不能选择输出路径。
+Envelope 在已有 schema、policy、type、timestamp、TID 和 fields 基础上，增加 capture generation、进程身份和线程实例身份。`process_start_ticks="0"` 表示无法读取进程身份；采集继续，但精确进程聚合会标记为 degraded。Validator 和 sidecar 仍可读取版本 1 记录，但无法为其提供可靠的进程或 generation 分组。
+
+结果最多仍允许 32 个扁平字段。值只能是有限数值、布尔或字符串；不接受嵌套 table。结果类型和 key 最多 64 bytes，字符串最多 512 bytes，完整单行最多 4096 bytes。策略不能选择输出路径。
+
+## 下游聚合
+
+可选 analysis sidecar 读取 JSONL，但不会修改文件或采集状态。它提供原子 thread/process/global snapshot 和有界的 Prometheus metrics。`showcase.lua` 使用固定的一秒事件时间窗口；Top N 按事件数和 syscall 名称排序，错误率只使用具有结果的事件，默认高频阈值为每秒 1000 个事件。
+
+完整 thread 明细可通过 JSON snapshot 获取。Prometheus 会有意限制 process series，并且不导出 TID 标签。
 
 ## 沙箱
 
@@ -84,4 +93,4 @@ Lua 健康状态包括 `disabled`、`pending`、`ready`、`degraded` 或 `failed
 
 Lua 失败只会改变 Lua 健康状态。核心采集、`.buf` 输出和宿主上下文恢复仍沿正常链路继续。
 
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->

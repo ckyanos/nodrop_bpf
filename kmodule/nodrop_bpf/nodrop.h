@@ -86,12 +86,12 @@ void runtime_set_invariant_violation(bool violated);
 // trace.c
 int trace_start(void);
 int trace_prepare_start(void);
-void trace_stop(void);
+int trace_stop(void);
 void trace_flush_all(void);
 
 // exit_hook.c
 int exit_hook_start(void);
-void exit_hook_stop(void);
+int exit_hook_stop(void);
 
 // kfunc.c
 int kfunc_register(void);
@@ -102,6 +102,7 @@ int nod_bpf_event_append_param(u16 idx, u16 param_type,
 int nod_bpf_event_append_scalar(u16 idx, s64 value);
 int nod_bpf_event_commit(void);
 int nod_bpf_event_abort(u32 reason);
+int nod_bpf_monitor_internal(void);
 
 // threadlet.c
 #define THREADLET_RAW_MAX_EVENT_SIZE 4096U
@@ -113,9 +114,11 @@ struct threadlet_raw_submit {
 };
 
 int threadlet_init(void);
+void threadlet_proc_destroy(void);
 void threadlet_destroy(void);
 int threadlet_start(void);
-void threadlet_stop(void);
+int threadlet_stop(void);
+int threadlet_quiesce(void);
 int threadlet_seed_current(void);
 int threadlet_prepare_current(struct pt_regs *regs);
 void threadlet_release_task(struct task_struct *task);
@@ -126,9 +129,13 @@ int threadlet_event_append_param(u16 idx, u16 param_type,
 int threadlet_event_append_scalar(u16 idx, s64 value);
 int threadlet_event_commit(void);
 int threadlet_event_abort(u32 reason);
+bool threadlet_current_is_monitor_internal(void);
 bool threadlet_needs_flush_current(void);
 int threadlet_flush_current(struct pt_regs *regs);
 int threadlet_force_exit_flush_current(struct pt_regs *regs);
+bool threadlet_prepare_exit_hook(void);
+void threadlet_restore_exit_security_current(void);
+int threadlet_wait_active_monitors(unsigned int timeout_ms);
 void threadlet_reset_lua_status(nodrop_bpf_u64 generation,
 				bool policy_enabled, bool reset_threads);
 void threadlet_query_lua_status(struct nodrop_bpf_lua_status *status,
@@ -137,7 +144,7 @@ void threadlet_query_lua_status(struct nodrop_bpf_lua_status *status,
 // privil.c
 unsigned int nod_get_seccomp(void);
 void nod_prepare_context(struct nod_proc_info *p, struct pt_regs *regs);
-void nod_prepare_security(struct nod_proc_info *p);
+int nod_prepare_security(struct nod_proc_info *p);
 void nod_restore_context(struct nod_proc_info *p, struct pt_regs *regs);
 void nod_restore_security(struct nod_proc_info *p);
 
@@ -145,19 +152,18 @@ void nod_restore_security(struct nod_proc_info *p);
 struct nod_proc_info * 
 nod_proc_acquire(enum nod_proc_status status, enum nod_proc_status *pre, 
 					int ioctl_fd, struct task_struct *task);
-enum nod_proc_status nod_proc_release(struct task_struct *task);
 void nod_init_procinfo(struct task_struct *task, struct nod_proc_info *p);
 int nod_copy_procinfo(struct task_struct *task, struct nod_proc_info *p);
 int nod_share_procinfo(struct task_struct *task, struct nod_proc_info *p);
 int nod_proc_check_mm(struct nod_proc_info *p, unsigned long addr, unsigned long length);
 unsigned long nod_proc_traverse(int (*func)(struct nod_proc_info *, unsigned long *, va_list), ...);
-void nod_free_procinfo(struct nod_proc_info *p);
 // loader.c
 int loader_init(void);
 void loader_destory(void);
 int nod_load_monitor(struct nod_proc_info *p);
 int nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs);
 int nod_mmap_check(unsigned long addr, unsigned long length);
+int nod_unmap_monitor_mappings(struct nod_proc_info *p);
 
 int init_buffer(struct nod_buffer *buffer);
 void free_buffer(struct nod_buffer *buffer);
@@ -169,7 +175,7 @@ void reset_buffer(struct nod_buffer *buffer, int flags);
 int elf_load_phdrs(struct elfhdr *elf_ex, struct file *elf_file, struct elf_phdr **elf_phdrs);
 int elf_load_shdrs(struct elfhdr *elf_ex, struct file *elf_file, struct elf_shdr **elf_shdrs);
 int elf_load_shstrtab(struct elfhdr *elf_ex, struct elf_shdr *elf_shdrs, struct file *elf_file, char **elf_shstrtab);
-unsigned long elf_load_binary(struct elfhdr *elf_ex, struct file *binary, uint64_t *map_addr, unsigned long no_base, struct elf_phdr *elf_phdrs);
+unsigned long elf_load_binary(struct elfhdr *elf_ex, struct file *binary, uint64_t *map_addr, unsigned long *map_len, unsigned long no_base, struct elf_phdr *elf_phdrs);
 unsigned long elf_load_binary_anon(struct elfhdr *elf_ex, struct file *binary, uint64_t *map_addr, unsigned long no_base, struct elf_phdr *elf_phdrs);
 void elf_reg_init(struct thread_struct *t, struct pt_regs *regs, const u16 ds);
 

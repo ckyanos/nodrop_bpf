@@ -1,0 +1,216 @@
+{
+  "annotations": {"list": []},
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 1,
+  "id": null,
+  "links": [],
+  "liveNow": false,
+  "panels": [
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}}, "overrides": []},
+      "gridPos": {"h": 4, "w": 4, "x": 0, "y": 0},
+      "id": 1,
+      "options": {"colorMode": "background", "graphOrientation": "auto", "justifyMode": "center", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"expr": "nodrop_bpf_up * nodrop_bpf_gate * nodrop_bpf_collector_alive * (nodrop_bpf_dropped_total == bool 0) * (nodrop_bpf_invariant_violation == bool 0)", "instant": true, "refId": "A"}],
+      "title": "Lossless Capture Contract",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}}, "overrides": []},
+      "gridPos": {"h": 4, "w": 4, "x": 4, "y": 0},
+      "id": 2,
+      "options": {"colorMode": "background", "graphOrientation": "auto", "justifyMode": "center", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"expr": "nodrop_bpf_lua_status_available * nodrop_bpf_lua_ready", "instant": true, "refId": "A"}],
+      "title": "Lua Status / Ready",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]}}, "overrides": []},
+      "gridPos": {"h": 4, "w": 4, "x": 8, "y": 0},
+      "id": 3,
+      "options": {"colorMode": "background", "graphOrientation": "auto", "justifyMode": "center", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"expr": "nodrop_analysis_up * nodrop_analysis_latest_window_fresh", "instant": true, "refId": "A"}],
+      "title": "Analysis Live / Fresh",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
+      "gridPos": {"h": 4, "w": 4, "x": 12, "y": 0},
+      "id": 4,
+      "options": {"colorMode": "background", "graphOrientation": "auto", "justifyMode": "center", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"expr": "nodrop_analysis_degraded", "instant": true, "refId": "A"}],
+      "title": "Analysis Degraded",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
+      "gridPos": {"h": 4, "w": 4, "x": 16, "y": 0},
+      "id": 5,
+      "options": {"colorMode": "background", "graphOrientation": "auto", "justifyMode": "center", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"expr": "nodrop_analysis_invalid_records", "instant": true, "refId": "A"}],
+      "title": "Invalid Result Lines",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "continuous-GrYlRd"}, "decimals": 0}, "overrides": []},
+      "gridPos": {"h": 4, "w": 4, "x": 20, "y": 0},
+      "id": 6,
+      "options": {"colorMode": "value", "graphOrientation": "auto", "justifyMode": "center", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"expr": "nodrop_bpf_lua_results_emitted_total", "instant": true, "refId": "A"}],
+      "title": "Lua Results Emitted",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "gridPos": {"h": 4, "w": 6, "x": 0, "y": 4},
+      "id": 7,
+      "options": {"colorMode": "value", "graphOrientation": "auto", "justifyMode": "center", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"expr": "nodrop_analysis_scope_window_events_per_second{scope=\"global\"}", "instant": true, "refId": "A"}],
+      "title": "Global Syscalls / Second",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
+      "gridPos": {"h": 4, "w": 6, "x": 6, "y": 4},
+      "id": 8,
+      "options": {"colorMode": "background", "graphOrientation": "auto", "justifyMode": "center", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"expr": "nodrop_analysis_scope_recent_high_rate{scope=\"global\"}", "instant": true, "refId": "A"}],
+      "title": "Global High-Rate Alert",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []},
+      "gridPos": {"h": 4, "w": 6, "x": 12, "y": 4},
+      "id": 9,
+      "options": {"colorMode": "value", "graphOrientation": "auto", "justifyMode": "center", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"expr": "nodrop_analysis_scope_window_error_rate{scope=\"global\"}", "instant": true, "refId": "A"}],
+      "title": "Global Error Rate",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
+      "gridPos": {"h": 4, "w": 6, "x": 18, "y": 4},
+      "id": 10,
+      "options": {"colorMode": "background", "graphOrientation": "auto", "justifyMode": "center", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"expr": "sum(nodrop_bpf_lua_load_errors_total) + sum(nodrop_bpf_lua_init_errors_total) + sum(nodrop_bpf_lua_runtime_errors_total) + sum(nodrop_bpf_lua_unknown_fields_total) + sum(nodrop_bpf_lua_result_errors_total)", "instant": true, "refId": "A"}],
+      "title": "Lua Analysis Errors",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "id": 11,
+      "options": {"footer": {"enablePagination": false, "fields": "", "reducer": ["sum"], "show": false}, "showHeader": true},
+      "targets": [{"expr": "topk(10, nodrop_analysis_window_events{scope=\"global\"})", "format": "table", "instant": true, "refId": "A"}],
+      "title": "Global Top 10 Syscalls",
+      "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true, "scope": true}, "renameByName": {"Value": "events"}}}],
+      "type": "table"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percentunit"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "id": 12,
+      "options": {"legend": {"calcs": [], "displayMode": "table", "placement": "right"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [{"expr": "nodrop_analysis_window_error_rate{scope=\"global\"}", "legendFormat": "{{syscall}}", "refId": "A"}],
+      "title": "Error Rate by Syscall",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+      "id": 13,
+      "options": {"legend": {"calcs": [], "displayMode": "table", "placement": "right"}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [{"expr": "nodrop_analysis_window_events_per_second{scope=\"global\"}", "legendFormat": "{{syscall}}", "refId": "A"}],
+      "title": "Global Syscall Rate",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+      "id": 14,
+      "options": {"footer": {"enablePagination": false, "fields": "", "reducer": ["sum"], "show": false}, "showHeader": true},
+      "targets": [{"expr": "topk(10, nodrop_analysis_window_events{scope=\"process\",process=~\"$process\"})", "format": "table", "instant": true, "refId": "A"}],
+      "title": "Selected Process Top Syscalls",
+      "transformations": [{"id": "organize", "options": {"excludeByName": {"Time": true, "scope": true}, "renameByName": {"Value": "events"}}}],
+      "type": "table"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 1}]}}, "overrides": []},
+      "gridPos": {"h": 5, "w": 8, "x": 0, "y": 24},
+      "id": 15,
+      "options": {"colorMode": "background", "graphOrientation": "auto", "justifyMode": "center", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"expr": "max(nodrop_analysis_scope_recent_high_rate{scope=\"process\",process=~\"$process\"})", "instant": true, "refId": "A"}],
+      "title": "Selected Process High-Rate Alert",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 8, "x": 8, "y": 24},
+      "id": 16,
+      "options": {"legend": {"calcs": [], "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single", "sort": "none"}},
+      "targets": [{"expr": "nodrop_analysis_threads", "legendFormat": "threads", "refId": "A"}, {"expr": "nodrop_analysis_processes", "legendFormat": "processes", "refId": "B"}, {"expr": "nodrop_analysis_syscalls", "legendFormat": "syscalls", "refId": "C"}],
+      "title": "Aggregation Cardinality",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "Prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 8, "x": 16, "y": 24},
+      "id": 17,
+      "options": {"legend": {"calcs": [], "displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "single", "sort": "none"}},
+      "targets": [{"expr": "nodrop_analysis_records_invalid_total", "legendFormat": "invalid", "refId": "A"}, {"expr": "nodrop_analysis_read_errors_total", "legendFormat": "read errors", "refId": "B"}, {"expr": "nodrop_analysis_snapshot_errors_total", "legendFormat": "snapshot errors", "refId": "C"}, {"expr": "nodrop_analysis_records_duplicate_total", "legendFormat": "duplicates", "refId": "D"}, {"expr": "nodrop_analysis_records_thread_limited_total + nodrop_analysis_records_process_limited_total + nodrop_analysis_records_syscall_limited_total + nodrop_analysis_records_fact_limited_total", "legendFormat": "bounded rejects", "refId": "E"}],
+      "title": "Analysis Error Evidence",
+      "type": "timeseries"
+    }
+  ],
+  "refresh": "5s",
+  "schemaVersion": 38,
+  "style": "dark",
+  "tags": ["nodrop-bpf", "lua", "analysis", "observability"],
+  "templating": {
+    "list": [
+      {
+        "allValue": ".*",
+        "current": {},
+        "datasource": {"type": "prometheus", "uid": "Prometheus"},
+        "definition": "label_values(nodrop_analysis_window_events{scope=\"process\"}, process)",
+        "hide": 0,
+        "includeAll": true,
+        "label": "Process",
+        "multi": false,
+        "name": "process",
+        "options": [],
+        "query": {"query": "label_values(nodrop_analysis_window_events{scope=\"process\"}, process)", "refId": "StandardVariableQuery"},
+        "refresh": 1,
+        "regex": "",
+        "skipUrlSync": false,
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "time": {"from": "now-15m", "to": "now"},
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "NoDrop BPF Analysis",
+  "uid": "nodrop-bpf-analysis",
+  "version": 1,
+  "weekStart": ""
+}

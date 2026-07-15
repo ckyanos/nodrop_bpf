@@ -1,3 +1,5 @@
+#define _GNU_SOURCE
+
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -7,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -21,6 +24,10 @@
 #define NODROP_BPF_DEFAULT_STATS_FILE "/tmp/nodrop_bpf/nodrop_bpf_stats.env"
 #define NODROP_BPF_DEFAULT_LOG_FILE "/tmp/nodrop_bpf/nodrop_bpf_collector.log"
 #define NODROP_BPF_DEFAULT_OUTPUT_DIR "/tmp/nodrop_bpf/user"
+#define NODROP_BPF_STOP_PENDING 75
+#define NODROP_BPF_COLLECTOR_IDENTITY_MISMATCH 76
+#define NODROP_BPF_RUN_ID_HEX_LEN 32
+#define NODROP_BPF_COMPLETION_SCHEMA "nodrop.collector.completion/v1"
 
 struct ctl_config {
 	uint32_t mode;
@@ -39,16 +46,71 @@ struct ctl_config {
 
 struct ctl_state_file {
 	pid_t collector_pid;
+	uint64_t collector_start_ticks;
 	uint32_t mode;
 	uint32_t target_pid;
 	uint32_t ring_size_mb;
+	char run_id[NODROP_BPF_RUN_ID_HEX_LEN + 1];
 	char target_comm[NODROP_BPF_COMM_LEN];
 	char stats_file[PATH_MAX];
+	char log_file[PATH_MAX];
+	char completion_receipt[PATH_MAX];
 	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
 	char nodrop_bin[PATH_MAX];
 	char output_dir[PATH_MAX];
 	char lua_path[NODROP_BPF_POLICY_PATH_MAX];
 };
+
+struct ctl_completion_receipt {
+	char schema[64];
+	char run_id[NODROP_BPF_RUN_ID_HEX_LEN + 1];
+	char status[16];
+	uint64_t ebpf_seen;
+	uint64_t ebpf_emitted;
+	uint64_t ebpf_dropped;
+	uint64_t ebpf_skipped;
+	uint64_t ebpf_filtered;
+	uint64_t ebpf_attach_fail;
+	uint64_t threadlet_seen;
+	uint64_t threadlet_emitted;
+	uint64_t threadlet_dropped;
+	uint64_t threadlet_skipped;
+	uint64_t threadlet_filtered;
+	uint64_t threadlet_active_threads;
+	uint64_t threadlet_invariant_violation;
+	uint64_t threadlet_flush_stop;
+	uint32_t enabled;
+	uint32_t runtime_state;
+	uint32_t nodrop_bpf_gate;
+	uint32_t active_threads;
+	uint64_t fields_seen;
+};
+
+enum ctl_receipt_field {
+	CTL_RECEIPT_SCHEMA = 1ULL << 0,
+	CTL_RECEIPT_RUN_ID = 1ULL << 1,
+	CTL_RECEIPT_STATUS = 1ULL << 2,
+	CTL_RECEIPT_EBPF_SEEN = 1ULL << 3,
+	CTL_RECEIPT_EBPF_EMITTED = 1ULL << 4,
+	CTL_RECEIPT_EBPF_DROPPED = 1ULL << 5,
+	CTL_RECEIPT_EBPF_SKIPPED = 1ULL << 6,
+	CTL_RECEIPT_EBPF_FILTERED = 1ULL << 7,
+	CTL_RECEIPT_EBPF_ATTACH_FAIL = 1ULL << 8,
+	CTL_RECEIPT_THREADLET_SEEN = 1ULL << 9,
+	CTL_RECEIPT_THREADLET_EMITTED = 1ULL << 10,
+	CTL_RECEIPT_THREADLET_DROPPED = 1ULL << 11,
+	CTL_RECEIPT_THREADLET_SKIPPED = 1ULL << 12,
+	CTL_RECEIPT_THREADLET_FILTERED = 1ULL << 13,
+	CTL_RECEIPT_THREADLET_ACTIVE = 1ULL << 14,
+	CTL_RECEIPT_THREADLET_INVARIANT = 1ULL << 15,
+	CTL_RECEIPT_ENABLED = 1ULL << 16,
+	CTL_RECEIPT_RUNTIME_STATE = 1ULL << 17,
+	CTL_RECEIPT_GATE = 1ULL << 18,
+	CTL_RECEIPT_ACTIVE = 1ULL << 19,
+	CTL_RECEIPT_THREADLET_FLUSH_STOP = 1ULL << 20,
+};
+
+#define CTL_RECEIPT_REQUIRED_FIELDS ((1ULL << 21) - 1ULL)
 
 struct ctl_stats_file {
 	uint64_t seen;
@@ -183,6 +245,101 @@ static bool pid_alive(pid_t pid)
 	return false;
 }
 
+static int generate_run_id(char *out, size_t out_sz)
+{
+	unsigned char random_bytes[NODROP_BPF_RUN_ID_HEX_LEN / 2];
+	ssize_t got;
+
+	if(!out || out_sz < NODROP_BPF_RUN_ID_HEX_LEN + 1) {
+		return -1;
+	}
+	got = getrandom(random_bytes, sizeof(random_bytes), 0);
+	if(got != (ssize_t)sizeof(random_bytes)) {
+		return -1;
+	}
+	for(size_t i = 0; i < sizeof(random_bytes); ++i) {
+		(void)snprintf(out + i * 2, out_sz - i * 2, "%02x", random_bytes[i]);
+	}
+	out[NODROP_BPF_RUN_ID_HEX_LEN] = '\0';
+	return 0;
+}
+
+static int read_process_identity(pid_t pid, uint64_t *start_ticks, char *state_out)
+{
+	char path[64];
+	char line[4096];
+	char *close_paren;
+	char *cursor;
+	char *save = NULL;
+	char *token;
+	FILE *fp;
+	unsigned int field = 3;
+
+	if(pid <= 0 || !start_ticks) {
+		return -EINVAL;
+	}
+	if(snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid) >= (int)sizeof(path)) {
+		return -ENAMETOOLONG;
+	}
+	fp = fopen(path, "r");
+	if(!fp) {
+		return errno == ENOENT ? -ESRCH : -errno;
+	}
+	if(!fgets(line, sizeof(line), fp)) {
+		int saved = errno ? errno : EIO;
+
+		fclose(fp);
+		return -saved;
+	}
+	fclose(fp);
+	close_paren = strrchr(line, ')');
+	if(!close_paren || close_paren[1] != ' ') {
+		return -EINVAL;
+	}
+	cursor = close_paren + 2;
+	for(token = strtok_r(cursor, " \n", &save); token;
+	    token = strtok_r(NULL, " \n", &save), ++field) {
+		if(field == 3 && state_out) {
+			*state_out = token[0];
+		}
+		if(field == 22) {
+			char *end = NULL;
+			unsigned long long parsed;
+
+			errno = 0;
+			parsed = strtoull(token, &end, 10);
+			if(errno != 0 || end == token || *end != '\0') {
+				return -EINVAL;
+			}
+			*start_ticks = (uint64_t)parsed;
+			return 0;
+		}
+	}
+	return -EINVAL;
+}
+
+static int collector_identity_state(pid_t pid, uint64_t expected_start_ticks)
+{
+	uint64_t actual_start_ticks = 0;
+	char state = '\0';
+	int rc;
+
+	if(pid <= 0 || expected_start_ticks == 0) {
+		return NODROP_BPF_COLLECTOR_IDENTITY_MISMATCH;
+	}
+	rc = read_process_identity(pid, &actual_start_ticks, &state);
+	if(rc == -ESRCH) {
+		return 0;
+	}
+	if(rc != 0) {
+		return NODROP_BPF_COLLECTOR_IDENTITY_MISMATCH;
+	}
+	if(actual_start_ticks != expected_start_ticks) {
+		return NODROP_BPF_COLLECTOR_IDENTITY_MISMATCH;
+	}
+	return state == 'Z' ? 0 : 1;
+}
+
 static void try_raise_memlock(void)
 {
 	struct rlimit rlim = {
@@ -195,6 +352,7 @@ static void try_raise_memlock(void)
 
 static int write_state_file(const char *path, const struct ctl_state_file *state)
 {
+	char tmp_path[PATH_MAX];
 	FILE *fp;
 
 	if(!path || !state) {
@@ -203,30 +361,43 @@ static int write_state_file(const char *path, const struct ctl_state_file *state
 	if(ensure_parent_dir(path) != 0) {
 		return -1;
 	}
+	if(snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%d", path, (int)getpid()) >=
+	   (int)sizeof(tmp_path)) {
+		return -1;
+	}
 
-	fp = fopen(path, "w");
+	fp = fopen(tmp_path, "w");
 	if(!fp) {
 		return -1;
 	}
 
 	fprintf(fp, "collector_pid=%d\n", (int)state->collector_pid);
+	fprintf(fp,
+		"collector_start_ticks=%llu\n",
+		(unsigned long long)state->collector_start_ticks);
+	fprintf(fp, "run_id=%s\n", state->run_id);
 	fprintf(fp, "mode=%u\n", state->mode);
 	fprintf(fp, "target_pid=%u\n", state->target_pid);
 	fprintf(fp, "ring_size_mb=%u\n", state->ring_size_mb);
 	fprintf(fp, "target_comm=%s\n", state->target_comm);
 	fprintf(fp, "stats_file=%s\n", state->stats_file);
+	fprintf(fp, "log_file=%s\n", state->log_file);
+	fprintf(fp, "completion_receipt=%s\n", state->completion_receipt);
 	fprintf(fp, "bpffs_dir=%s\n", state->bpffs_dir);
 	fprintf(fp, "nodrop_bin=%s\n", state->nodrop_bin);
 	fprintf(fp, "output_dir=%s\n", state->output_dir);
 	fprintf(fp, "lua_path=%s\n", state->lua_path);
-	fclose(fp);
+	if(fclose(fp) != 0 || rename(tmp_path, path) != 0) {
+		(void)unlink(tmp_path);
+		return -1;
+	}
 	return 0;
 }
 
 static int read_state_file(const char *path, struct ctl_state_file *state)
 {
 	FILE *fp;
-	char line[1024];
+	char line[PATH_MAX + 128];
 
 	if(!path || !state) {
 		return -1;
@@ -242,11 +413,15 @@ static int read_state_file(const char *path, struct ctl_state_file *state)
 		char key[64] = {};
 		char value[PATH_MAX] = {};
 
-		if(sscanf(line, "%63[^=]=%1023[^\n]", key, value) != 2) {
+		if(sscanf(line, "%63[^=]=%4095[^\n]", key, value) != 2) {
 			continue;
 		}
 		if(strcmp(key, "collector_pid") == 0) {
 			state->collector_pid = (pid_t)strtol(value, NULL, 10);
+		} else if(strcmp(key, "collector_start_ticks") == 0) {
+			state->collector_start_ticks = (uint64_t)strtoull(value, NULL, 10);
+		} else if(strcmp(key, "run_id") == 0) {
+			snprintf(state->run_id, sizeof(state->run_id), "%s", value);
 		} else if(strcmp(key, "mode") == 0) {
 			state->mode = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "target_pid") == 0) {
@@ -257,6 +432,13 @@ static int read_state_file(const char *path, struct ctl_state_file *state)
 			snprintf(state->target_comm, sizeof(state->target_comm), "%s", value);
 		} else if(strcmp(key, "stats_file") == 0) {
 			snprintf(state->stats_file, sizeof(state->stats_file), "%s", value);
+		} else if(strcmp(key, "log_file") == 0) {
+			snprintf(state->log_file, sizeof(state->log_file), "%s", value);
+		} else if(strcmp(key, "completion_receipt") == 0) {
+			snprintf(state->completion_receipt,
+				 sizeof(state->completion_receipt),
+				 "%s",
+				 value);
 		} else if(strcmp(key, "bpffs_dir") == 0) {
 			strncpy(state->bpffs_dir, value, sizeof(state->bpffs_dir) - 1);
 			state->bpffs_dir[sizeof(state->bpffs_dir) - 1] = '\0';
@@ -320,6 +502,268 @@ static int read_stats_file(const char *path, struct ctl_stats_file *stats)
 
 	fclose(fp);
 	return 0;
+}
+
+static int parse_receipt_u64(const char *value, uint64_t *out)
+{
+	char *end = NULL;
+	unsigned long long parsed;
+
+	if(!value || !out || value[0] == '\0') {
+		return -1;
+	}
+	errno = 0;
+	parsed = strtoull(value, &end, 10);
+	if(errno != 0 || end == value || *end != '\0') {
+		return -1;
+	}
+	*out = (uint64_t)parsed;
+	return 0;
+}
+
+static int receipt_mark_field(struct ctl_completion_receipt *receipt, uint64_t field)
+{
+	if(receipt->fields_seen & field) {
+		return -1;
+	}
+	receipt->fields_seen |= field;
+	return 0;
+}
+
+static int read_completion_receipt(const char *path,
+				   struct ctl_completion_receipt *receipt)
+{
+	char line[2048];
+	struct stat st;
+	FILE *fp;
+	int fd;
+
+	if(!path || path[0] != '/' || !receipt) {
+		return -1;
+	}
+	memset(receipt, 0, sizeof(*receipt));
+	fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+	if(fd < 0) {
+		return -1;
+	}
+	if(fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+	   st.st_size <= 0 || st.st_size > 16384) {
+		close(fd);
+		return -1;
+	}
+	fp = fdopen(fd, "r");
+	if(!fp) {
+		close(fd);
+		return -1;
+	}
+	while(fgets(line, sizeof(line), fp)) {
+		char key[64] = {};
+		char value[1024] = {};
+		uint64_t parsed = 0;
+		uint64_t bit = 0;
+		uint64_t *u64_out = NULL;
+		uint32_t *u32_out = NULL;
+
+		if(sscanf(line, "%63[^=]=%1023[^\n]", key, value) != 2) {
+			fclose(fp);
+			return -1;
+		}
+		if(strcmp(key, "schema") == 0) {
+			bit = CTL_RECEIPT_SCHEMA;
+			if(receipt_mark_field(receipt, bit) != 0 ||
+			   snprintf(receipt->schema, sizeof(receipt->schema), "%s", value) >=
+				   (int)sizeof(receipt->schema)) {
+				fclose(fp);
+				return -1;
+			}
+			continue;
+		}
+		if(strcmp(key, "run_id") == 0) {
+			bit = CTL_RECEIPT_RUN_ID;
+			if(receipt_mark_field(receipt, bit) != 0 ||
+			   snprintf(receipt->run_id, sizeof(receipt->run_id), "%s", value) >=
+				   (int)sizeof(receipt->run_id)) {
+				fclose(fp);
+				return -1;
+			}
+			continue;
+		}
+		if(strcmp(key, "status") == 0) {
+			bit = CTL_RECEIPT_STATUS;
+			if(receipt_mark_field(receipt, bit) != 0 ||
+			   snprintf(receipt->status, sizeof(receipt->status), "%s", value) >=
+				   (int)sizeof(receipt->status)) {
+				fclose(fp);
+				return -1;
+			}
+			continue;
+		}
+		if(strcmp(key, "ebpf_seen") == 0) {
+			bit = CTL_RECEIPT_EBPF_SEEN;
+			u64_out = &receipt->ebpf_seen;
+		} else if(strcmp(key, "ebpf_emitted") == 0) {
+			bit = CTL_RECEIPT_EBPF_EMITTED;
+			u64_out = &receipt->ebpf_emitted;
+		} else if(strcmp(key, "ebpf_dropped") == 0) {
+			bit = CTL_RECEIPT_EBPF_DROPPED;
+			u64_out = &receipt->ebpf_dropped;
+		} else if(strcmp(key, "ebpf_skipped") == 0) {
+			bit = CTL_RECEIPT_EBPF_SKIPPED;
+			u64_out = &receipt->ebpf_skipped;
+		} else if(strcmp(key, "ebpf_filtered") == 0) {
+			bit = CTL_RECEIPT_EBPF_FILTERED;
+			u64_out = &receipt->ebpf_filtered;
+		} else if(strcmp(key, "ebpf_attach_fail") == 0) {
+			bit = CTL_RECEIPT_EBPF_ATTACH_FAIL;
+			u64_out = &receipt->ebpf_attach_fail;
+		} else if(strcmp(key, "threadlet_seen") == 0) {
+			bit = CTL_RECEIPT_THREADLET_SEEN;
+			u64_out = &receipt->threadlet_seen;
+		} else if(strcmp(key, "threadlet_emitted") == 0) {
+			bit = CTL_RECEIPT_THREADLET_EMITTED;
+			u64_out = &receipt->threadlet_emitted;
+		} else if(strcmp(key, "threadlet_dropped") == 0) {
+			bit = CTL_RECEIPT_THREADLET_DROPPED;
+			u64_out = &receipt->threadlet_dropped;
+		} else if(strcmp(key, "threadlet_skipped") == 0) {
+			bit = CTL_RECEIPT_THREADLET_SKIPPED;
+			u64_out = &receipt->threadlet_skipped;
+		} else if(strcmp(key, "threadlet_filtered") == 0) {
+			bit = CTL_RECEIPT_THREADLET_FILTERED;
+			u64_out = &receipt->threadlet_filtered;
+		} else if(strcmp(key, "threadlet_active_threads") == 0) {
+			bit = CTL_RECEIPT_THREADLET_ACTIVE;
+			u64_out = &receipt->threadlet_active_threads;
+		} else if(strcmp(key, "threadlet_invariant_violation") == 0) {
+			bit = CTL_RECEIPT_THREADLET_INVARIANT;
+			u64_out = &receipt->threadlet_invariant_violation;
+		} else if(strcmp(key, "threadlet_flush_stop") == 0) {
+			bit = CTL_RECEIPT_THREADLET_FLUSH_STOP;
+			u64_out = &receipt->threadlet_flush_stop;
+		} else if(strcmp(key, "enabled") == 0) {
+			bit = CTL_RECEIPT_ENABLED;
+			u32_out = &receipt->enabled;
+		} else if(strcmp(key, "runtime_state") == 0) {
+			bit = CTL_RECEIPT_RUNTIME_STATE;
+			u32_out = &receipt->runtime_state;
+		} else if(strcmp(key, "nodrop_bpf_gate") == 0) {
+			bit = CTL_RECEIPT_GATE;
+			u32_out = &receipt->nodrop_bpf_gate;
+		} else if(strcmp(key, "active_threads") == 0) {
+			bit = CTL_RECEIPT_ACTIVE;
+			u32_out = &receipt->active_threads;
+		} else {
+			fclose(fp);
+			return -1;
+		}
+		if(receipt_mark_field(receipt, bit) != 0 ||
+		   parse_receipt_u64(value, &parsed) != 0 ||
+		   (u32_out && parsed > UINT32_MAX)) {
+			fclose(fp);
+			return -1;
+		}
+		if(u64_out) {
+			*u64_out = parsed;
+		} else if(u32_out) {
+			*u32_out = (uint32_t)parsed;
+		}
+	}
+	{
+		bool read_error = ferror(fp) != 0;
+		int close_rc = fclose(fp);
+
+		if(read_error || close_rc != 0) {
+			return -1;
+		}
+	}
+	return receipt->fields_seen == CTL_RECEIPT_REQUIRED_FIELDS ? 0 : -1;
+}
+
+static int query_runtime_status(struct nodrop_bpf_status *status, bool quiet_missing)
+{
+	int fd;
+
+	if(!status) {
+		return -EINVAL;
+	}
+	fd = open(NODROP_BPF_IOCTL_PATH, O_RDWR);
+	if(fd < 0) {
+		if(quiet_missing && errno == ENOENT) {
+			return 1;
+		}
+		fprintf(stderr, "cannot open %s: %s\n", NODROP_BPF_IOCTL_PATH, strerror(errno));
+		return -errno;
+	}
+	memset(status, 0, sizeof(*status));
+	if(ioctl(fd, NOD_IOCTL_NODROP_BPF_QUERY, status) != 0) {
+		int saved = errno;
+
+		close(fd);
+		return -saved;
+	}
+	close(fd);
+	return 0;
+}
+
+static int verify_kernel_disabled(void)
+{
+	struct nodrop_bpf_status status = {};
+	int rc = query_runtime_status(&status, true);
+
+	if(rc == 1) {
+		return 0;
+	}
+	if(rc != 0) {
+		return rc;
+	}
+	if(status.enabled != 0 || status.runtime_state != NODROP_BPF_RUNTIME_DISABLED ||
+	   status.nodrop_bpf_gate != 0 || status.active_threads != 0 ||
+	   status.threadlet_active_threads != 0) {
+		fprintf(stderr,
+			"nodrop_bpf runtime not disabled: enabled=%u state=%u gate=%u active=%u threadlet_active=%u\n",
+			status.enabled,
+			status.runtime_state,
+			status.nodrop_bpf_gate,
+			status.active_threads,
+			status.threadlet_active_threads);
+		return -EBUSY;
+	}
+	return 0;
+}
+
+static int verify_collector_completion(const struct ctl_state_file *state)
+{
+	struct ctl_completion_receipt receipt = {};
+
+	if(!state || state->run_id[0] == '\0' || state->completion_receipt[0] != '/' ||
+	   read_completion_receipt(state->completion_receipt, &receipt) != 0) {
+		fprintf(stderr, "collector completion receipt is missing or invalid\n");
+		return -1;
+	}
+	if(strcmp(receipt.schema, NODROP_BPF_COMPLETION_SCHEMA) != 0 ||
+	   strcmp(receipt.run_id, state->run_id) != 0 ||
+	   strcmp(receipt.status, "success") != 0) {
+		fprintf(stderr, "collector completion receipt identity/status mismatch\n");
+		return -1;
+	}
+	if(receipt.ebpf_seen != receipt.ebpf_emitted || receipt.ebpf_dropped != 0 ||
+	   receipt.ebpf_skipped != 0 || receipt.ebpf_attach_fail != 0 ||
+	   receipt.threadlet_seen != receipt.threadlet_emitted ||
+	   receipt.threadlet_dropped != 0 || receipt.threadlet_skipped != 0 ||
+	   receipt.threadlet_active_threads != 0 ||
+	   receipt.threadlet_invariant_violation != 0 ||
+	   receipt.threadlet_flush_stop != 1 ||
+	   receipt.ebpf_emitted != receipt.threadlet_seen) {
+		fprintf(stderr, "collector completion receipt violates lossless conservation\n");
+		return -1;
+	}
+	if(receipt.enabled != 0 ||
+	   receipt.runtime_state != NODROP_BPF_RUNTIME_DISABLED ||
+	   receipt.nodrop_bpf_gate != 0 || receipt.active_threads != 0) {
+		fprintf(stderr, "collector completion receipt does not prove disabled runtime\n");
+		return -1;
+	}
+	return verify_kernel_disabled();
 }
 
 static int open_ioctl_fd(void)
@@ -452,7 +896,9 @@ static int parse_state_file_arg(int argc,
 	return 0;
 }
 
-static int daemon_spawn_collector(const struct ctl_config *cfg)
+static int daemon_spawn_collector(const struct ctl_config *cfg,
+				  const char *run_id,
+				  const char *completion_receipt)
 {
 	char pid_buf[32];
 	char ring_size_buf[32];
@@ -480,6 +926,11 @@ static int daemon_spawn_collector(const struct ctl_config *cfg)
 	}
 
 	if(setsid() < 0) {
+		_exit(127);
+	}
+	if(!run_id || !completion_receipt ||
+	   setenv("NODROP_RUN_ID", run_id, 1) != 0 ||
+	   setenv("NODROP_COMPLETION_RECEIPT", completion_receipt, 1) != 0) {
 		_exit(127);
 	}
 
@@ -521,221 +972,283 @@ static int daemon_spawn_collector(const struct ctl_config *cfg)
 	_exit(127);
 }
 
+static int stale_cleanup_runtime(void)
+{
+	struct nodrop_bpf_status status = {};
+	int fd;
+	int rc = 0;
+
+	if(access(NODROP_BPF_IOCTL_PATH, F_OK) != 0 && errno == ENOENT) {
+		return 0;
+	}
+	fd = open_ioctl_fd();
+	if(fd < 0) {
+		return 1;
+	}
+	if(ioctl(fd, NOD_IOCTL_NODROP_BPF_QUERY, &status) != 0) {
+		fprintf(stderr, "NODROP_BPF_QUERY failed during stale cleanup: %s\n",
+			strerror(errno));
+		close(fd);
+		return 1;
+	}
+	if(status.enabled != 0 || status.runtime_state != NODROP_BPF_RUNTIME_DISABLED) {
+		for(int i = 0; i < 5000; ++i) {
+			if(ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0) == 0) {
+				break;
+			}
+			if(errno != EINPROGRESS) {
+				fprintf(stderr, "STOP_RECORDING failed during stale cleanup: %s\n",
+					strerror(errno));
+				rc = 1;
+				break;
+			}
+			usleep(1000);
+			if(i == 4999) {
+				fprintf(stderr, "STOP_RECORDING timed out during stale cleanup\n");
+				rc = 1;
+			}
+		}
+	}
+	if(rc == 0 && ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0) != 0) {
+		fprintf(stderr, "NODROP_BPF_DISABLE failed during stale cleanup: %s\n",
+			strerror(errno));
+		rc = 1;
+	}
+	if(rc == 0) {
+		memset(&status, 0, sizeof(status));
+		if(ioctl(fd, NOD_IOCTL_NODROP_BPF_QUERY, &status) != 0) {
+			fprintf(stderr, "post-cleanup NODROP_BPF_QUERY failed: %s\n",
+				strerror(errno));
+			rc = 1;
+		} else if(status.enabled != 0 ||
+			  status.runtime_state != NODROP_BPF_RUNTIME_DISABLED ||
+			  status.nodrop_bpf_gate != 0 || status.active_threads != 0 ||
+			  status.threadlet_active_threads != 0) {
+			fprintf(stderr,
+				"stale cleanup left runtime active: enabled=%u state=%u gate=%u active=%u threadlet_active=%u\n",
+				status.enabled,
+				status.runtime_state,
+				status.nodrop_bpf_gate,
+				status.active_threads,
+				status.threadlet_active_threads);
+			rc = 1;
+		}
+	}
+	close(fd);
+	return rc;
+}
+
+static int request_collector_stop(pid_t collector_pid,
+				  uint64_t collector_start_ticks,
+				  const char *reason)
+{
+	int identity;
+	int status = 0;
+
+	identity = collector_identity_state(collector_pid, collector_start_ticks);
+	if(identity == 0) {
+		return 0;
+	}
+	if(identity != 1) {
+		fprintf(stderr,
+			"refusing to signal collector pid=%d: process identity changed\n",
+			(int)collector_pid);
+		return NODROP_BPF_COLLECTOR_IDENTITY_MISMATCH;
+	}
+	if(kill(collector_pid, SIGTERM) != 0 && errno != ESRCH) {
+		fprintf(stderr, "failed to signal collector pid=%d: %s\n",
+			(int)collector_pid, strerror(errno));
+		return 1;
+	}
+	for(int i = 0; i < 50; ++i) {
+		pid_t wr = waitpid(collector_pid, &status, WNOHANG);
+
+		if(wr == collector_pid) {
+			break;
+		}
+		identity = collector_identity_state(collector_pid, collector_start_ticks);
+		if(identity == 0) {
+			return 0;
+		}
+		if(identity != 1) {
+			fprintf(stderr,
+				"collector pid=%d identity changed while waiting for stop\n",
+				(int)collector_pid);
+			return NODROP_BPF_COLLECTOR_IDENTITY_MISMATCH;
+		}
+		usleep(100000);
+	}
+	if(collector_identity_state(collector_pid, collector_start_ticks) == 0) {
+		return 0;
+	}
+	fprintf(stderr,
+		"nodrop_bpf_ctl %s pending: collector pid=%d is draining; retry status/stop later\n",
+		reason ? reason : "stop", (int)collector_pid);
+	return NODROP_BPF_STOP_PENDING;
+}
+
 static int do_start(const struct ctl_config *cfg)
 {
 	struct ctl_state_file state = {};
-	struct nodrop_bpf_enable_req req = {};
 	struct nodrop_bpf_status gate_status = {};
 	struct ctl_state_file existing = {};
-	int fd;
 	int rc;
 	int child_status;
 	pid_t wr;
 	pid_t collector_pid;
+	bool gate_ready = false;
 
 	if(ensure_dir("/tmp/nodrop_bpf") != 0) {
 		fprintf(stderr, "failed to prepare /tmp/nodrop_bpf\n");
 		return 1;
 	}
-
-	if(read_state_file(cfg->state_file, &existing) == 0) {
-		if(pid_alive(existing.collector_pid)) {
-			printf("nodrop_bpf_ctl already running (pid=%d)\n",
-			       (int)existing.collector_pid);
-			return 0;
-		}
-		(void)unlink(cfg->state_file);
-	}
-
-	fd = open_ioctl_fd();
-	if(fd < 0) {
-		return 1;
-	}
-
-	/* Best-effort stale cleanup so start is idempotent across crashes. */
-	(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
-	(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-
-	memset(&req, 0, sizeof(req));
-	req.mode = cfg->mode;
-	req.target_pid = cfg->target_pid;
-	snprintf(req.target_comm, sizeof(req.target_comm), "%s", cfg->target_comm);
-	req.ring_size_mb = cfg->ring_size_mb;
-	snprintf(req.bpffs_dir, sizeof(req.bpffs_dir), "%s", cfg->bpffs_dir);
-	if(cfg->lua_path[0] != '\0') {
-		struct stat st;
-		if(stat(cfg->lua_path, &st) != 0) {
-			fprintf(stderr, "cannot stat Lua policy %s: %s\n", cfg->lua_path, strerror(errno));
-			close(fd);
-			return 1;
-		}
-		req.policy.enabled = 1;
-		req.policy.mtime_ns =
-			(uint64_t)st.st_mtim.tv_sec * 1000000000ULL + (uint64_t)st.st_mtim.tv_nsec;
-		snprintf(req.policy.path, sizeof(req.policy.path), "%s", cfg->lua_path);
-	}
-
-	rc = ioctl(fd, NOD_IOCTL_NODROP_BPF_ENABLE, &req);
-	if(rc != 0) {
-		fprintf(stderr, "NODROP_BPF_ENABLE failed: %s\n", strerror(errno));
-		close(fd);
-		return 1;
-	}
-
-	rc = ioctl(fd, NOD_IOCTL_START_RECORDING, 0);
-	if(rc != 0) {
-		fprintf(stderr, "START_RECORDING failed: %s\n", strerror(errno));
-		(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-		close(fd);
-		return 1;
-	}
-	close(fd);
-
 	if(ensure_parent_dir(cfg->log_file) != 0 || ensure_parent_dir(cfg->stats_file) != 0 ||
 	   ensure_parent_dir(cfg->state_file) != 0 || ensure_dir(cfg->output_dir) != 0) {
 		fprintf(stderr, "failed to prepare output directories\n");
 		return 1;
 	}
 
-	collector_pid = daemon_spawn_collector(cfg);
-	if(collector_pid < 0) {
-		fd = open_ioctl_fd();
-		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-			close(fd);
+	if(read_state_file(cfg->state_file, &existing) == 0) {
+		int identity = collector_identity_state(existing.collector_pid,
+						 existing.collector_start_ticks);
+
+		if(identity == 1) {
+			printf("nodrop_bpf_ctl already running (pid=%d)\n",
+			       (int)existing.collector_pid);
+			return 0;
 		}
+		if(verify_collector_completion(&existing) == 0) {
+			(void)unlink(cfg->state_file);
+		} else {
+			(void)stale_cleanup_runtime();
+			fprintf(stderr,
+				"existing collector state is unresolved; preserved %s for diagnosis\n",
+				cfg->state_file);
+			return 1;
+		}
+	}
+
+	if(stale_cleanup_runtime() != 0) {
+		fprintf(stderr, "refusing to start while stale runtime cleanup is incomplete\n");
 		return 1;
 	}
+	{
+		int control_fd = open_ioctl_fd();
+
+		if(control_fd < 0) {
+			return 1;
+		}
+		close(control_fd);
+	}
+	if(generate_run_id(state.run_id, sizeof(state.run_id)) != 0 ||
+	   snprintf(state.completion_receipt,
+		    sizeof(state.completion_receipt),
+		    "/tmp/nodrop_bpf/collector-%s.completion.env",
+		    state.run_id) >= (int)sizeof(state.completion_receipt)) {
+		fprintf(stderr, "failed to generate collector completion identity\n");
+		return 1;
+	}
+	if((unlink(state.completion_receipt) != 0 && errno != ENOENT) ||
+	   (unlink(cfg->stats_file) != 0 && errno != ENOENT)) {
+		fprintf(stderr, "failed to remove stale collector evidence: %s\n", strerror(errno));
+		return 1;
+	}
+
+	collector_pid = daemon_spawn_collector(cfg, state.run_id, state.completion_receipt);
+	if(collector_pid < 0) {
+		fprintf(stderr, "failed to spawn collector: %s\n", strerror(errno));
+		return 1;
+	}
+	state.collector_pid = collector_pid;
 	for(int i = 0; i < 50; ++i) {
+		char proc_state = '\0';
+
+		rc = read_process_identity(collector_pid,
+					   &state.collector_start_ticks,
+					   &proc_state);
+		if(rc == 0 && proc_state != 'Z') {
+			break;
+		}
 		wr = waitpid(collector_pid, &child_status, WNOHANG);
 		if(wr == collector_pid) {
 			break;
 		}
-		if(!pid_alive(collector_pid)) {
-			break;
-		}
-		usleep(100000);
+		usleep(20000);
 	}
-	wr = waitpid(collector_pid, &child_status, WNOHANG);
-	if(wr == collector_pid || !pid_alive(collector_pid)) {
-		bool target_gone = false;
-		int qfd = -1;
-		struct nodrop_bpf_status quick_status = {};
-
-		if(cfg->mode == NODROP_BPF_MODE_TARGETED &&
-		   cfg->target_pid > 0 &&
-		   !pid_alive((pid_t)cfg->target_pid)) {
-			target_gone = true;
-		}
-		qfd = open_ioctl_fd();
-		if(qfd >= 0) {
-			(void)ioctl(qfd, NOD_IOCTL_NODROP_BPF_QUERY, &quick_status);
-			close(qfd);
-		}
-		if(target_gone) {
-			fd = open_ioctl_fd();
-			if(fd >= 0) {
-				(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
-				(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-				close(fd);
-			}
-			(void)unlink(cfg->state_file);
-			printf("nodrop_bpf_ctl start completed: target pid=%u exited quickly "
-			       "(seen=%llu emitted=%llu dropped=%llu), runtime cleaned up\n",
-			       cfg->target_pid,
-			       (unsigned long long)quick_status.seen,
-			       (unsigned long long)quick_status.emitted,
-			       (unsigned long long)quick_status.dropped_total);
-			return 0;
-		}
-		if(wr == collector_pid) {
-			if(WIFEXITED(child_status)) {
-				fprintf(stderr,
-					"collector exited too early (pid=%d exit_code=%d), see log: %s\n",
-					(int)collector_pid,
-					WEXITSTATUS(child_status),
-					cfg->log_file);
-			} else if(WIFSIGNALED(child_status)) {
-				fprintf(stderr,
-					"collector exited too early (pid=%d signal=%d), see log: %s\n",
-					(int)collector_pid,
-					WTERMSIG(child_status),
-					cfg->log_file);
-			} else {
-				fprintf(stderr,
-					"collector exited too early (pid=%d), see log: %s\n",
-					(int)collector_pid,
-					cfg->log_file);
-			}
-		} else {
-			fprintf(stderr,
-				"collector exited too early (pid=%d), see log: %s\n",
-				(int)collector_pid,
-				cfg->log_file);
-		}
-		fd = open_ioctl_fd();
-		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-			close(fd);
-		}
+	if(state.collector_start_ticks == 0) {
+		fprintf(stderr, "collector exited before its process identity was recorded\n");
+		(void)stale_cleanup_runtime();
 		return 1;
 	}
-	fd = open_ioctl_fd();
-	if(fd >= 0) {
-		if(ioctl(fd, NOD_IOCTL_NODROP_BPF_QUERY, &gate_status) != 0) {
-			fprintf(stderr, "NODROP_BPF_QUERY failed after start: %s\n", strerror(errno));
-		}
-		close(fd);
-	}
-	if(!gate_status.nodrop_bpf_gate ||
-	   gate_status.runtime_state != NODROP_BPF_RUNTIME_RECORDING ||
-	   gate_status.invariant_violation != 0U) {
-		fprintf(stderr,
-			"nodrop_bpf gate check failed (nodrop_bpf_gate=%u runtime_state=%u invariant_violation=%u)\n",
-			gate_status.nodrop_bpf_gate,
-			gate_status.runtime_state,
-			gate_status.invariant_violation);
-		(void)kill(collector_pid, SIGTERM);
-		fd = open_ioctl_fd();
-		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-			close(fd);
-		}
-		return 1;
-	}
-	if(!pid_alive(collector_pid)) {
-		fprintf(stderr, "collector health check failed (pid=%d)\n", (int)collector_pid);
-		(void)kill(collector_pid, SIGTERM);
-		fd = open_ioctl_fd();
-		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-			close(fd);
-		}
-		return 1;
-	}
-
-	state.collector_pid = collector_pid;
 	state.mode = cfg->mode;
 	state.target_pid = cfg->target_pid;
 	state.ring_size_mb = cfg->ring_size_mb;
 	snprintf(state.target_comm, sizeof(state.target_comm), "%s", cfg->target_comm);
 	snprintf(state.stats_file, sizeof(state.stats_file), "%s", cfg->stats_file);
+	snprintf(state.log_file, sizeof(state.log_file), "%s", cfg->log_file);
 	snprintf(state.bpffs_dir, sizeof(state.bpffs_dir), "%s", cfg->bpffs_dir);
 	snprintf(state.nodrop_bin, sizeof(state.nodrop_bin), "%s", cfg->nodrop_bin);
 	snprintf(state.output_dir, sizeof(state.output_dir), "%s", cfg->output_dir);
 	snprintf(state.lua_path, sizeof(state.lua_path), "%s", cfg->lua_path);
 	if(write_state_file(cfg->state_file, &state) != 0) {
 		fprintf(stderr, "failed to write state file %s\n", cfg->state_file);
-		(void)kill(collector_pid, SIGTERM);
-		fd = open_ioctl_fd();
-		if(fd >= 0) {
-			(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
-			(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-			close(fd);
+		rc = request_collector_stop(collector_pid,
+					    state.collector_start_ticks,
+					    "start-cleanup");
+		if(rc != 0) {
+			return rc;
+		}
+		if(verify_collector_completion(&state) != 0) {
+			(void)stale_cleanup_runtime();
+		}
+		return 1;
+	}
+
+	for(int i = 0; i < 50; ++i) {
+		int identity = collector_identity_state(collector_pid,
+							state.collector_start_ticks);
+
+		if(identity != 1) {
+			break;
+		}
+		if(query_runtime_status(&gate_status, false) == 0 &&
+		   gate_status.nodrop_bpf_gate != 0 &&
+		   gate_status.runtime_state == NODROP_BPF_RUNTIME_RECORDING &&
+		   gate_status.invariant_violation == 0U) {
+			gate_ready = true;
+			break;
+		}
+		usleep(100000);
+	}
+	if(!gate_ready) {
+		int identity = collector_identity_state(collector_pid,
+							state.collector_start_ticks);
+
+		if(identity == 0 && verify_collector_completion(&state) == 0 &&
+		   cfg->mode == NODROP_BPF_MODE_TARGETED && cfg->target_pid > 0 &&
+		   !pid_alive((pid_t)cfg->target_pid)) {
+			(void)unlink(cfg->state_file);
+			printf("nodrop_bpf_ctl start completed: target pid=%u exited quickly; "
+			       "collector cleanup verified\n",
+			       cfg->target_pid);
+			return 0;
+		}
+		fprintf(stderr,
+			"collector did not reach a healthy recording gate (pid=%d), see log: %s\n",
+			(int)collector_pid,
+			cfg->log_file);
+		if(identity == 1) {
+			rc = request_collector_stop(collector_pid,
+						    state.collector_start_ticks,
+						    "start-cleanup");
+			if(rc != 0) {
+				return rc;
+			}
+		}
+		if(verify_collector_completion(&state) == 0) {
+			(void)unlink(cfg->state_file);
+		} else {
+			(void)stale_cleanup_runtime();
 		}
 		return 1;
 	}
@@ -752,34 +1265,42 @@ static int do_start(const struct ctl_config *cfg)
 static int do_stop(const char *state_file)
 {
 	struct ctl_state_file state = {};
-	int status = 0;
-	int fd;
+	int rc;
 
-	fd = open_ioctl_fd();
-	if(fd >= 0) {
-		/* Stop inject first, then stop recording. */
-		(void)ioctl(fd, NOD_IOCTL_STOP_RECORDING, 0);
-		(void)ioctl(fd, NOD_IOCTL_NODROP_BPF_DISABLE, 0);
-		close(fd);
-	}
+	if(read_state_file(state_file, &state) == 0) {
+		int identity = collector_identity_state(state.collector_pid,
+							state.collector_start_ticks);
 
-	if(read_state_file(state_file, &state) == 0 && state.collector_pid > 0) {
-		(void)kill(state.collector_pid, SIGTERM);
-		for(int i = 0; i < 20; ++i) {
-			pid_t wr = waitpid(state.collector_pid, &status, WNOHANG);
-			if(wr == state.collector_pid || !pid_alive(state.collector_pid)) {
-				break;
+		if(identity == 1) {
+			rc = request_collector_stop(state.collector_pid,
+						    state.collector_start_ticks,
+						    "stop");
+			if(rc != 0) {
+				return rc;
 			}
-			usleep(100000);
+		} else if(identity == NODROP_BPF_COLLECTOR_IDENTITY_MISMATCH) {
+			fprintf(stderr,
+				"collector pid=%d no longer matches the recorded owner; not signaling it\n",
+				(int)state.collector_pid);
 		}
-		if(pid_alive(state.collector_pid)) {
-			(void)kill(state.collector_pid, SIGKILL);
-			(void)waitpid(state.collector_pid, &status, 0);
+		if(verify_collector_completion(&state) == 0) {
+			(void)unlink(state_file);
+			printf("nodrop_bpf_ctl stopped; collector receipt and disabled runtime verified\n");
+			return 0;
 		}
+		rc = stale_cleanup_runtime();
+		fprintf(stderr,
+			"collector completion could not be verified; state preserved at %s%s\n",
+			state_file,
+			rc == 0 ? " (runtime recovered)" : " (runtime cleanup also failed)");
+		return 1;
 	}
 
-	(void)unlink(state_file);
-	printf("nodrop_bpf_ctl stopped\n");
+	rc = stale_cleanup_runtime();
+	if(rc != 0) {
+		return rc;
+	}
+	printf("nodrop_bpf_ctl stopped stale runtime with no recorded owner\n");
 	return 0;
 }
 
@@ -893,7 +1414,9 @@ static int do_status(const char *state_file, bool as_json)
 		if(state.stats_file[0] != '\0') {
 			has_stats = (read_stats_file(state.stats_file, &stats) == 0);
 		}
-		collector_alive = pid_alive(state.collector_pid) ? 1U : 0U;
+		collector_alive =
+			collector_identity_state(state.collector_pid,
+						 state.collector_start_ticks) == 1 ? 1U : 0U;
 		target_alive = state.target_pid > 0 ? pid_alive((pid_t)state.target_pid) : false;
 	}
 
@@ -921,7 +1444,7 @@ static int do_status(const char *state_file, bool as_json)
 		}
 		note = kstatus.enabled ? "live_no_state" : "state_missing";
 		if(as_json) {
-			printf("{\"status\":\"%s\",\"enabled\":%u,\"mode\":%u,\"target_pid\":%u,\"target_comm\":\"%s\","
+			printf("{\"status\":\"%s\",\"enabled\":%u,\"runtime_state\":%u,\"mode\":%u,\"target_pid\":%u,\"target_comm\":\"%s\","
 			       "\"active_threads\":%u,\"seen\":%llu,\"emitted\":%llu,\"dropped\":%llu,"
 			       "\"ebpf_seen\":%llu,\"ebpf_emitted\":%llu,\"ebpf_dropped\":%llu,"
 			       "\"threadlet_seen\":%llu,\"threadlet_emitted\":%llu,\"threadlet_dropped\":%llu,"
@@ -935,6 +1458,7 @@ static int do_status(const char *state_file, bool as_json)
 			       "\"lua_enabled\":%u,\"lua_path\":\"%s\",",
 			       status_label,
 			       kstatus.enabled,
+			       kstatus.runtime_state,
 			       kstatus.mode,
 			       kstatus.target_pid,
 			       kstatus.target_comm,
@@ -970,9 +1494,10 @@ static int do_status(const char *state_file, bool as_json)
 			print_lua_json_fields(&lua_status, lua_status_available);
 			printf(",\"notes\":\"%s\"}\n", note);
 		} else {
-			printf("status=%s enabled=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s ",
+			printf("status=%s enabled=%u runtime_state=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s ",
 			       status_label,
 			       kstatus.enabled,
+			       kstatus.runtime_state,
 			       kstatus.mode,
 			       kstatus.target_pid,
 			       kstatus.active_threads,
@@ -1042,7 +1567,7 @@ static int do_status(const char *state_file, bool as_json)
 	}
 
 	if(as_json) {
-		printf("{\"status\":\"%s\",\"enabled\":%u,\"mode\":%u,\"target_pid\":%u,\"target_comm\":\"%s\",\"collector_pid\":%d,"
+		printf("{\"status\":\"%s\",\"enabled\":%u,\"runtime_state\":%u,\"mode\":%u,\"target_pid\":%u,\"target_comm\":\"%s\",\"collector_pid\":%d,"
 		       "\"active_threads\":%llu,\"seen\":%llu,\"emitted\":%llu,\"dropped\":%llu,"
 		       "\"ebpf_seen\":%llu,\"ebpf_emitted\":%llu,\"ebpf_dropped\":%llu,"
 		       "\"threadlet_seen\":%llu,\"threadlet_emitted\":%llu,\"threadlet_dropped\":%llu,"
@@ -1056,6 +1581,7 @@ static int do_status(const char *state_file, bool as_json)
 		       "\"lua_enabled\":%u,\"lua_path\":\"%s\",",
 		       status_label,
 		       kstatus.enabled,
+		       kstatus.runtime_state,
 		       state.mode,
 		       state.target_pid,
 		       state.target_comm,
@@ -1092,9 +1618,10 @@ static int do_status(const char *state_file, bool as_json)
 		print_lua_json_fields(&lua_status, lua_status_available);
 		printf(",\"notes\":\"%s\"}\n", note);
 	} else {
-		printf("status=%s enabled=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s ",
+		printf("status=%s enabled=%u runtime_state=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s ",
 		       status_label,
 		       kstatus.enabled,
+		       kstatus.runtime_state,
 		       state.mode,
 		       state.target_pid,
 		       (int)state.collector_pid,

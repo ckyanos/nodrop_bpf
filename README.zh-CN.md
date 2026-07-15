@@ -12,6 +12,8 @@ syscall tracepoints
   -> 同线程 monitor
   -> /tmp/nodrop/*.buf
        + 可选 Lua 分析 JSONL
+         -> 可选只读聚合 sidecar
+         -> snapshot、Prometheus 指标与 Grafana Analysis dashboard
        + 可选 Falco FIFO bridge
 ```
 
@@ -70,21 +72,35 @@ sudo nodrop_bpf start \
   --script /usr/lib/nodrop_bpf/lua/syscall_count.lua
 ```
 
-`output.emit(type, fields)` 生成有边界的 JSONL 分析结果，不允许调用者自定义输出路径。内置策略覆盖 syscall 计数、错误率和高频检测；独立的固定 FIFO bridge 可以把原始事件 JSONL 交给可选 Falco 插件。
+`output.emit(type, fields)` 生成有边界的 JSONL 分析结果，不允许调用者自定义输出路径。内置策略覆盖 syscall 计数、错误率、高频检测，以及 `showcase.lua`；后者生成每线程、每 syscall 的一秒事实，供下游按线程、进程和全局聚合。独立的固定 FIFO bridge 可以把原始事件 JSONL 交给可选 Falco 插件。
 
 - [Lua 策略](docs/user/lua-policies.zh-CN.md)
 - [Falco 集成](docs/user/falco-integration.zh-CN.md)
 
 ## 可观测性
 
-可选的可观测性栈将 `nodrop_bpf status --json` 和运行时统计转换为 Prometheus 指标，并提供告警规则和 Grafana dashboard：
+可选的可观测性栈将 `nodrop_bpf status --json` 和运行时统计转换为 Prometheus 指标。只读 sidecar 还会把 `showcase.lua` 结果转换为原子 snapshot、有界 Prometheus 指标以及中英文 Analysis dashboards：
 
 ```bash
 make demo-up
 make demo-check
+make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
+  ALLOW_MODULE_RELOAD=1
 ```
 
-指标、端点和运行时验收方法见[可观测性](docs/user/observability.zh-CN.md)。
+Sidecar 监听 `http://localhost:9109`，并把 snapshot 写入 `/tmp/nodrop_bpf/analysis.snapshot.json`。指标、面板和无丢失运行时验收方法见[可观测性](docs/user/observability.zh-CN.md)。
+
+## 性能证据
+
+短时功能回归使用一次性 debug Guest；正式测量使用独立、受控的性能 Guest：
+
+```bash
+make lua-bench-smoke VM=kmod-noble-68
+make lua-bench VM=nodrop-perf-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+```
+
+正式套件在不减少原始采集流的前提下，对比仅运行 workload、原始采集、Lua 计数和分析选择四种模式。`kmod-noble-68` 的结果只能作为回归证据；性能结论必须来自固定 4-vCPU/8-GiB 的 `nodrop-perf-68` 环境。详见[性能测试](docs/developer/benchmarking.zh-CN.md)。
 
 ## 文档
 
@@ -105,7 +121,7 @@ make demo-check
 | `user/` | loader、控制 CLI、过滤和统计 |
 | `monitor/` | 同线程 monitor、事件格式化和 Lua runtime |
 | `falco_plugin/` | 可选 Falco source/field-extractor plugin |
-| `observability/` | Prometheus exporter、告警和 Grafana provisioning |
+| `observability/` | Prometheus exporter、只读分析 sidecar、告警和 Grafana provisioning |
 | `scripts/` | 开发、VM、smoke、demo 和 benchmark 自动化 |
 
 ## 安全与支持边界
@@ -116,4 +132,4 @@ NoDrop BPF 当前的构建和运行基线是 x86-64 Linux，并依赖与目标�
 
 见 [LICENSE](LICENSE)。
 
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->

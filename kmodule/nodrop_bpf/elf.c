@@ -43,81 +43,84 @@ padzero(unsigned long elf_bss) {
     return 0;
 }
 
-static unsigned long
-total_mapping_size(const struct elf_phdr *phdr, int nr)
+static int
+elf_mapping_bounds(const struct elf_phdr *phdr, int nr,
+                   unsigned long *min_addr, unsigned long *mapping_size)
 {
-    elf_addr_t min_addr = -1;
-    elf_addr_t max_addr = 0;
+    unsigned long first = ULONG_MAX;
+    unsigned long last = 0;
     bool pt_load = false;
     int i;
 
     for (i = 0; i < nr; i++) {
         if (phdr[i].p_type == PT_LOAD) {
-            min_addr = MIN(min_addr, ELF_PAGESTART(phdr[i].p_vaddr));
-            max_addr = MAX(max_addr, phdr[i].p_vaddr + phdr[i].p_memsz);
+            unsigned long start;
+            unsigned long end;
+
+            if (phdr[i].p_filesz > phdr[i].p_memsz ||
+                phdr[i].p_vaddr >= TASK_SIZE ||
+                phdr[i].p_memsz > TASK_SIZE - phdr[i].p_vaddr)
+                return -EINVAL;
+
+            start = ELF_PAGESTART(phdr[i].p_vaddr);
+            end = ELF_PAGEALIGN(phdr[i].p_vaddr + phdr[i].p_memsz);
+            first = MIN(first, start);
+            last = MAX(last, end);
             pt_load = true;
         }
     }
 
-    return pt_load ? (max_addr - min_addr) : 0;
+    if (!pt_load || last <= first)
+        return -EINVAL;
+
+    *min_addr = first;
+    *mapping_size = last - first;
+    return 0;
 }
 
 static unsigned long
-elf_map(struct file *filep, unsigned long addr,
-        struct elf_phdr *eppnt, int prot, int type,
-        unsigned long total_size) {
-    unsigned long map_addr;
-    unsigned long size = eppnt->p_filesz + ELF_PAGEOFFSET(eppnt->p_vaddr);
-    unsigned long off = eppnt->p_offset - ELF_PAGEOFFSET(eppnt->p_vaddr);
-    addr = ELF_PAGESTART(addr);
-    size = ELF_PAGEALIGN(size);
-
-    /* mmap() will return -EINVAL if given a zero size, but a
-     * segment with zero filesize is perfectly valid */
-    if (!size)
-        return addr;
-
-    /*
-    * total_size is the size of the ELF (interpreter) image.
-    * The _first_ mmap needs to know the full size, otherwise
-    * randomization might put this image into an overlapping
-    * position with the ELF binary image. (since size < total_size)
-    * So we first map the 'big' image - and unmap the remainder at
-    * the end. (which unmap is needed for ELF images with holes.)
-    */
-    if (total_size) {
-        total_size = ELF_PAGEALIGN(total_size);
-        map_addr = vm_mmap(filep, addr, total_size, prot, type, off);
-        if (!BAD_ADDR(map_addr))
-            vm_munmap(map_addr+size, total_size-size);
-    } else {
-        map_addr = vm_mmap(filep, addr, size, prot, type, off);
-    }
-
-    return(map_addr);
-}
-
-/*
- * Load one PT_LOAD segment and materialize trailing zero pages/bss in the
- * same way as Linux 6.8 binfmt_elf does.
- */
-static unsigned long
-elf_load(struct file *filep, unsigned long addr,
-         struct elf_phdr *eppnt, int prot, int type,
-         unsigned long total_size)
+total_mapping_size(const struct elf_phdr *phdr, int nr)
 {
-    unsigned long zero_start, zero_end;
+    unsigned long min_addr;
+    unsigned long mapping_size;
+
+    if (elf_mapping_bounds(phdr, nr, &min_addr, &mapping_size) != 0)
+        return 0;
+    return mapping_size;
+}
+
+static int
+elf_map_reserved_segment(struct file *filep, unsigned long load_bias,
+                         const struct elf_phdr *eppnt, int prot)
+{
+    unsigned long page_addr;
+    unsigned long file_map_size;
+    unsigned long file_offset;
+    unsigned long zero_start;
+    unsigned long zero_end;
+    unsigned long anon_start;
+    unsigned long anon_end;
     unsigned long map_addr;
+
+    page_addr = ELF_PAGESTART(load_bias + eppnt->p_vaddr);
+    zero_start = load_bias + eppnt->p_vaddr + eppnt->p_filesz;
+    zero_end = load_bias + eppnt->p_vaddr + eppnt->p_memsz;
 
     if (eppnt->p_filesz) {
-        map_addr = elf_map(filep, addr, eppnt, prot, type, total_size);
+        if (eppnt->p_offset < ELF_PAGEOFFSET(eppnt->p_vaddr))
+            return -EINVAL;
+
+        file_offset = eppnt->p_offset - ELF_PAGEOFFSET(eppnt->p_vaddr);
+        file_map_size = ELF_PAGEALIGN(eppnt->p_filesz +
+                                      ELF_PAGEOFFSET(eppnt->p_vaddr));
+        map_addr = vm_mmap(filep, page_addr, file_map_size, prot,
+                           MAP_PRIVATE | MAP_FIXED, file_offset);
         if (BAD_ADDR(map_addr))
-            return map_addr;
+            return (int)map_addr;
+        if (map_addr != page_addr)
+            return -EFAULT;
 
         if (eppnt->p_memsz > eppnt->p_filesz) {
-            zero_start = map_addr + ELF_PAGEOFFSET(eppnt->p_vaddr) + eppnt->p_filesz;
-            zero_end = map_addr + ELF_PAGEOFFSET(eppnt->p_vaddr) + eppnt->p_memsz;
-
             /*
              * Zero the end of the last file-backed page. Keep compatibility
              * with non-writable segments where this may legitimately fail.
@@ -126,23 +129,23 @@ elf_load(struct file *filep, unsigned long addr,
                 return -EFAULT;
         }
     } else {
-        map_addr = zero_start = ELF_PAGESTART(addr);
-        zero_end = zero_start + ELF_PAGEOFFSET(eppnt->p_vaddr) + eppnt->p_memsz;
+        zero_start = page_addr;
     }
 
     if (eppnt->p_memsz > eppnt->p_filesz) {
-        int err;
-
-        zero_start = ELF_PAGEALIGN(zero_start);
-        zero_end = ELF_PAGEALIGN(zero_end);
-
-        err = vm_brk_flags(zero_start, zero_end - zero_start,
-                           prot & PROT_EXEC ? VM_EXEC : 0);
-        if (err)
-            map_addr = err;
+        anon_start = eppnt->p_filesz ? ELF_PAGEALIGN(zero_start) : zero_start;
+        anon_end = ELF_PAGEALIGN(zero_end);
+        if (anon_end > anon_start) {
+            map_addr = vm_mmap(NULL, anon_start, anon_end - anon_start, prot,
+                               MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0);
+            if (BAD_ADDR(map_addr))
+                return (int)map_addr;
+            if (map_addr != anon_start)
+                return -EFAULT;
+        }
     }
 
-    return map_addr;
+    return 0;
 }
 
 int
@@ -280,102 +283,88 @@ out:
 
 unsigned long
 elf_load_binary(struct elfhdr *elf_ex,
-        struct file *binary, uint64_t *map_addr,
+        struct file *binary, uint64_t *map_addr, unsigned long *map_len,
         unsigned long no_base, struct elf_phdr *elf_phdrs) {
     int i;
-    int first_pt_load = 1;
-    struct elf_phdr *eppnt;
-    uint64_t load_bias = 0;
-    unsigned long error = ~0UL;
-    unsigned long total_size = 0;
+    int reserve_flags = MAP_PRIVATE | MAP_ANONYMOUS;
+    unsigned long min_addr;
+    unsigned long total_size;
+    unsigned long reserve_addr = 0;
+    unsigned long base;
+    unsigned long load_bias;
+    int error;
+
+    if (map_addr)
+        *map_addr = 0;
+    if (map_len)
+        *map_len = 0;
 
     /* First of all, some simple consistency checks */
     if (elf_ex->e_type != ET_EXEC &&
         elf_ex->e_type != ET_DYN)
-        goto out;
+        return -ENOEXEC;
 
-    eppnt = elf_phdrs;
-    for (i = 0; i < elf_ex->e_phnum; i++, eppnt++) {
-        if (eppnt->p_type == PT_LOAD) {
-            int elf_type = MAP_PRIVATE;
-            int elf_prot = 0;
-            unsigned long vaddr = eppnt->p_vaddr;
-            unsigned long k, _addr;
+    error = elf_mapping_bounds(elf_phdrs, elf_ex->e_phnum,
+                               &min_addr, &total_size);
+    if (error)
+        return error;
 
-            if (eppnt->p_flags & PF_R)
-                elf_prot = PROT_READ;
-            if (eppnt->p_flags & PF_W)
-                elf_prot |= PROT_WRITE;
-            if (eppnt->p_flags & PF_X)
-                elf_prot |= PROT_EXEC;
+    if (elf_ex->e_type == ET_EXEC) {
+        reserve_addr = min_addr;
+        reserve_flags |= MAP_FIXED_NOREPLACE;
+    } else if (no_base) {
+        if (no_base >= TASK_SIZE || min_addr > TASK_SIZE - no_base)
+            return -EINVAL;
+        reserve_addr = ELF_PAGESTART(no_base + min_addr);
+        reserve_flags |= MAP_FIXED_NOREPLACE;
+    }
 
-            if (!first_pt_load) {
-                elf_type |= MAP_FIXED;
-            } else if (elf_ex->e_type == ET_EXEC) {
-                elf_type |= MAP_FIXED_NOREPLACE;
-            } else {
-                total_size = total_mapping_size(elf_phdrs, elf_ex->e_phnum);
-                if (!total_size) {
-                    error = -EINVAL;
-                    goto out;
-                }
+    /*
+     * Keep the entire monitor image reserved while replacing individual
+     * PT_LOAD ranges.  In a shared mm this prevents a concurrently-starting
+     * thread from allocating one image in another image's ELF holes.
+     */
+    base = vm_mmap(NULL, reserve_addr, total_size, PROT_NONE,
+                   reserve_flags, 0);
+    if (BAD_ADDR(base))
+        return base;
+    if (reserve_addr && base != reserve_addr) {
+        vm_munmap(base, total_size);
+        return -EFAULT;
+    }
 
-                /*
-                 * This loader injects the monitor into an already-populated mm.
-                 * For ET_DYN on 6.8+, using a fixed ELF_ET_DYN_BASE collides
-                 * with existing VMAs and vm_mmap() returns -EEXIST. Let the
-                 * first mapping choose a free area, then derive the load bias
-                 * from the address it actually receives.
-                 */
-                load_bias = 0;
-            }
+    load_bias = base - min_addr;
+    for (i = 0; i < elf_ex->e_phnum; i++) {
+        const struct elf_phdr *eppnt = &elf_phdrs[i];
+        int elf_prot = 0;
 
-            _addr = elf_load(binary, load_bias + vaddr,
-                             eppnt, elf_prot, elf_type,
-                             first_pt_load ? total_size : 0);
-            if (!*map_addr)
-                *map_addr = _addr;
-            error = _addr;
-            if (BAD_ADDR(_addr)) {
-                vpr_err("elf map failed target=%llx vaddr=%lx filesz=%llx memsz=%llx flags=0x%x total=%lx ret=%ld\n",
-                        load_bias + vaddr,
-                        vaddr,
-                        (unsigned long long)eppnt->p_filesz,
-                        (unsigned long long)eppnt->p_memsz,
-                        elf_type,
-                        first_pt_load ? total_size : 0,
-                        _addr);
-                vpr_dbg("map segment at %llx failed (%ld)\n", load_bias + vaddr, _addr);
-                goto out;
-            }
-            total_size = 0;
+        if (eppnt->p_type != PT_LOAD)
+            continue;
+        if (eppnt->p_flags & PF_R)
+            elf_prot |= PROT_READ;
+        if (eppnt->p_flags & PF_W)
+            elf_prot |= PROT_WRITE;
+        if (eppnt->p_flags & PF_X)
+            elf_prot |= PROT_EXEC;
 
-            if (first_pt_load) {
-                first_pt_load = 0;
-                if (elf_ex->e_type == ET_DYN) {
-                    load_bias += _addr - ELF_PAGESTART(load_bias + vaddr);
-                }
-            }
-
-            /*
-             * Check to see if the section's size will overflow the
-             * allowed task size. Note that p_filesz must always be
-             * <= p_memsize so it's only necessary to check p_memsz.
-             */
-            k = load_bias + eppnt->p_vaddr;
-            if (BAD_ADDR(k) ||
-                eppnt->p_filesz > eppnt->p_memsz ||
-                eppnt->p_memsz > TASK_SIZE ||
-                TASK_SIZE - eppnt->p_memsz < k) {
-                error = -EINVAL;
-                goto out;
-            }
+        error = elf_map_reserved_segment(binary, load_bias, eppnt, elf_prot);
+        if (error) {
+            vpr_err("elf map failed target=%lx vaddr=%llx filesz=%llx memsz=%llx prot=0x%x reserve=%lx+%lx ret=%d\n",
+                    load_bias + (unsigned long)eppnt->p_vaddr,
+                    (unsigned long long)eppnt->p_vaddr,
+                    (unsigned long long)eppnt->p_filesz,
+                    (unsigned long long)eppnt->p_memsz,
+                    elf_prot, base, total_size, error);
+            vm_munmap(base, total_size);
+            return error;
         }
     }
 
-    error = load_bias;
-out:
-    return error;
+    if (map_addr)
+        *map_addr = base;
+    if (map_len)
+        *map_len = total_size;
+    return load_bias;
 }
 
 unsigned long

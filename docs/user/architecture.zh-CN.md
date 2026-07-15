@@ -16,6 +16,11 @@ tracepoint workload
        + optional Lua callbacks and analysis JSONL
        + optional non-blocking Falco FIFO emission
   -> host thread context restoration
+
+per-thread analysis JSONL
+  -> read-only userspace aggregator
+  -> atomic snapshot + bounded Prometheus metrics
+  -> Grafana analysis dashboard
 ```
 
 ## 职责划分
@@ -27,6 +32,7 @@ tracepoint workload
 | `nodrop_bpf.ko` | 应用运行时过滤、持有每线程状态、缓冲事件、调度刷新并管理生命周期 |
 | Same-thread monitor | 解析记录、写入 `.buf` 输出，并可选执行 Lua callbacks |
 | Userspace control plane | 加载并 attach 程序、配置目标、启动或停止采集并报告状态 |
+| Analysis sidecar | 读取已经完成的 Lua 结果行，并派生有界的 thread、process 和 global 视图 |
 
 内核模块不重新解释 syscall 语义。这样从 schema 生成到 monitor 解析，事件 ABI 始终在同一个位置定义。
 
@@ -38,11 +44,34 @@ tracepoint workload
 
 Monitor 也在被跟踪线程的上下文中运行。执行完成后，内核恢复原线程上下文。待处理记录会在常规事件处理、进程退出、运行时停止或 buffer watermark 刷新时处理。
 
+## 无丢失停止协议
+
+停止采集是 drain 协议，不是立即重置 gate：
+
+```text
+close new syscall admission
+  -> drain per-CPU sys_enter critical sections
+  -> detach sys_enter
+  -> wait for every armed syscall to reach its exit
+  -> detach sys_exit and pass the tracepoint grace barrier
+  -> kernel STOP and final eBPF/threadlet evidence
+  -> DISABLE
+  -> completion receipt and owned-resource release
+```
+
+如果某个 armed syscall 仍被阻塞，控制 stop 会保持 pending，并保留重试所需的 collector、state、BPF links、maps 和 kernel control fd。只有 receipt 与 live kernel state 证明零丢失、一次 stop flush、runtime disabled、gate closed 且无活动线程后，才能报告成功。
+
 ## 可选 Lua 分析
 
 指定 `--script` 后，每个被跟踪线程都会创建独立的 embedded Lua state。策略从共享事件 schema 读取字段，并将有界、扁平的 JSONL 记录写入该线程的分析文件。
 
 Lua 策略错误会被计数，并与核心采集 gate 隔离。浮点状态和宿主线程上下文会通过正常的 monitor 返回链路恢复。
+
+## 可选分析聚合
+
+只读 analysis sidecar 在 monitor 写入后消费带版本的每线程 JSONL。它可以派生 thread、process 和 global 层级的 Top N、错误率和高频视图，而不共享 Lua 状态，也不把事件移动到中心采集缓冲区。
+
+聚合器故障、旧输入或无效分析数据只会改变分析健康状态。它不能降低 capture gate、确认事件、删除结果文件或改变 `.buf` 输出。详细 thread 结果保留在 JSON snapshot 中；Prometheus 只导出有界的 global 和 process 维度。
 
 ## 可选 Falco 桥接
 
@@ -56,5 +85,6 @@ Lua 策略错误会被计数，并与核心采集 gate 隔离。浮点状态和�
 4. 线程和进程退出会在释放状态前处理待处理记录。
 5. Monitor 执行通过预期的上下文恢复链路返回。
 6. Stop 和 unload 会释放 task work、hooks、mappings、buffers 和 RCU-owned state。
+7. 下游分析故障不会改变核心无丢失采集状态。
 
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->

@@ -27,23 +27,117 @@ make bench-smoke VM=kmod-noble-68
 在准备好的专用性能 VM 中执行统一套件：
 
 ```bash
-make bench VM=performance-vm
+make bench VM=nodrop-perf-68
 ```
 
 为每次运行选择唯一输出路径：
 
 ```bash
-make bench VM=performance-vm \
+make bench VM=nodrop-perf-68 \
   BENCH_OUT=/path/to/results/run-001
 ```
 
 Guest 内短测目标接受 `BENCH_SMOKE_OUT`。VM runner 的常规日志目录仍是编排过程的持久化证据。
 
+在调试 Guest 中运行 Lua overhead 和 producer-isolation smoke：
+
+```bash
+make lua-bench-smoke VM=kmod-noble-68
+```
+
+使用记录的 seed 和至少十次重复运行正式套件：
+
+```bash
+make lua-bench VM=nodrop-perf-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+```
+
+## Lua Overhead 模式
+
+Lua 主表使用四个模式，它们具有相同的 workload 预算和调度。三个 NoDrop 模式还使用相同的采集范围和 raw 输出位置：
+
+| 模式 | 含义 |
+| --- | --- |
+| `baseline` | 只运行 workload；不加载项目模块，也不 attach BPF |
+| `raw` | NoDrop 采集和 `.buf` 输出，不加载 Lua |
+| `lua-count` | 相同采集链路，并加载内置 `syscall_count.lua` 策略 |
+| `lua-selective` | 相同采集链路，并加载只统计一个指定 syscall 的分析层策略 |
+
+`lua-selective` 不会过滤原始采集、减少 `.buf` 输出或改变采集策略的 `filtered` 计数器。它衡量字段读取和选择性 Lua 分析，而不是更小的事件流。Sysdig 对比仍属于独立的 extended suite。
+
+正式 runner 会为每个 workload/mode 组合执行一次 warm-up，然后在每次重复中使用带 seed 的平衡模式顺序。Warm-up 和失败尝试都会作为带完整安全证据的数据行保留；后续成功不得替换它们。
+
+### 定向 Workload 采集范围
+
+Lua 套件中的每个 NoDrop 模式都使用相同的 workload 专用选择器：
+
+```text
+nodrop_bpf_ctl start --mode targeted --name <workload-comm> ...
+```
+
+`<workload-comm>` 由 workload 可执行文件名生成，并限制为 Linux task `comm` 宽度。因此，`raw`、`lua-count` 和 `lua-selective` case 采集相同的匹配 workload 线程。Collector、状态查询、benchmark 编排进程和无关 Guest 进程被明确排除在该范围之外。`baseline` case 执行相同的 workload 预算，但不加载模块，也不 attach BPF。
+
+Raw rows、summaries、comparisons 和结论都将该范围标记为 `targeted-workload`。不得把它描述为全局采集，Lua case 也不得通过改变目标选择器获得表面上的性能优势。选择性 Lua 策略只缩小分析范围，不缩小采集范围。
+
+### 固定工作预算
+
+正式 I/O workload 默认使用四个 worker。每个 worker 必须恰好完成 400,000 次迭代，每次迭代执行一次 4-KiB `pwrite`，随后执行一次 4-KiB `pread`。六秒参数是完成 deadline，不代表可以比较不同工作量。任一 worker 超过 deadline 或完成的操作数不同，case 都会失败。Debug smoke 保持 10,000 次迭代预算，因此仍是短时功能检查。
+
+每个正式隔离 case 执行一轮、恰好 20,000 个一毫秒 latency sample。两个固定 CPU 的 worker 必须都报告 ready，之后才统一释放。Producer-on case 使用固定的一毫秒 producer interval 和一字节 write；producer-off 必须报告零 producer syscall。由于固定 sample 预算期间实际完成多少 interval 由调度决定，套件会记录准确 producer count。Debug smoke 将 latency sample 预算降低为 1,000，不能作为正式性能证据。
+
+正式执行会先完成隔离 workload 的 warm-up 和全部测量，再进入大体量 I/O 组；该序列内部的 producer-off/on 顺序和 mode 顺序仍按 seed 平衡。这样可以避免前一组保留的 raw 输出回写污染 latency 实验，但不会取消每个 case 的文件系统 quiet-state 门禁。
+
+Manifest 会记录这些预算，并将其纳入环境指纹。由于 setup 和 teardown syscall 也在采集范围内，raw capture 事件数仍是观测结果；套件通过守恒检查验证它，而不会从 workload 预算推算。
+
+### 严格 cgroup 与存储证据
+
+正式 case 会在 mount、project 和 case 三层启用并复读 `cpu`、`memory`、`io` controller。Controller chain 写入 `manifest.json` 并参与环境指纹。Workload 和 collector scope 各自必须提供八个非负整数字段：CPU total/user/system 时间、`memory.peak`，以及读写字节数和操作数。`cpu.stat`、`memory.peak` 或 `io.stat` 缺失或畸形、probe/case 清理失败，或使用 `cgroup.kill`，都会使正式运行失败。Smoke 可以报告 cgroup accounting 不可用，但不能生成正式证据。
+
+每个正式 case 开始前，Guest 会同步待处理文件系统写入，并等待 `Dirty` 加 `Writeback` 内存满足有界 quiet-state 契约。Case 会保留前后状态。Raw 和 analysis 产物在源与目标位于同一文件系统时直接移动到 case 证据目录，避免第二次完整数据写入；跨文件系统保留才回退为复制并验证删除。
+
+Guest 还会根据完整的剩余 attempt 矩阵动态计算磁盘预算。估算输入包括配置的 mode/workload、warm-up、重复次数、重试、固定 operation/sample 数、每个捕获事件 160 bytes、每 case 256 个固定事件、10% 余量、最大剩余 case、0.5 GiB 辅助空间和 5 GiB reserve。默认正式矩阵初始要求 25,123,841,536 bytes（23.40 GiB）；只有计划 attempt 被消耗或未使用重试被释放后，门槛才会下降。`--min-free-gb` 只能提高该门槛，不能降低它。
+
+Host 在启动 VM 前使用同一个 Guest 估算器。它按文件系统设备归并所有可写 qcow2 镜像、将来的结果副本和 pending baseline；当前单文件系统布局要求 44,946,082,816 bytes（41.86 GiB）。Rsync 前，runner 会用 Guest 的 `du -sb` 实际结果大小替换估算并再次检查。`guest-disk-plan.json`、`host-disk-budget.json` 以及 initial/pre-rsync/completion 日志会保留决策证据，同时 JSON 证据不记录敏感路径字符串。
+
+## Producer 隔离
+
+隔离 workload 将高频 producer 线程和 latency 线程固定到不同 Guest vCPU。正式运行中，latency 线程使用一毫秒 absolute sleep，并恰好记录 20,000 个唤醒延迟样本。每个模式都运行 producer-off 和 producer-on 两种 case，并报告 P50、P95、P99、最大值和 producer throughput。
+
+这是每线程所有权测试：两个线程都保留在选定采集范围内，因此结果衡量一个线程的事件速率和 monitor 工作是否干扰另一个被跟踪线程。
+
+## 性能 Guest
+
+正式结果使用 `nodrop-perf-68` libvirt domain：Ubuntu 24.04.4、Linux 6.8.0-124、4 vCPU、8 GiB RAM、host-passthrough CPU、固定 vCPU 和内部 `clean` snapshot。2-vCPU/4-GiB 的 `kmod-noble-68` Guest 只用于功能 smoke。
+
+克隆 Guest 时，应先提高 persistent maximum vCPU 数量，再设置 current vCPU 数量。首次网络 oracle 前还必须替换克隆的 netplan MAC match 并重置 machine identity。只有 hostname、DHCP、kernel、BTF、toolchain、taint、vCPU 数、内存和 pinning 全部验证后，才能创建 clean snapshot。
+
+正式运行前，Host runner 会拒绝并发 VM，记录 Host topology 和 libvirt pinning，把所有可用 CPU governor control 切换为 `performance`，并在任意退出路径恢复原来的精确值。持久化的 before、active 和 after governor 文件必须证明恢复状态与初始状态逐字节一致。
+
+### 正式运行噪声控制
+
+正式 runner 把后台工作视为实验合同的一部分。在专用 Guest 内，它会发现全部 system-manager timer，先对 timer/scheduler 触发源应用 runtime mask，暂停 timer unit 和活动 cron scheduler，并在触碰其 trigger service 前证明这些触发源已经 inactive。已经运行的 trigger service 会保持未 mask，让 package service、lock 和真实 apt/dpkg/unattended-upgrade worker 自然结束；连续两个 quiet sample 后，guard 才会 runtime-mask trigger service，并执行最终的全 unit 验证。发现过程会合并 concrete timer unit file 和全部 loaded concrete timer instance，包括已实例化 template 及 transient/generated unit。未实例化的 `name@.timer` 定义会进入证据和环境 fingerprint，但不会被当作可运行 unit 查询。`systemctl mask` 或 `systemctl stop` 返回成功只属于动作证据：全部 timer 和 takeover 时处于 active 的 scheduler 都必须在 30 秒内，以 250 毫秒间隔连续两个 sample 保持 `ActiveState=inactive`、runtime mask 生效且没有 pending job。每次状态读取都必须成功返回完整的 common 及 unit-type-specific property 集；partial 输出、已选 unit 缺失、命令 timeout，或在 absolute deadline 到达时及之后才返回的结果，都会 fail-closed。Runtime mask 可能使 takeover 时 active 的 timer 进入 systemd 锁存的 `failed` 状态。在同一个 30 秒预算内，guard 可以对每个此类 timer 或原本 active 的 scheduler 执行一次 `reset-failed`；这只是修复动作，不是验收成功，后续 sample 仍必须证明该 unit 真正进入 inactive。Takeover 前已经 failed 的 unit 和任何 trigger service 都不会被 reset。后续 180 秒 package-quiescence 预算覆盖 trigger 状态、锁持有者和进程身份查询的完整链路。只有截断 comm、精确脱敏 argv 角色和 `unattended-upgrades.service` cgroup 全部匹配时，常驻的 `unattended-upgrade-shutdown --wait-for-signal` 才会被视为 benign；任何近似项和真实 worker 即使 `write_bytes=0` 也仍然阻塞。完整 argv 永远不会写入证据。Runner 绝不会 stop、kill 或 reset trigger service，也不会使用 `cgroup.kill` 制造空闲状态。`guest-noise-control.json` 会记录发现的 unit、锁持有者、脱敏进程角色、执行动作、有序 `activation_sequence`、`inactive_settle` sample，以及成功或失败时的完整 `active_attempt`。
+
+直接 Guest 执行和非正式 smoke 保留默认的 `live` 恢复路径。该路径以 500 毫秒间隔最多轮询 180 秒，并要求连续两个 sample 同时满足规范化 takeover 状态精确一致、没有 unit 级 pending `Job`、trigger service 已 inactive 且无需 daemon-reload。`JobType` 继续只作为可选诊断证据，因为它属于 job object 而不是 unit object。Late success 会被拒绝，`restore_settle` 会保存这次有界尝试。该 live 路径是直接 Guest 使用时的安全合同，不能生成正式性能证据。
+
+只有正式 outer runner 可以请求 `host-clean-snapshot` 恢复。Guest 会保留全部 Runner 创建的 runtime mask，不会 unmask 或 restart maintenance unit，并封存 selected-unit inventory 和 quiet projection，最终进入 `handoff-ready`，restore 状态为 `awaiting-host-revert`。Guest manifest 会记录 `runtime_evidence_disposition=provisional-awaiting-host-revert`；它不能宣称已经恢复或验收。
+
+收集 Guest 结果并记录 Host pre-restore 证据后，Host 会执行最后一次只读 SSH 验证。它重新计算已封存 projection，并证明全部 Runner 所属 mask 仍然有效、所有已选 timer/scheduler/trigger unit 都处于 inactive 且没有 job、daemon-reload 状态干净、package lock 和匹配的 maintenance process 为空，以及 live projection 与 Guest seal 一致。生成的 `guest-handoff.pre-revert.json` 状态为 `verified`。这是最后一个允许执行的 Guest 命令；之后禁止再次 SSH。随后 Host 使用有界 libvirt 操作，在需要时 destroy 正在运行的 domain，还原请求的 `clean` snapshot，验证 VM/snapshot 身份未变化且最终状态为 `shut off`，并写入状态为 `restored-by-clean-snapshot` 的 `guest-restoration.json`。Host 不会仅为再次检查 snapshot 而重新启动 Guest。
+
+Guest 噪声防护生效后，套件会先执行一次最长 180 秒的文件系统 settle 门禁，要求 Dirty+Writeback 连续八个 250 毫秒 sample 不超过 1 MiB。现有 per-case 门禁仍保持 30 秒和两个 sample。`suite-filesystem-settle.json` 以及每个 case 的 `filesystem-settle.json` 都是正式证据；即使稍后重试会安静，timeout 仍属于失败的 case 或 suite。
+
+在 Host 上，正式 VM 活动期间，`system.slice`、`user.slice` 和 `init.scope` 中的普通工作会被限制到已配置 QEMU vCPU pin 的逻辑 CPU 补集。`machine.slice` 的 CPU 控制状态只观察、绝不修改；VM 运行期间其 population 自然会变化。应用 shield 前，Runner 会记录完整的 cpuset-controller 拓扑，并在发现无关的非默认 cpuset mask、接口不完整或 machine slice 已有 population 时拒绝运行。VM 活动期间，唯一允许的动态 cpuset 例外是一个与 plan v2 `vm_name` 匹配的 libvirt scope；其 controller 层级、`emulator` 和全部 `vcpuN` 子项都必须完整，并与 domain pinning 精确一致。VM 名称错误、子项缺失或多余、mask 错误、出现 `iothread`、第二个 scope 或其他无关非默认 cpuset，都会使运行失败。
+
+VM 仍活动时，Runner 会先记录稳定的 pre-restore 视图，完成最后一次 Guest verifier，随后 destroy 并还原 VM，再恢复 Host CPU 控制。Host 的每个 `systemctl show`、`set-property` 和 `daemon-reload` 都有硬 timeout，默认五秒，屏蔽 signal 的 cleanup 阶段也不例外。每个 libvirt 命令都经过 Runner 的有界 virsh wrapper，默认十秒，并采用 TERM 后 KILL 的升级；libvirt timeout 会被记录，cleanup 仍继续尝试恢复 governor 和 shield。由于 libvirt cgroup 删除可能晚于 domain shutdown，restore readiness 不使用单次 sample，而是最多轮询 10 秒、间隔 100 毫秒；每次查询只能使用剩余的 absolute budget，late success 会被拒绝。成功要求 `machine.slice` 不再 populated、Runner 所属 scope 已消失、machine/libvirt scope 合同成立，并且每个目标 unit 处于已验证的 active 状态、已恢复状态，或 Runner 所属的 sticky 中间状态：systemd 已清除继承的 `AllowedCPUs`，但 live cpuset 仍保留 shield mask。Cleanup 可以从该 Runner 所属的 partial state 重入，继续受保护的 controller/runtime-control 恢复，而不要求先回到全新起点。`host-cpu-shield.restore-ready.json` 及其 `.settle.json` sidecar 会保留最终状态、attempt history/status 和最后失败边界。Timeout 仍会使运行失败，但清理会继续使用 Runner 所属的恢复路径；用户不得手工删除 cgroup。
+
+每份 snapshot 仍会记录完整的 cpuset node count 和 path digest。Cgroup v2 可能自然增加或删除 cpuset 状态仍为默认值的瞬态节点，因此只有 `cpuset_nodes_checked` 或 `cpuset_node_paths_sha256` 不同会作为证据保留，但本身不会使 restore readiness 或最终 after 状态失败。该例外范围严格受限：enabled-controller 拓扑、接口完整性、machine/libvirt scope inventory、非目标 non-default cpuset、目标 mask、systemd 与 runtime-control 表示，以及 effective-CPU 语义仍然是严格门禁。若保存状态使用继承空 cpuset，Linux 6.8 恢复会按“最深层先禁用、最浅层先启用”的顺序回收已记录的 cpuset-controller delegation，并恢复精确的 runtime-control 文件。任何与安全相关的拓扑漂移或语义恢复不一致都会使运行失败。
+
+这只是 logical-vCPU shielding，不是完整的物理核隔离：SMT sibling、root cgroup 内核线程和 IRQ 处理仍可能引入噪声。严格 CV 门禁继续作为最终标准；完整 block 不可判定时应保留证据并排查，不能发布结果或删除异常点。
+
 ## 运行前准备
 
 1. 对同一 commit 通过确定性检查、构建和严格运行时 smoke。
 2. 使用稳定的 VM 定义、快照、vCPU/内存配置、存储、governor 和 workload 工具链。
-3. 检查可用磁盘空间和对比工具产物。
+3. 确认生成的 Guest/Host 磁盘计划通过，并检查对比工具产物；不得用固定可用空间猜测替代动态门禁。
 4. 在查看结果前预先定义模式、workload、重复次数、warm-up、时长、过滤范围和验收阈值。
 5. 记录每个模式是 `global` 还是 `targeted`，以及属于 primary 还是 extended 对比。
 6. 使用唯一 marker 和输出目录，不得向旧运行追加含义不明的数据行。
@@ -63,15 +157,28 @@ Guest 内短测目标接受 `BENCH_SMOKE_OUT`。VM runner 的常规日志目录�
 - driver/event seen、用户态 success、drop 及其分类；
 - 适用时的 attach 成功/失败、skipped/filtered、timeout 和 active thread；
 - capture-success ratio 和输出字节数；
+- workload 和 collector cgroup CPU、`memory.peak` 及 I/O 统计；
+- 每 case 文件系统 writeback quiet-state 证据；
+- Guest timer/service 噪声控制、封存 handoff、最终 Host verifier、clean-snapshot 恢复和 suite 级文件系统 settle 证据；
+- Host logical-CPU shield 计划、全树 cpuset 门禁、before/active/pre-restore/after 证据、已记录的默认节点变化，以及严格的 controller/runtime-control 语义恢复；
+- Guest 剩余矩阵磁盘检查，以及 Host initial/pre-rsync/completion 容量证据；
+- 分别统计原始 `.buf` bytes 和 analysis JSONL bytes；
+- 隔离 case 的 latency P50/P95/P99/max 和原始样本；
 - stdout/stderr、状态、dmesg delta 和 invariant violation；
 - 清理结果和最终模块状态。
 
-完整 runner 会生成 raw runs、primary/extended summary、iteration delta、merged CSV 和 invariant violation。派生图表应以原始表为事实来源。
+Lua 套件会生成 `manifest.json`、`raw_runs.tsv`、`summary.tsv`、`comparisons.tsv`、`invariant_violations.tsv` 和每 case 日志。现有对比套件继续生成 primary/extended summary、iteration delta 和 merged CSV。派生图表应以原始表为事实来源。正式 deferred Guest 会把 raw capture 标记为 `retained-awaiting-host-attestation` 并继续保留；Host 收集后会重新验证行数、字节数和 SHA256，只有 runner attestation 与 baseline 晋升成功后才删除。Handoff、恢复、attestation 或晋升失败时必须保留 raw 证据。
+
+## Settled 采集证据
+
+每个非 baseline 的 Lua benchmark case 都必须等 workload 完整退出后，才能接受采集证据。在 collector 仍运行时，套件持续轮询一组 status JSON 和 collector stats，直到规范化后连续两组完整数据逐字节等价。完整数据要求 active workload thread 为零、计数字段齐全，并且 eBPF status 与 collector statistics 一致。
+
+只有第二组相同数据会写为 `status.settled.json` 和 `stats.settled.env`。随后停止 collector。Control stop 只有验证匹配的 completion receipt 和 live disabled kernel state 后才成功，其 `nodrop-final` statistics 还必须与 settled statistics 相同。所有新生成 raw `.buf` 文件中的换行分隔事件总数必须等于 `threadlet_emitted`；`artifacts.tsv` 保存每个文件的 byte count、line count 和 SHA256。计数未 settled、final stats 发生变化、receipt 或 raw 输出缺失、行数不匹配都会使 case 失败。
 
 ## 运行纪律
 
 - 每个选定模式在记录重复前先 warm up。
-- 保持模式顺序和 cooldown 策略稳定；如随机化则明确记录。
+- 使用并记录配置的 seed；观察结果后不得改变模式顺序。
 - 每个 case 前后记录可用磁盘空间。
 - 只停止 benchmark 自己拥有的进程和模块。
 - 重试必须在数据中可见，不得静默替换失败运行。
@@ -80,8 +187,20 @@ Guest 内短测目标接受 `BENCH_SMOKE_OUT`。VM runner 的常规日志目录�
 
 ## 验收与报告
 
-当每个选定 case 均完成或具有明确失败原因、必需输出能够解析、invariant 检查通过、dmesg 中没有意外 oops/panic/BUG/verifier 拒绝，并且清理达到声明的最终状态时，benchmark 才可验收。
+失败 case 具有明确原因，可以使本次运行的证据完整，但不能使正式结果可接受。正式验收要求所有选定 case 成功、必需输出可解析、dmesg 不包含意外 oops/panic/BUG/verifier rejection、清理达到声明的最终状态，并且每个 summary block 都可判定。所有 NoDrop drop category、tail-call/filler skip category、attach failure 和 invariant violation 都必须为零；eBPF 与 threadlet 的 seen/emitted 必须精确守恒。Targeted filtering 只允许在运行前明确声明，并且在被比较模式之间必须保持相同。
 
-应报告多次重复的中位数和离散程度，而不是挑选最好的一次。采集正确性和 workload throughput 分开陈述，每个结果旁都标注对比范围，并把调试 VM 数字标记为回归证据。如果基线的内核、工具链、workload 或采集范围不同，应作为新系列报告，而不是直接计算 delta。
+应报告多次重复的 P50/P95/P99 和 CV，而不是挑选最好的一次。Throughput CV 超过 5%、producer throughput CV 超过 5%或 latency-P99 CV 超过 10%时，对应结果为 inconclusive，必须完整重跑，不能选择性替换。
 
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+只有来自 `nodrop-perf-68` 的完整正式运行才能提供可引用的性能数字或 accepted baseline。`kmod-noble-68`、smoke 模式、不完整的 mode/workload 矩阵或少于十次重复的结果，只能作为功能回归证据。
+
+## Accepted Baseline 生命周期
+
+首次稳定的正式运行会在 `/srv/kernel-module-lab/baselines/nodrop_bpf/nodrop-perf-68/lua-overhead/series/<fingerprint>/` 下建立不可覆盖、与环境绑定的 accepted baseline。之后环境匹配的运行会自动选择该 series；如果 median throughput 下降超过 10%，或 isolation P99 超过 `max(1.25 × baseline, baseline + 50 microseconds)`，则默认 regression gate 失败。CPU、内存和输出大小变化只报告，不作为硬门禁。Kernel、toolchain、VM topology、governor、storage、workload、benchmark contract 或 capture scope 变化时，会建立新的 fingerprinted series，而不会覆盖旧 baseline。
+
+Host runner 为正式运行创建唯一的源码 tar snapshot，并校验传输前、传输后以及 Guest 内的 SHA256 完全相同。Guest 生成的完整 baseline candidate 会先复制到目标文件系统中的隐藏 `.pending-<run-id>` 目录；此时它还不是 accepted baseline。
+
+正式验收遵循固定状态链：Guest 噪声控制 active；Guest `handoff-ready` 且 `awaiting-host-revert`；Host pre-revert verifier 为 `verified`；`guest-restoration.json` 为 `restored-by-clean-snapshot`；最后 `runner-attestation.json` 为 `accepted`。Host 必须先验证 Guest BPF/module 清理、governor 与 logical-CPU shield 精确恢复、最终磁盘证据、VM 回到请求的 `clean` snapshot，以及 Host 安全状态未改变，之后才能生成 schema 为 `nodrop.benchmark.runner-attestation/v2` 的文件。
+
+Accepted 目录采用精确的 16 文件普通文件合同：`manifest.json`、`summary.tsv`、`guest-noise-control.json`、`suite-filesystem-settle.json`、`host-disk-budget.json`、`source-snapshot.json`、`source-provenance.before.json`、`source-provenance.after.json`、`host-governors.before.tsv`、`host-governors.active.tsv`、`host-governors.pre-restore.tsv`、`host-governors.after.tsv`、`host-cpu-shield.pre-restore.json`、`host-cpu-shield.after.json`、`guest-restoration.json` 和 `runner-attestation.json`。Attestation 会哈希绑定其 schema 要求保留的每个文件，并绑定源码传输身份、Guest 封存 handoff、clean-snapshot 恢复、Host shield/governor 生命周期及清理结果。只有固定 bundle 验证通过后，才通过原子 no-replace rename 晋升 pending 目录。信号、运行、清理、handoff、snapshot 恢复、attestation 或晋升任一步失败都会删除 Runner 所属的 pending 状态，且不得留下本次失败运行产生的 baseline。已有 accepted series 必须通过验证，并且永不覆盖。
+
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->

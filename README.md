@@ -12,6 +12,8 @@ syscall tracepoints
   -> same-thread monitor
   -> /tmp/nodrop/*.buf
        + optional Lua analysis JSONL
+         -> optional read-only aggregation sidecar
+         -> snapshot, Prometheus metrics, and Grafana Analysis dashboard
        + optional Falco FIFO bridge
 ```
 
@@ -70,21 +72,35 @@ sudo nodrop_bpf start \
   --script /usr/lib/nodrop_bpf/lua/syscall_count.lua
 ```
 
-`output.emit(type, fields)` produces bounded JSONL analysis records without accepting a caller-selected output path. The bundled policies cover syscall counts, error rates, and high-rate detection. A separate fixed FIFO bridge can feed raw event JSONL to the optional Falco plugin.
+`output.emit(type, fields)` produces bounded JSONL analysis records without accepting a caller-selected output path. The bundled policies cover syscall counts, error rates, high-rate detection, and `showcase.lua`, which emits one-second per-thread syscall facts for downstream thread, process, and global aggregation. A separate fixed FIFO bridge can feed raw event JSONL to the optional Falco plugin.
 
 - [Lua policies](docs/user/lua-policies.md)
 - [Falco integration](docs/user/falco-integration.md)
 
 ## Observability
 
-The optional observability stack exports `nodrop_bpf status --json` and runtime statistics to Prometheus, then provisions alert rules and Grafana dashboards:
+The optional observability stack exports `nodrop_bpf status --json` and runtime statistics to Prometheus. A read-only sidecar also turns `showcase.lua` results into an atomic snapshot, bounded Prometheus metrics, and English/Chinese Analysis dashboards:
 
 ```bash
 make demo-up
 make demo-check
+make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
+  ALLOW_MODULE_RELOAD=1
 ```
 
-See [Observability](docs/user/observability.md) for metrics, endpoints, and runtime acceptance.
+The sidecar listens on `http://localhost:9109`; its snapshot is also written to `/tmp/nodrop_bpf/analysis.snapshot.json`. See [Observability](docs/user/observability.md) for metrics, dashboards, and zero-loss runtime acceptance.
+
+## Performance evidence
+
+Use the disposable debug Guest for a short functional regression run, and a dedicated controlled Guest for formal measurements:
+
+```bash
+make lua-bench-smoke VM=kmod-noble-68
+make lua-bench VM=nodrop-perf-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+```
+
+The formal suite compares workload-only, raw capture, Lua counting, and analysis-selective modes without reducing the raw capture stream. Results from `kmod-noble-68` are regression evidence only; performance claims belong to the pinned 4-vCPU/8-GiB `nodrop-perf-68` environment. See [Benchmarking](docs/developer/benchmarking.md).
 
 ## Documentation
 
@@ -105,7 +121,7 @@ See [Observability](docs/user/observability.md) for metrics, endpoints, and runt
 | `user/` | loader, control CLI, filters, and statistics |
 | `monitor/` | same-thread monitor, event formatter, and Lua runtime |
 | `falco_plugin/` | optional Falco source and field-extractor plugin |
-| `observability/` | Prometheus exporter, alerts, and Grafana provisioning |
+| `observability/` | Prometheus exporter, read-only analysis sidecar, alerts, and Grafana provisioning |
 | `scripts/` | development, VM, smoke, demo, and benchmark automation |
 
 ## Safety and support boundary
@@ -116,4 +132,4 @@ The current NoDrop BPF build and runtime baseline is Linux x86-64 with kernel-ve
 
 See [LICENSE](LICENSE).
 
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->

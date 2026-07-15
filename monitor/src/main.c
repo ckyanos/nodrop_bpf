@@ -1,4 +1,6 @@
+#include <errno.h>
 #include <stdio.h>
+#include <string.h>
 #include <unistd.h>
 #include <inttypes.h>
 #include <sys/time.h>
@@ -10,16 +12,14 @@
 #include "nodrop_bpf_abi.h"
 #include "lua_runtime.h"
 #include "lua_field.h"
+#include "output_path.h"
 #include "parser.h"
 #include "common.h"
-
-#ifndef PATH_FMT
-#define PATH_FMT STORE_PATH "/%u-%ld.buf"
-#endif
 
 static char path[100];
 static struct timeval tv;
 static unsigned int tid;
+static struct nod_output_identity output_identity;
 
 static const char *__print_format[PT_UINT64 + 1][PF_OCT + 1] = {
     [PT_NONE] = {"", "", "", "", ""},/*empty*/
@@ -149,9 +149,16 @@ static int _parse(FILE *out, struct nod_event_hdr *hdr, char *buffer, void *__da
 }
 
 void nod_monitor_init(int argc, char *argv[], char *env[]) {
+    int written;
+
     gettimeofday(&tv, NULL);
     tid = (unsigned int)syscall(SYS_gettid);
-    sprintf((char *)path, PATH_FMT, tid, tv.tv_sec * SECOND_IN_US + tv.tv_usec);
+    written = snprintf(path, sizeof(path), "%u-%llu.buf", tid,
+                       (unsigned long long)tv.tv_sec * SECOND_IN_US +
+                       (unsigned long long)tv.tv_usec);
+    if (written < 0 || (size_t)written >= sizeof(path))
+        path[0] = '\0';
+    memset(&output_identity, 0, sizeof(output_identity));
     lua_runtime_init();
 }
 
@@ -162,28 +169,54 @@ int nod_monitor_main(char *buffer, struct nod_buffer_info *buffer_info,
     struct nod_event_hdr *hdr;
     struct lua_event evt;
     FILE *file;
+    size_t remaining;
+    int output_error = 0;
+    int output_fd;
 
     lua_runtime_bind(buffer_info, tid);
     (void)lua_run_script(policy);
 
-    if(!(file = fopen((const char *)path, "wb+"))) { // TEMP
+    output_fd = nod_output_open_regular(path, 1, 0, &output_identity);
+    if(output_fd < 0) {
         perror("Cannot open log file");
+        return 0;
+    }
+    file = fdopen(output_fd, "ab");
+    if(!file) {
+        int saved_errno = errno;
+
+        (void)close(output_fd);
+        errno = saved_errno;
+        perror("Cannot create log stream");
         return 0;
     }
 
     ptr = buffer;
     buffer_end = ptr + buffer_info->tail;
     while (ptr < buffer_end) {
+        remaining = (size_t)(buffer_end - ptr);
+        if(remaining < sizeof(*hdr)) {
+            fprintf(stderr, "truncated event header in monitor: %zu bytes\n", remaining);
+            output_error = EPROTO;
+            break;
+        }
         hdr = (struct nod_event_hdr *)ptr;
-        if((size_t)(buffer_end - ptr) < sizeof(*hdr) ||
-           hdr->len > (size_t)(buffer_end - ptr) || nod_event_validate(hdr) != 0) {
+        if(hdr->len > remaining || nod_event_validate(hdr) != 0) {
             fprintf(stderr, "invalid event length in monitor: %u\n", hdr->len);
+            output_error = EPROTO;
             break;
         }
         buffer_info->n_solved_evts++;
         evt.raw = hdr;
         lua_on_event(&evt);
-        _parse(file, hdr, (char *)(hdr + 1), 0);
+        if(_parse(file, hdr, (char *)(hdr + 1), 0) != 0) {
+            output_error = EPROTO;
+            break;
+        }
+        if(ferror(file)) {
+            output_error = errno != 0 ? errno : EIO;
+            break;
+        }
         ptr += hdr->len;
     }
 
@@ -191,7 +224,17 @@ int nod_monitor_main(char *buffer, struct nod_buffer_info *buffer_info,
         lua_on_capture_end();
     }
 
-    fclose(file);
+    if(fflush(file) != 0 || ferror(file)) {
+        output_error = errno != 0 ? errno : EIO;
+    }
+    if(fclose(file) != 0 && output_error == 0) {
+        output_error = errno != 0 ? errno : EIO;
+    }
+    if(output_error != 0) {
+        errno = output_error;
+        perror("Cannot persist log file");
+        return -1;
+    }
     buffer_info->nevents = buffer_info->tail = 0;
 
     return 0;

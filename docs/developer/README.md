@@ -16,6 +16,7 @@ This section is for people who build, change, test, or investigate NoDrop BPF. I
 | [VM testing](vm-testing.md) | Running any module, BPF, monitor, unload, or runtime acceptance path |
 | [Debugging](debugging.md) | Locating the first failing boundary and preserving useful evidence |
 | [Benchmarking](benchmarking.md) | Running reproducible smoke or full capture comparisons |
+| [Analysis aggregation](analysis-aggregation.md) | Maintaining cross-thread Lua result aggregation, snapshots, metrics, or cardinality bounds |
 
 ## System boundary
 
@@ -61,4 +62,4 @@ Repository records are the source of truth for commands, failures, corrections, 
 
 For the enforcement details used by repository tooling, see the [mandatory development workflow](../development-workflow.md).
 
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->

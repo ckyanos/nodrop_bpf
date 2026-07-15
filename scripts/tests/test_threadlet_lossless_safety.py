@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""Static safety contracts for the same-thread NoDrop data plane."""
+
+from __future__ import annotations
+
+from pathlib import Path
+import re
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+THREADLET = ROOT / "kmodule/nodrop_bpf/threadlet.c"
+PROCINFO = ROOT / "kmodule/nodrop_bpf/procinfo.h"
+EVENTS = ROOT / "include/events.h"
+LOADER = ROOT / "kmodule/nodrop_bpf/loader.c"
+STARTUP = ROOT / "monitor/src/startup.c"
+MONITOR_MAIN = ROOT / "monitor/src/main.c"
+PRIVIL = ROOT / "kmodule/nodrop_bpf/privil.c"
+PROC = ROOT / "kmodule/nodrop_bpf/proc.c"
+KERNEL_RUNTIME = ROOT / "kmodule/nodrop_bpf/runtime.c"
+TRACE = ROOT / "kmodule/nodrop_bpf/trace.c"
+MAPS = ROOT / "kmodule/bpf/maps.h"
+BPF = ROOT / "kmodule/bpf/nodrop.bpf.c"
+RUNTIME = ROOT / "user/nodrop_runtime.c"
+USER = ROOT / "user/nodrop.c"
+CTL = ROOT / "scripts/ctrl/nodrop_bpf_ctl.c"
+
+
+def function_body(source: str, start: str, end: str) -> str:
+    begin = source.index(start)
+    finish = source.index(end, begin)
+    return source[begin:finish]
+
+
+class ThreadletLosslessSafetyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.threadlet = THREADLET.read_text(encoding="utf-8")
+        cls.procinfo = PROCINFO.read_text(encoding="utf-8")
+        cls.events = EVENTS.read_text(encoding="utf-8")
+        cls.loader = LOADER.read_text(encoding="utf-8")
+        cls.startup = STARTUP.read_text(encoding="utf-8")
+        cls.monitor_main = MONITOR_MAIN.read_text(encoding="utf-8")
+        cls.privil = PRIVIL.read_text(encoding="utf-8")
+        cls.proc = PROC.read_text(encoding="utf-8")
+        cls.kernel_runtime = KERNEL_RUNTIME.read_text(encoding="utf-8")
+        cls.trace = TRACE.read_text(encoding="utf-8")
+        cls.maps = MAPS.read_text(encoding="utf-8")
+        cls.bpf = BPF.read_text(encoding="utf-8")
+        cls.runtime = RUNTIME.read_text(encoding="utf-8")
+        cls.user = USER.read_text(encoding="utf-8")
+        cls.ctl = CTL.read_text(encoding="utf-8")
+
+    def test_kernel_owns_producer_cursor_and_generation(self) -> None:
+        nod_buffer = function_body(
+            self.events, "struct nod_buffer {", "};\n#endif //__KERNEL__"
+        )
+        for field in (
+            "uint64_t producer_nevents;",
+            "uint32_t producer_tail;",
+            "uint64_t capture_generation;",
+        ):
+            self.assertIn(field, nod_buffer)
+
+        submit = function_body(
+            self.threadlet,
+            "int threadlet_submit_raw",
+            "bool threadlet_current_is_monitor_internal",
+        )
+        self.assertIn("tail = buffer->producer_tail;", submit)
+        self.assertIn("BUFFER_SIZE - tail", submit)
+        self.assertNotIn("info->tail", submit)
+        self.assertNotIn("buffer.info->tail", submit)
+        self.assertIn("tail > BUFFER_SIZE", submit)
+
+        query = function_body(
+            self.threadlet,
+            "void threadlet_query_lua_status",
+            "int threadlet_prepare_current",
+        )
+        self.assertIn("p->buffer.capture_generation", query)
+        self.assertNotIn("buffer.info->capture_generation) != generation", query)
+
+    def test_handoff_page_is_snapshot_only_and_raw_mapping_cannot_gain_write(self) -> None:
+        publish = function_body(
+            self.threadlet,
+            "static int nod_bpf_publish_handoff(struct nod_proc_info *p)\n{",
+            "static void nod_bpf_complete_handoff(struct nod_proc_info *p)\n{",
+        )
+        self.assertIn("buffer->producer_nevents", publish)
+        self.assertIn("buffer->producer_tail", publish)
+        self.assertIn("WRITE_ONCE(buffer->info->tail, tail)", publish)
+
+        mmap_body = function_body(
+            self.threadlet,
+            "static int nod_bpf_proc_mmap",
+            "static int nod_bpf_proc_release",
+        )
+        self.assertIn("vm_flags_clear(vma, VM_MAYWRITE)", mmap_body)
+        self.assertIn("vm_flags_clear(vma, VM_MAYEXEC)", mmap_body)
+        self.assertIn("p->active_ioctl_file != filp", mmap_body)
+        self.assertLess(
+            mmap_body.index("p->active_ioctl_file != filp"),
+            mmap_body.index("remap_vmalloc_range"),
+        )
+
+    def test_monitor_output_ack_is_checked_before_every_handoff_clear(self) -> None:
+        acknowledgement = function_body(
+            self.threadlet,
+            "static void nod_bpf_note_handoff_result(struct nod_proc_info *p)\n{",
+            "static void nod_bpf_complete_handoff(struct nod_proc_info *p)\n{",
+        )
+        self.assertIn("READ_ONCE(p->buffer.info->tail)", acknowledgement)
+        self.assertIn("READ_ONCE(p->buffer.info->nevents)", acknowledgement)
+        self.assertIn("runtime_set_last_error(-EIO)", acknowledgement)
+        self.assertIn("runtime_set_invariant_violation(true)", acknowledgement)
+        self.assertEqual(
+            self.threadlet.count("nod_bpf_note_handoff_result(p);"), 3
+        )
+
+        monitor = function_body(
+            self.monitor_main,
+            "int nod_monitor_main",
+            "\n}\n",
+        )
+        for marker in ("fflush(file)", "ferror(file)", "fclose(file)"):
+            self.assertIn(marker, monitor)
+        self.assertIn("if(output_error != 0)", monitor)
+        self.assertLess(
+            monitor.index("if(output_error != 0)"),
+            monitor.index("buffer_info->nevents = buffer_info->tail = 0"),
+        )
+
+    def test_watermark_queues_noalloc_task_work_and_never_overwrites_overflow(self) -> None:
+        submit = function_body(
+            self.threadlet,
+            "int threadlet_submit_raw",
+            "bool threadlet_current_is_monitor_internal",
+        )
+        self.assertIn("nod_bpf_queue_monitor_work(p)", submit)
+        self.assertLess(
+            submit.index("nod_bpf_queue_monitor_work(p)"),
+            submit.index("runtime_note_emitted()"),
+        )
+        self.assertIn("runtime_note_dropped_ring_full()", submit)
+        self.assertIn("runtime_set_invariant_violation(true)", submit)
+        self.assertNotIn("dst = (struct nod_event_hdr *)buffer->overflow.addr", submit)
+
+        queue = function_body(
+            self.threadlet,
+            "static int nod_bpf_queue_monitor_work",
+            "int threadlet_submit_raw",
+        )
+        self.assertIn("TWA_RESUME | TWAF_NO_ALLOC", queue)
+        self.assertIn("refcount_inc_not_zero(&p->refs)", queue)
+        self.assertIn("p->monitor_work_ref_held = true", queue)
+
+    def test_builder_and_stop_have_an_inflight_drain_barrier(self) -> None:
+        begin = function_body(
+            self.threadlet,
+            "int threadlet_event_begin",
+            "int threadlet_event_append_param",
+        )
+        self.assertIn("atomic_inc(&g_inflight_builders)", begin)
+        self.assertIn("builder->inflight_held = true", begin)
+
+        commit = function_body(
+            self.threadlet,
+            "int threadlet_event_commit",
+            "int threadlet_event_abort",
+        )
+        abort = function_body(
+            self.threadlet,
+            "int threadlet_event_abort",
+            "int threadlet_flush_current",
+        )
+        self.assertIn("nod_bpf_builder_release(builder)", commit)
+        self.assertIn("nod_bpf_builder_release(builder)", abort)
+
+        stop = function_body(
+            self.threadlet, "int threadlet_stop(void)", "int threadlet_quiesce"
+        )
+        order = [
+            stop.index("tracepoint_synchronize_unregister()"),
+            stop.index("WRITE_ONCE(g_recording, false)"),
+            stop.index("atomic_read(&g_inflight_builders) == 0"),
+            stop.index("nod_proc_traverse(__proc_queue_stop_flush)"),
+            stop.index("nod_bpf_drain_complete()"),
+            stop.index("g_accept_new_monitors = false"),
+        ]
+        self.assertEqual(order, sorted(order))
+        self.assertIn("return -EINPROGRESS", stop)
+
+        stop_case = function_body(
+            self.proc,
+            "case NOD_IOCTL_STOP_RECORDING:",
+            "default:",
+        )
+        self.assertLess(
+            stop_case.index("rc = threadlet_stop()"),
+            stop_case.index("runtime_stop_recording()"),
+        )
+        self.assertIn("if(rc == 0)", stop_case)
+
+    def test_kernel_stop_and_disable_are_retryable_and_idempotent(self) -> None:
+        disable_case = function_body(
+            self.proc,
+            "case NOD_IOCTL_NODROP_BPF_DISABLE:",
+            "case NOD_IOCTL_NODROP_BPF_QUERY:",
+        )
+        disable_order = [
+            disable_case.index("rc = threadlet_stop()"),
+            disable_case.index("rc = runtime_stop_recording()"),
+            disable_case.index("trace_flush_all()"),
+            disable_case.index("threadlet_wait_active_monitors"),
+            disable_case.index("rc = threadlet_quiesce()"),
+            disable_case.index("rc = trace_stop()"),
+            disable_case.index("rc = runtime_disable()"),
+        ]
+        self.assertEqual(disable_order, sorted(disable_order))
+        self.assertLess(
+            disable_case.index("if(rc == 0)", disable_case.index("trace_stop()")),
+            disable_case.index("runtime_disable()"),
+        )
+
+        stop_case = function_body(
+            self.proc,
+            "case NOD_IOCTL_STOP_RECORDING:",
+            "default:",
+        )
+        self.assertEqual(stop_case.count("trace_flush_all()"), 1)
+
+        runtime_stop = function_body(
+            self.kernel_runtime,
+            "int runtime_stop_recording(void)",
+            "bool runtime_is_recording(void)",
+        )
+        self.assertIn("if(!g_runtime.enabled)", runtime_stop)
+        self.assertNotIn("rc = -EINVAL", runtime_stop)
+
+        runtime_disable = function_body(
+            self.kernel_runtime,
+            "int runtime_disable(void)",
+            "int runtime_start_recording(void)",
+        )
+        self.assertIn("NODROP_BPF_RUNTIME_DISABLED", runtime_disable)
+        self.assertIn("goto out;", runtime_disable)
+
+        runtime_start = function_body(
+            self.kernel_runtime,
+            "int runtime_start_recording(void)",
+            "int runtime_stop_recording(void)",
+        )
+        self.assertIn("atomic_set(&g_runtime.stop_flush_pending, 1)", runtime_start)
+        self.assertLess(
+            runtime_start.index("NODROP_BPF_RUNTIME_RECORDING"),
+            runtime_start.index("atomic_set(&g_runtime.stop_flush_pending, 1)"),
+        )
+
+        note_flush = function_body(
+            self.kernel_runtime,
+            "void runtime_note_flush(enum nod_threadlet_flush_reason reason)",
+            "void runtime_set_last_error(int err)",
+        )
+        stop_flush = note_flush[
+            note_flush.index("case NOD_THREADLET_FLUSH_STOP:") :
+            note_flush.index("case NOD_THREADLET_FLUSH_BUFFER_WATERMARK:")
+        ]
+        self.assertIn(
+            "atomic_cmpxchg(&g_runtime.stop_flush_pending, 1, 0)",
+            stop_flush,
+        )
+        self.assertEqual(stop_flush.count("atomic64_inc(&g_runtime.flush_stop)"), 1)
+
+        trace_stop = function_body(
+            self.trace,
+            "int trace_stop(void)",
+            "\n}",
+        )
+        self.assertIn("NOD_TRACE_CLEANUP_PENDING", trace_stop)
+        self.assertIn("return rc;", trace_stop)
+
+    def test_bpf_pairing_quiesce_precedes_kernel_stop_and_disable(self) -> None:
+        self.assertRegex(
+            self.maps,
+            re.compile(
+                r"BPF_MAP_TYPE_ARRAY.*?nodrop_bpf_admission SEC\(\"\.maps\"\);",
+                re.DOTALL,
+            ),
+        )
+        self.assertRegex(
+            self.maps,
+            re.compile(
+                r"BPF_MAP_TYPE_PERCPU_ARRAY.*?nodrop_bpf_sys_enter_critical "
+                r"SEC\(\"\.maps\"\);",
+                re.DOTALL,
+            ),
+        )
+
+        acquire = function_body(
+            self.bpf,
+            "nod_bpf_enter_critical_acquire(void)",
+            "static __always_inline void nod_bpf_enter_critical_release",
+        )
+        self.assertEqual(acquire.count("*admission != NOD_BPF_ADMISSION_OPEN"), 2)
+        self.assertLess(
+            acquire.index("*critical += 1"),
+            acquire.rindex("*admission != NOD_BPF_ADMISSION_OPEN"),
+        )
+        self.assertIn("volatile uint32_t *critical", acquire)
+
+        enter = function_body(
+            self.bpf, "int BPF_PROG(handle_sys_enter", 'SEC("tp_btf/sys_exit")'
+        )
+        enter_order = [
+            enter.index("nod_bpf_enter_critical_acquire()"),
+            enter.index("bpf_map_delete_elem(&nodrop_bpf_armed_tids"),
+            enter.index("bpf_map_update_elem(&nodrop_bpf_armed_tids"),
+            enter.index("nod_bpf_enter_critical_release(enter_critical)"),
+            enter.index("bpf_tail_call"),
+        ]
+        self.assertEqual(enter_order, sorted(enter_order))
+
+        quiesce = function_body(
+            self.runtime,
+            "int quiesce_nodrop_bpf_ingress",
+            "int stop_nodrop_bpf_threadlet_recording",
+        )
+        quiesce_order = [
+            quiesce.index("NOD_BPF_ADMISSION_CLOSED"),
+            quiesce.index("wait_enter_critical_zero"),
+            quiesce.index("skel->links.handle_sys_enter = NULL"),
+            quiesce.index("bpf_link__destroy(link)"),
+            quiesce.index("wait_armed_tids_empty"),
+            quiesce.index("skel->links.handle_sys_exit = NULL"),
+            quiesce.index("bpf_link__destroy(link)", quiesce.index("handle_sys_exit")),
+        ]
+        self.assertEqual(quiesce_order, sorted(quiesce_order))
+        self.assertLess(
+            quiesce.index("skel->links.handle_sys_enter = NULL"),
+            quiesce.index("bpf_link__destroy(link)"),
+        )
+        self.assertLess(
+            quiesce.index("skel->links.handle_sys_exit = NULL"),
+            quiesce.index("bpf_link__destroy(link)", quiesce.index("handle_sys_exit")),
+        )
+
+        self.assertLess(
+            self.user.index("start_nodrop_bpf_threadlet_recording()"),
+            self.user.index("open_nodrop_bpf_admission(skel)"),
+        )
+        cleanup = self.user[self.user.index("cleanup:") :]
+        cleanup_order = [
+            cleanup.index("quiesce_nodrop_bpf_ingress(skel)"),
+            cleanup.index("stop_nodrop_bpf_threadlet_recording()"),
+            cleanup.index("report_nodrop_bpf_threadlet_final_status("),
+            cleanup.index("report_runtime_stats("),
+            cleanup.index("disable_nodrop_bpf_threadlet_runtime("),
+            cleanup.index("nodrop_bpf__destroy(skel)"),
+        ]
+        self.assertEqual(cleanup_order, sorted(cleanup_order))
+
+        ctl_stop = function_body(
+            self.ctl, "static int do_stop(const char *state_file)",
+            "static const char *lua_state_label",
+        )
+        self.assertIn("collector_identity_state", ctl_stop)
+        self.assertIn("request_collector_stop(state.collector_pid", ctl_stop)
+        self.assertLess(
+            ctl_stop.index("verify_collector_completion(&state)"),
+            ctl_stop.index("unlink(state_file)"),
+        )
+        self.assertIn("stale_cleanup_runtime()", ctl_stop)
+        self.assertIn("state preserved", ctl_stop)
+        self.assertNotIn("SIGKILL", ctl_stop)
+
+        owner_stop = function_body(
+            self.ctl,
+            "static int request_collector_stop",
+            "static int do_start",
+        )
+        self.assertIn("kill(collector_pid, SIGTERM)", owner_stop)
+        self.assertIn("return NODROP_BPF_STOP_PENDING", owner_stop)
+        self.assertNotIn("NOD_IOCTL_STOP_RECORDING", owner_stop)
+        self.assertNotIn("NOD_IOCTL_NODROP_BPF_DISABLE", owner_stop)
+        self.assertNotIn("SIGKILL", owner_stop)
+
+        start = function_body(
+            self.ctl, "static int do_start", "static int do_stop"
+        )
+        self.assertNotIn("NOD_IOCTL_NODROP_BPF_ENABLE", start)
+        self.assertNotIn("NOD_IOCTL_START_RECORDING", start)
+        self.assertIn("generate_run_id", start)
+        self.assertIn("completion_receipt", start)
+        self.assertLess(
+            start.index("write_state_file"),
+            start.index("query_runtime_status(&gate_status"),
+        )
+
+    def test_kfunc_first_tid_path_uses_a_preallocated_pool(self) -> None:
+        prepare_pool = function_body(
+            self.threadlet,
+            "static int nod_bpf_prepare_proc_pool",
+            "static void nod_bpf_release_proc_pool",
+        )
+        self.assertIn("NOD_BPF_PROC_POOL_SIZE", prepare_pool)
+        self.assertIn("init_buffer(&p->buffer)", prepare_pool)
+        self.assertIn("GFP_KERNEL", prepare_pool)
+
+        alloc = function_body(
+            self.threadlet,
+            "static struct nod_proc_info *nod_bpf_alloc_procinfo",
+            "static struct nod_proc_info *nod_bpf_get_or_create_current",
+        )
+        for forbidden in ("GFP_KERNEL", "vmalloc", "mm_pkey_alloc", "mutex_lock"):
+            self.assertNotIn(forbidden, alloc)
+        self.assertIn("list_first_entry(&g_proc_free", alloc)
+
+        submit = function_body(
+            self.threadlet,
+            "int threadlet_submit_raw",
+            "bool threadlet_current_is_monitor_internal",
+        )
+        for forbidden in ("GFP_KERNEL", "vmalloc", "mm_pkey_alloc", "mutex_lock"):
+            self.assertNotIn(forbidden, submit)
+        self.assertNotIn("nod_bpf_refresh_proc_mm(p)", submit)
+
+    def test_monitor_never_runs_with_elevated_creds_or_weakened_seccomp(self) -> None:
+        for forbidden in (
+            "CAP_FULL_SET",
+            "override_creds(",
+            "prepare_creds(",
+            "nod_disable_seccomp",
+            "current->seccomp.mode = SECCOMP_MODE_DISABLED",
+            "clear_tsk_thread_flag(current, TIF_SECCOMP)",
+        ):
+            self.assertNotIn(forbidden, self.privil)
+        self.assertIn("sec->seccomp_mode = nod_get_seccomp()", self.privil)
+
+    def test_monitor_mapping_reuse_and_cleanup_are_identity_checked(self) -> None:
+        load = function_body(
+            self.loader,
+            "int\nnod_load_monitor_regs",
+            "int\nnod_load_monitor(struct nod_proc_info *p)",
+        )
+        self.assertGreaterEqual(load.count("nod_validate_monitor_mappings(p)"), 2)
+        self.assertLess(
+            load.index("nod_validate_monitor_mappings(p)"),
+            load.index("nod_prepare_security(p)"),
+        )
+        self.assertIn("monitor_entry_owned", self.loader)
+        self.assertIn("vma->vm_file == filp_monitor", self.loader)
+        self.assertIn("refusing to unmap replaced monitor", self.loader)
+
+    def test_kernel_and_monitor_plan_the_same_empty_environment_stack(self) -> None:
+        plan = function_body(
+            self.loader,
+            "static int\nplan_separated_stack",
+            "static int\ncreate_bootstrap_tbls",
+        )
+        bootstrap = function_body(
+            self.loader,
+            "static int\ncreate_bootstrap_tbls",
+            "static int\nupdate_stack_info",
+        )
+        user_plan = function_body(
+            self.startup,
+            "nod_prepare_separated_stack(int argc",
+            "static void\nnod_start_main",
+        )
+
+        self.assertIn("const int envc = 0;", plan)
+        self.assertNotIn("count_current_envc", self.loader)
+        self.assertIn("envc = 0;", bootstrap)
+        self.assertIn(
+            "items = (argc + 1) + (envc + 1) + 1 + 1;",
+            plan,
+        )
+        self.assertIn("items = argc + envc + 3;", user_plan)
+
+    def test_restore_preserves_full_syscall_return_and_kernel_mapping_identity(self) -> None:
+        ioctl_body = function_body(
+            self.threadlet,
+            "static long nod_bpf_proc_ioctl",
+            "static int nod_bpf_proc_mmap",
+        )
+        restore = ioctl_body[ioctl_body.index("case NOD_IOCTL_RESTORE_CONTEXT:") :]
+        self.assertIn("long ret = 0", ioctl_body)
+        self.assertIn("(long)p->ctx.regs.ax", restore)
+        self.assertNotIn("(int)p->ctx.regs.ax", restore)
+        self.assertIn("stack.buffer != (char *)(unsigned long)p->buffer_mapping.addr", restore)
+        self.assertIn("stack.stack_addr != p->stack_addr", restore)
+        self.assertNotIn("memcpy(&p->stack, &stack", restore)
+
+    def test_data_plane_proc_is_bound_and_has_no_global_mutators(self) -> None:
+        open_body = function_body(
+            self.threadlet,
+            "static int nod_bpf_proc_open",
+            "static ssize_t nod_bpf_proc_read",
+        )
+        self.assertIn("p->status != NOD_IN", open_body)
+        self.assertIn("!p->monitor_module_ref_held", open_body)
+
+        ioctl_body = function_body(
+            self.threadlet,
+            "static long nod_bpf_proc_ioctl",
+            "static int nod_bpf_proc_mmap",
+        )
+        self.assertRegex(
+            ioctl_body,
+            re.compile(
+                r"case NOD_IOCTL_CLEAR_BUFFER:\s*"
+                r"case NOD_IOCTL_READ_BUFFER_COUNT_INFO:.*?"
+                r"ret = -EOPNOTSUPP;",
+                re.DOTALL,
+            ),
+        )
+        self.assertIn("g_data_proc_accepting", ioctl_body)
+        self.assertIn("threadlet_proc_destroy", self.threadlet)
+
+
+if __name__ == "__main__":
+    unittest.main()

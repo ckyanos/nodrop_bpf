@@ -23,6 +23,40 @@ services:
       - /usr/lib/nodrop_bpf:/usr/lib/nodrop_bpf:ro
       - /tmp/nodrop_bpf:/tmp/nodrop_bpf:ro
 
+  nodrop-bpf-analysis:
+    image: python:3.12-slim
+    container_name: nodrop-bpf-analysis
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - DAC_READ_SEARCH
+    mem_limit: 256m
+    command:
+      - python
+      - /opt/nodrop/observability/aggregator/nodrop_bpf_analysis.py
+      - --addr
+      - 0.0.0.0
+      - --port
+      - "9109"
+    ports:
+      - "9109:9109"
+    volumes:
+      - ..:/opt/nodrop:ro
+      - /tmp/nodrop:/tmp/nodrop:ro
+      - /tmp/nodrop_bpf:/tmp/nodrop_bpf
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://127.0.0.1:9109/healthz', timeout=2).read()
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
   prometheus:
     image: prom/prometheus:v2.55.1
     container_name: nodrop-bpf-prometheus

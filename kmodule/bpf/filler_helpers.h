@@ -15,6 +15,15 @@ struct nod_bpf_event_builder {
 	unsigned long long flags;
 };
 
+static __always_inline bool nod_bpf_current_is_monitor_internal(void)
+{
+#ifdef NOD_BPF_HAVE_NODROP_BPF_KFUNC
+	return nod_bpf_monitor_internal && nod_bpf_monitor_internal() != 0;
+#else
+	return false;
+#endif
+}
+
 static __always_inline void nod_bpf_count_drop_build_fail_event(unsigned short event_type)
 {
 	uint32_t key = event_type;

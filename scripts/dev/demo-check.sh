@@ -5,6 +5,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${ROOT_DIR}"
 
 python3 -m unittest discover -s observability/exporter -p 'test_*.py'
+python3 -m unittest discover -s observability/aggregator -p 'test_*.py'
+python3 -m unittest discover -s scripts/tests -p 'test_showcase_live.py'
+./observability/run_analysis_acceptance.sh
 python3 - <<'PY'
 import json
 from pathlib import Path

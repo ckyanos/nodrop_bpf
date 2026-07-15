@@ -1,19 +1,33 @@
 #include <linux/module.h>
+#include <linux/capability.h>
 #include <linux/uaccess.h>
 #include <linux/proc_fs.h>
 #include <linux/kernel.h>
+#include <linux/mutex.h>
 
 #include "nodrop.h"
 
 #define NODROP_BPF_IOCTL_NAME "nodrop_bpf"
 
 static struct proc_dir_entry *g_proc_ent;
+static DEFINE_MUTEX(g_lifecycle_lock);
+static bool g_control_accepting;
 
 static int nodrop_bpf_open(struct inode *inode, struct file *filp)
 {
+	int rc = 0;
+
 	(void)inode;
 	(void)filp;
-	return 0;
+	if(!capable(CAP_SYS_ADMIN)) {
+		return -EPERM;
+	}
+	mutex_lock(&g_lifecycle_lock);
+	if(!g_control_accepting) {
+		rc = -ESHUTDOWN;
+	}
+	mutex_unlock(&g_lifecycle_lock);
+	return rc;
 }
 
 static ssize_t nodrop_bpf_read(struct file *filp, char __user *buf, size_t count, loff_t *off)
@@ -43,11 +57,20 @@ static long nodrop_bpf_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 	int rc = 0;
 
 	(void)filp;
+	if(!capable(CAP_SYS_ADMIN)) {
+		return -EPERM;
+	}
+	mutex_lock(&g_lifecycle_lock);
+	if(!g_control_accepting) {
+		rc = -ESHUTDOWN;
+		goto out;
+	}
 
 	switch(cmd) {
 	case NOD_IOCTL_NODROP_BPF_ENABLE:
 		if(copy_from_user(&payload.req, (void __user *)arg, sizeof(payload.req))) {
-			return -EFAULT;
+			rc = -EFAULT;
+			break;
 		}
 		rc = runtime_enable(&payload.req);
 		if(rc == 0) {
@@ -58,34 +81,52 @@ static long nodrop_bpf_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 		}
 		break;
 	case NOD_IOCTL_NODROP_BPF_DISABLE:
-		rc = runtime_disable();
+		rc = threadlet_stop();
+		if(rc != 0) {
+			break;
+		}
+		rc = runtime_stop_recording();
+		if(rc != 0) {
+			break;
+		}
+		trace_flush_all();
+		rc = threadlet_wait_active_monitors(5000);
+		if(rc == 0) {
+			rc = threadlet_quiesce();
+		}
+		if(rc == 0) {
+			rc = trace_stop();
+		}
+		if(rc == 0) {
+			rc = runtime_disable();
+		}
 		break;
 	case NOD_IOCTL_NODROP_BPF_QUERY:
 		rc = runtime_query(&payload.status);
 		if(rc != 0) {
-			return rc;
+			break;
 		}
 		if(copy_to_user((void __user *)arg, &payload.status, sizeof(payload.status))) {
-			return -EFAULT;
+			rc = -EFAULT;
 		}
 		break;
 	case NOD_IOCTL_NODROP_BPF_POLICY_QUERY:
 		rc = runtime_query_policy(&payload.policy);
 		if(rc != 0) {
-			return rc;
+			break;
 		}
 		if(copy_to_user((void __user *)arg, &payload.policy, sizeof(payload.policy))) {
-			return -EFAULT;
+			rc = -EFAULT;
 		}
 		break;
 	case NOD_IOCTL_NODROP_BPF_LUA_QUERY:
 		rc = runtime_query_lua(&payload.lua_status);
 		if(rc != 0) {
-			return rc;
+			break;
 		}
 		if(copy_to_user((void __user *)arg, &payload.lua_status,
 				sizeof(payload.lua_status))) {
-			return -EFAULT;
+			rc = -EFAULT;
 		}
 		break;
 	case NOD_IOCTL_START_RECORDING:
@@ -96,23 +137,28 @@ static long nodrop_bpf_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 			if(rc == 0) {
 				rc = runtime_start_recording();
 			}
-			if(rc != 0) {
-				threadlet_stop();
-				trace_stop();
+				if(rc != 0) {
+					(void)threadlet_stop();
+					trace_stop();
 			}
 		}
 		break;
 	case NOD_IOCTL_STOP_RECORDING:
-		threadlet_stop();
-		runtime_stop_recording();
-		trace_flush_all();
-		rc = 0;
+		rc = threadlet_stop();
+		if(rc == 0) {
+			rc = runtime_stop_recording();
+			if(rc == 0) {
+				trace_flush_all();
+			}
+		}
 		break;
 	default:
 		rc = -EINVAL;
 		break;
 	}
 
+out:
+	mutex_unlock(&g_lifecycle_lock);
 	return rc;
 }
 
@@ -132,17 +178,39 @@ static const struct proc_ops g_nodrop_bpf_fops = {
 
 int proc_init(void)
 {
-	g_proc_ent = proc_create(NODROP_BPF_IOCTL_NAME, 0666, NULL, &g_nodrop_bpf_fops);
-	if(!g_proc_ent) {
-		return -EFAULT;
+	int rc = 0;
+
+	mutex_lock(&g_lifecycle_lock);
+	if(g_proc_ent) {
+		rc = -EBUSY;
+		goto out;
 	}
-	return 0;
+	g_control_accepting = false;
+	g_proc_ent = proc_create(NODROP_BPF_IOCTL_NAME, 0600, NULL,
+				 &g_nodrop_bpf_fops);
+	if(!g_proc_ent) {
+		rc = -EFAULT;
+		goto out;
+	}
+	g_control_accepting = true;
+out:
+	mutex_unlock(&g_lifecycle_lock);
+	return rc;
 }
 
 void proc_destroy(void)
 {
-	if(g_proc_ent) {
-		proc_remove(g_proc_ent);
-		g_proc_ent = NULL;
+	struct proc_dir_entry *entry;
+
+	/* Do not hold the lifecycle lock across proc_remove(): procfs rundown may
+	 * wait for an open callback that is itself waiting for this lock. */
+	mutex_lock(&g_lifecycle_lock);
+	g_control_accepting = false;
+	entry = g_proc_ent;
+	g_proc_ent = NULL;
+	mutex_unlock(&g_lifecycle_lock);
+
+	if(entry) {
+		proc_remove(entry);
 	}
 }

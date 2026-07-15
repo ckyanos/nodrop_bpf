@@ -16,6 +16,7 @@
 | [VM 测试](vm-testing.zh-CN.md) | 运行模块、BPF、monitor、卸载或运行时验收 |
 | [调试](debugging.zh-CN.md) | 定位首个失败边界并保留有效证据 |
 | [性能测试](benchmarking.zh-CN.md) | 执行可复现的短测或完整采集对比 |
+| [分析聚合](analysis-aggregation.zh-CN.md) | 维护跨线程 Lua 结果聚合、snapshot、metrics 或基数边界 |
 
 ## 系统边界
 
@@ -61,4 +62,4 @@ make dev-check
 
 仓库工具使用的强制规则见[开发记录工作流](../development-workflow.md)。
 
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->

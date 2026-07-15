@@ -42,12 +42,18 @@ static int nodrop_bpf_init(void)
 
 static void nodrop_bpf_exit(void)
 {
+	/* Unpublish the control plane and complete procfs rundown before any
+	 * runtime or loader state reachable from its callbacks is dismantled. */
+	proc_destroy();
+	threadlet_proc_destroy();
 	kfunc_unregister();
+	if(threadlet_stop() != 0) {
+		pr_err("nodrop_bpf: unload drain did not complete\n");
+	}
 	runtime_stop_recording();
 	trace_flush_all();
 	trace_stop();
 	runtime_disable();
-	proc_destroy();
 	loader_destory();
 	threadlet_destroy();
 	pr_info("nodrop_bpf: uninstalled\n");

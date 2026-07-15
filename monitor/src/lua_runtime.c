@@ -122,7 +122,8 @@ void lua_runtime_bind(struct nod_buffer_info *buffer_info, unsigned int tid)
     bound_generation = generation;
     (void)gettimeofday(&tv, NULL);
     lua_output_init(tid,
-                    (uint64_t)tv.tv_sec * SECOND_IN_US + (uint64_t)tv.tv_usec);
+                    (uint64_t)tv.tv_sec * SECOND_IN_US + (uint64_t)tv.tv_usec,
+                    generation);
     fp_state_restore(&guard);
 }
 

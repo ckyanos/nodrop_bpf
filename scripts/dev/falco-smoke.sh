@@ -51,6 +51,7 @@ make -C "${ROOT_DIR}/falco_plugin" build >>"${INSTALL_LOG}" 2>&1
 
 rm -f "${FIFO}" "${FALCO_LOG}"
 mkfifo -m 0600 "${FIFO}"
+chown "${TARGET_UID:-1000}:${TARGET_UID:-1000}" "${FIFO}"
 
 cat >"${CONFIG}" <<EOF
 rules_files: []

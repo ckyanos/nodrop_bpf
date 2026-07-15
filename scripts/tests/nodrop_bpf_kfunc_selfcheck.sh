@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-${ROOT_DIR}/build}"
 NODROP_BIN="${NODROP_BIN:-${BUILD_DIR}/nodrop}"
 HYBRID_CTL="${HYBRID_CTL:-${BUILD_DIR}/nodrop_bpf_ctl}"
+STORE_DIR="${STORE_DIR:-/tmp/nodrop}"
 DURATION_SEC="${DURATION_SEC:-4}"
 TIMEOUT_SEC="$((DURATION_SEC + 8))"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG|WARNING|WARN|invalid opcode|segfault|RCU stall|verifier|invalid access|stack bounds|unbounded loop|invalid mem size}"
@@ -39,6 +40,12 @@ trap cleanup EXIT
 
 cd "${ROOT_DIR}"
 
+[[ "$(id -u)" -eq 0 ]] ||
+	fail "nodrop_bpf kfunc selfcheck requires root inside the disposable Guest"
+mkdir -p "${STORE_DIR}"
+chown 0:0 "${STORE_DIR}"
+chmod 1777 "${STORE_DIR}"
+
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
 
 lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
@@ -49,8 +56,9 @@ lsmod | awk '{print $1}' | grep -qx nodrop_bpf ||
 
 if command -v bpftool >/dev/null 2>&1; then
 	btf_dump="$(mktemp /tmp/nodrop-bpf-btf.XXXXXX)"
-	bpftool btf dump file /sys/kernel/btf/nodrop_bpf format raw >"${btf_dump}"
-	for fn in nod_bpf_event_begin nod_bpf_event_append_param nod_bpf_event_commit nod_bpf_event_abort; do
+	bpftool -B /sys/kernel/btf/vmlinux \
+		btf dump file /sys/kernel/btf/nodrop_bpf format raw >"${btf_dump}"
+	for fn in nod_bpf_monitor_internal nod_bpf_event_begin nod_bpf_event_append_param nod_bpf_event_commit nod_bpf_event_abort; do
 		grep -Fq "FUNC '${fn}'" "${btf_dump}" ||
 			fail "module BTF does not expose ${fn}"
 	done

@@ -281,6 +281,7 @@ add_custom_target(install_nodrop_bpf
         COMMAND install -m 0644 "${PROJECT_SOURCE_DIR}/scripts/lua/syscall_count.lua" "/usr/lib/nodrop_bpf/lua/syscall_count.lua"
         COMMAND install -m 0644 "${PROJECT_SOURCE_DIR}/scripts/lua/error_rate.lua" "/usr/lib/nodrop_bpf/lua/error_rate.lua"
         COMMAND install -m 0644 "${PROJECT_SOURCE_DIR}/scripts/lua/high_rate_detector.lua" "/usr/lib/nodrop_bpf/lua/high_rate_detector.lua"
+        COMMAND install -m 0644 "${PROJECT_SOURCE_DIR}/scripts/lua/showcase.lua" "/usr/lib/nodrop_bpf/lua/showcase.lua"
         COMMAND install -m 0644 "${PROJECT_SOURCE_DIR}/scripts/lua/falco.lua" "/usr/lib/nodrop_bpf/lua/falco.lua"
         DEPENDS nodrop nodrop_bpf_ctl nodrop_bpf_kmodule monitor
         COMMENT "Install /usr/bin/nodrop_bpf control entry and nodrop_bpf runtime files"

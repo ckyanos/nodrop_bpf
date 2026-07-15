@@ -908,11 +908,17 @@ struct nod_overflow_page {
 };
 
 struct nod_buffer {
-    char *buffer;
+	char *buffer;
 	char *str_storage;
-    struct nod_buffer_info *info;
+	struct nod_buffer_info *info;
+	/* Producer state is kernel-owned.  The userspace-writable info page is
+	 * only a handoff snapshot plus Lua health/status storage and must never
+	 * control kernel pointer arithmetic. */
+	uint64_t producer_nevents;
+	uint32_t producer_tail;
+	uint64_t capture_generation;
 	uint64_t event_count;
-    struct nod_overflow_page overflow;
+	struct nod_overflow_page overflow;
 };
 #endif //__KERNEL__
 

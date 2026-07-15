@@ -10,6 +10,7 @@
 #include "nodrop.h"
 
 BTF_SET8_START(kfunc_ids)
+BTF_ID_FLAGS(func, nod_bpf_monitor_internal)
 BTF_ID_FLAGS(func, nod_bpf_event_begin)
 BTF_ID_FLAGS(func, nod_bpf_event_append_param)
 BTF_ID_FLAGS(func, nod_bpf_event_append_scalar)
@@ -31,6 +32,12 @@ int kfunc_register(void)
 void kfunc_unregister(void)
 {
 }
+
+__bpf_kfunc int nod_bpf_monitor_internal(void)
+{
+	return threadlet_current_is_monitor_internal() ? 1 : 0;
+}
+EXPORT_SYMBOL_GPL(nod_bpf_monitor_internal);
 
 __bpf_kfunc int nod_bpf_event_begin(u16 type, u64 flags)
 {

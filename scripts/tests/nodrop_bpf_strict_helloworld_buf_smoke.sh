@@ -18,6 +18,7 @@ LUA_RATE_EVENTS="${LUA_RATE_EVENTS:-0}"
 LUA_ERROR_EVENT="${LUA_ERROR_EVENT:-0}"
 LUA_ALLOW_NOISY="${LUA_ALLOW_NOISY:-0}"
 LUA_REQUIRE_ANALYSIS="${LUA_REQUIRE_ANALYSIS:-1}"
+LUA_TARGET_STOP_TIMEOUT_SEC="${LUA_TARGET_STOP_TIMEOUT_SEC:-2}"
 TARGET_HOLD_AFTER_WRITE_SEC="${TARGET_HOLD_AFTER_WRITE_SEC:-0}"
 TARGET_APPARMOR_DENY_ANALYSIS="${TARGET_APPARMOR_DENY_ANALYSIS:-0}"
 LUA_STATUS_JSON="${LUA_STATUS_JSON:-/tmp/nodrop-lua-smoke.status.json}"
@@ -51,6 +52,7 @@ apparmor_profile_loaded=0
 hello_out=""
 nodrop_log=""
 inserted_module=0
+staged_lua_policy=""
 cleanup()
 {
 	if [[ -n "${nodrop_pid}" ]] && kill -0 "${nodrop_pid}" 2>/dev/null; then
@@ -71,6 +73,7 @@ cleanup()
 		apparmor_parser -R "${apparmor_profile}" 2>/dev/null || true
 	fi
 	[[ -z "${apparmor_profile}" ]] || rm -f "${apparmor_profile}"
+	[[ -z "${staged_lua_policy}" ]] || rm -f "${staged_lua_policy}"
 	if [[ "${inserted_module}" == "1" ]]; then
 		rmmod nodrop_bpf 2>/dev/null || true
 	fi
@@ -85,6 +88,8 @@ fi
 if [[ "$(id -u)" -ne 0 && "$(id -u)" -ne "${TARGET_UID}" ]]; then
 	fail "run as root or as target uid ${TARGET_UID}"
 fi
+[[ "${LUA_TARGET_STOP_TIMEOUT_SEC}" =~ ^[1-9][0-9]*$ ]] ||
+	fail "LUA_TARGET_STOP_TIMEOUT_SEC must be a positive integer"
 
 cmake --build "${BUILD_DIR}" --target monitor -j"$(nproc)" >/dev/null
 cmake --build "${BUILD_DIR}" --target bpf -j"$(nproc)" >/dev/null
@@ -131,6 +136,7 @@ fi
 
 [[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing"
 mkdir -p "${STORE_DIR}"
+chmod 1777 "${STORE_DIR}"
 
 marker_file="$(mktemp /tmp/nodrop-bpf-strict-helloworld.XXXXXX)"
 dmesg_since="$(date '+%Y-%m-%d %H:%M:%S')"
@@ -176,7 +182,13 @@ nodrop_args=(
 )
 if [[ -n "${LUA_POLICY}" ]]; then
 	[[ -r "${LUA_POLICY}" ]] || fail "Lua policy is not readable: ${LUA_POLICY}"
-	nodrop_args+=(--lua "${LUA_POLICY}")
+	staged_lua_policy="$(mktemp /tmp/nodrop-policy.XXXXXX.lua)"
+	cp -- "${LUA_POLICY}" "${staged_lua_policy}"
+	chmod 0644 "${staged_lua_policy}"
+	if [[ "$(id -u)" -eq 0 ]]; then
+		chown "${TARGET_UID}:${TARGET_UID}" "${staged_lua_policy}"
+	fi
+	nodrop_args+=(--lua "${staged_lua_policy}")
 fi
 
 timeout "${TIMEOUT_SEC}s" \
@@ -215,20 +227,22 @@ if [[ -n "${LUA_POLICY}" ]]; then
 		fail "Lua policy reported ready before the first monitor invocation"
 	grep -Fq '"lua_state":"pending"' <<<"${status_json}" ||
 		fail "Lua policy was not pending before the first monitor invocation"
-	grep -Fq "\"lua_path\":\"${LUA_POLICY}\"" <<<"${status_json}" ||
+	grep -Fq "\"lua_path\":\"${staged_lua_policy}\"" <<<"${status_json}" ||
 		fail "Lua policy path is missing from runtime status"
 fi
 
 kill -CONT "${target_pid}"
 
 if [[ -n "${LUA_POLICY}" ]]; then
-	for _ in $(seq 1 100); do
+	lua_target_stop_attempts=$((LUA_TARGET_STOP_TIMEOUT_SEC * 50))
+	for ((attempt = 0; attempt < lua_target_stop_attempts; ++attempt)); do
 		state="$(awk '/^State:/ {print $2}' "/proc/${target_pid}/status" 2>/dev/null || true)"
 		[[ "${state}" == "T" ]] && break
 		sleep 0.02
 	done
 	state="$(awk '/^State:/ {print $2}' "/proc/${target_pid}/status" 2>/dev/null || true)"
-	[[ "${state}" == "T" ]] || fail "Lua target did not stop after workload"
+	[[ "${state}" == "T" ]] ||
+		fail "Lua target did not stop after workload within ${LUA_TARGET_STOP_TIMEOUT_SEC}s"
 	"${CTL_BIN}" status --json >"${LUA_STATUS_JSON}"
 	kill -CONT "${target_pid}"
 fi

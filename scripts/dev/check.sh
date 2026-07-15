@@ -7,6 +7,23 @@ cd "${ROOT_DIR}"
 python3 scripts/nodrop_bpf_active_check.py
 python3 scripts/nodrop_bpf_table_check.py
 python3 -m unittest discover -s observability/exporter -p 'test_*.py'
+python3 -m unittest discover -s observability/aggregator -p 'test_*.py'
+python3 -m unittest discover -s scripts/tests -p 'test_lua_analysis.py'
+python3 -m unittest discover -s scripts/tests -p 'test_benchmark_workload_budget.py'
+python3 -m unittest discover -s scripts/tests -p 'test_lua_overhead_suite.py'
+python3 -m unittest discover -s scripts/tests -p 'test_lua_benchmark_vm_runner.py'
+python3 -m unittest discover -s scripts/tests -p 'test_runtime_acceptance.py'
+python3 -m unittest discover -s scripts/tests -p 'test_showcase_live.py'
+python3 -m unittest discover -s scripts/tests -p 'test_monitor_mt_smoke.py'
+python3 -m unittest discover -s scripts/tests -p 'test_watermark_smoke.py'
+python3 -m unittest discover -s scripts/tests -p 'test_raw_output_failure_smoke.py'
+python3 -m unittest discover -s scripts/tests -p 'test_armed_stop_smoke.py'
+python3 -m unittest discover -s scripts/tests -p 'test_collector_teardown.py'
+python3 -m unittest discover -s scripts/tests -p 'test_ctl_shutdown_contract.py'
+python3 -m unittest discover -s scripts/tests -p 'test_proc_control_security.py'
+python3 -m unittest discover -s scripts/tests -p 'test_monitor_output_paths.py'
+python3 -m unittest discover -s scripts/tests -p 'test_monitor_startup_binding.py'
+python3 -m unittest discover -s scripts/tests -p 'test_threadlet_lossless_safety.py'
 python3 -m compileall -q scripts observability
 python3 scripts/dev/check_documentation_structure.py
 python3 -m unittest discover -s scripts/tests -p 'test_markdown_links.py'
