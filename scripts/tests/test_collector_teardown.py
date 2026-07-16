@@ -79,6 +79,23 @@ class CollectorTeardownTests(unittest.TestCase):
         for phase in phases:
             self.assertIn(phase, self.runtime)
 
+    def test_stop_issues_one_ioctl_per_outer_teardown_iteration(self) -> None:
+        stop = function_body(
+            self.runtime,
+            "int stop_nodrop_bpf_threadlet_recording(void)",
+            "int report_nodrop_bpf_threadlet_final_status",
+        )
+        cleanup = self.main[self.main.index("cleanup:") :]
+
+        self.assertEqual(stop.count("NOD_IOCTL_STOP_RECORDING"), 1)
+        self.assertIn("return -errno;", stop)
+        self.assertNotIn("stop_recording_with_resume", self.runtime)
+        self.assertNotIn("attempt < 100", self.runtime)
+        self.assertNotIn("usleep(1000)", stop)
+        self.assertEqual(
+            cleanup.count("stop_nodrop_bpf_threadlet_recording()"), 1
+        )
+
     def test_disable_keeps_fd_until_verified_disabled(self) -> None:
         disable = function_body(
             self.runtime,
@@ -239,6 +256,23 @@ class CollectorTeardownTests(unittest.TestCase):
         self.assertIn("CLOCK_MONOTONIC", logger)
         self.assertIn("state->next_log.tv_sec++", logger)
         self.assertIn("state->have_log_deadline", logger)
+        progress_start = logger.index(
+            "state->phase == NOD_TEARDOWN_STOP_RECORDING && rc == -EINPROGRESS"
+        )
+        progress_end = logger.index("} else {", progress_start)
+        progress = logger[progress_start:progress_end]
+        self.assertIn('fprintf(stderr, "nodrop-bpf-drain=stop-pending\\n")', progress)
+        self.assertNotIn("retry error", progress)
+        self.assertLess(
+            progress_start,
+            logger.index("nodrop-bpf-teardown phase=%s retry error=%d"),
+        )
+        retry_log = logger.index("nodrop-bpf-teardown phase=%s retry error=%d")
+        retry_branch_end = logger.index("\n\t}", retry_log)
+        flush = logger.index("(void)fflush(stderr);")
+        self.assertEqual(logger.count("fflush(stderr)"), 1)
+        self.assertGreater(flush, retry_branch_end)
+        self.assertLess(flush, logger.index("state->next_log = now"))
         self.assertIn("NOD_TEARDOWN_RETRY_USEC", self.main)
 
 

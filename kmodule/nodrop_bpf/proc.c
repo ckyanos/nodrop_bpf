@@ -132,19 +132,21 @@ static long nodrop_bpf_ioctl(struct file *filp, unsigned int cmd, unsigned long 
 	case NOD_IOCTL_START_RECORDING:
 		rc = trace_start();
 		if(rc == 0) {
-			threadlet_start();
-			rc = threadlet_seed_current();
+			rc = threadlet_start();
+			if(rc == 0) {
+				rc = threadlet_seed_current();
+			}
 			if(rc == 0) {
 				rc = runtime_start_recording();
 			}
-				if(rc != 0) {
+			if(rc != 0) {
 					(void)threadlet_stop();
-					trace_stop();
+				(void)trace_stop();
 			}
 		}
 		break;
 	case NOD_IOCTL_STOP_RECORDING:
-		rc = threadlet_stop();
+		rc = threadlet_stop_recording_poll();
 		if(rc == 0) {
 			rc = runtime_stop_recording();
 			if(rc == 0) {

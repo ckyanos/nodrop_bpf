@@ -37,7 +37,7 @@ make demo-check
 需要 thread、process 和 global 视图时，使用内置 showcase 策略：
 
 ```bash
-sudo nodrop_bpf start --mode global \
+sudo nodrop_bpf start --mode global --uid all \
   --script /usr/lib/nodrop_bpf/lua/showcase.lua
 ```
 
@@ -119,4 +119,4 @@ make demo-down
 
 停止可观测性 containers 不会改变 NoDrop 的内核数据链路。不再需要采集时，使用 `sudo nodrop_bpf stop` 单独停止 NoDrop。
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

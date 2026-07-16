@@ -64,6 +64,20 @@ OPTIONAL_ZERO_STATUS_FIELDS = (
     "lua_unknown_fields",
     "lua_result_errors",
 )
+LUA_ERROR_FIELDS = (
+    "lua_load_errors",
+    "lua_init_errors",
+    "lua_runtime_errors",
+    "lua_unknown_fields",
+    "lua_result_errors",
+)
+LUA_COUNTER_FIELDS = (
+    "lua_loads_ok",
+    "lua_events_seen",
+    "lua_events_processed",
+    "lua_results_emitted",
+    *LUA_ERROR_FIELDS,
+)
 NON_WATERMARK_FLUSH_FIELDS = (
     "flush_event_exit",
     "flush_process_exit",
@@ -137,6 +151,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--artifacts-final", required=True)
     parser.add_argument("--nodrop-log", required=True)
     parser.add_argument("--proof-output", required=True)
+    parser.add_argument("--expect-lua", action="store_true")
     return parser.parse_args()
 
 
@@ -524,7 +539,54 @@ def status_counts(status: dict[str, object]) -> tuple[int, int, int]:
     return runtime
 
 
-def validate_status(name: str, status: dict[str, object], *, settled: bool = False) -> None:
+def validate_lua_status(
+    name: str, status: dict[str, object], *, expect_lua: bool
+) -> None:
+    if not expect_lua:
+        if "lua_enabled" in status and require_int(status, "lua_enabled") != 0:
+            raise ValidationError(f"{name} unexpectedly enabled Lua: {status}")
+        if status.get("lua_state") not in (None, "disabled"):
+            raise ValidationError(f"{name} has unexpected Lua state: {status}")
+        return
+
+    if require_int(status, "lua_enabled") != 1:
+        raise ValidationError(f"{name} expected lua_enabled=1: {status}")
+    if require_int(status, "lua_status_available") != 1:
+        raise ValidationError(f"{name} expected Lua status ABI availability: {status}")
+    for key in LUA_ERROR_FIELDS:
+        if require_int(status, key) != 0:
+            raise ValidationError(f"{name} expected {key}=0: {status}")
+
+    if name == "ready":
+        if status.get("lua_state") != "pending" or require_int(status, "lua_ready") != 0:
+            raise ValidationError(f"ready expected Lua pending before first monitor: {status}")
+        for key in LUA_COUNTER_FIELDS:
+            if require_int(status, key) != 0:
+                raise ValidationError(f"ready expected {key}=0: {status}")
+        return
+
+    if status.get("lua_state") != "ready" or require_int(status, "lua_ready") != 1:
+        raise ValidationError(f"{name} expected Lua ready after monitor handoff: {status}")
+    if require_int(status, "lua_loads_ok") <= 0:
+        raise ValidationError(f"{name} expected at least one successful Lua load: {status}")
+    seen = require_int(status, "lua_events_seen")
+    processed = require_int(status, "lua_events_processed")
+    if seen <= 0 or seen != processed:
+        raise ValidationError(
+            f"{name} Lua seen/processed counters do not conserve: "
+            f"seen={seen} processed={processed}"
+        )
+    if require_int(status, "lua_results_emitted") < 0:
+        raise ValidationError(f"{name} has negative Lua result count: {status}")
+
+
+def validate_status(
+    name: str,
+    status: dict[str, object],
+    *,
+    settled: bool = False,
+    expect_lua: bool = False,
+) -> None:
     if status.get("status") not in (None, "running"):
         raise ValidationError(f"{name} status is not running: {status.get('status')!r}")
     for key in ("enabled", "kfunc_ready", "threadlet_ready", "nodrop_bpf_gate"):
@@ -536,10 +598,7 @@ def validate_status(name: str, status: dict[str, object], *, settled: bool = Fal
     for key in OPTIONAL_ZERO_STATUS_FIELDS:
         if key in status and require_int(status, key) != 0:
             raise ValidationError(f"{name} expected {key}=0: {status}")
-    if "lua_enabled" in status and require_int(status, "lua_enabled") != 0:
-        raise ValidationError(f"{name} unexpectedly enabled Lua: {status}")
-    if status.get("lua_state") not in (None, "disabled"):
-        raise ValidationError(f"{name} has unexpected Lua state: {status}")
+    validate_lua_status(name, status, expect_lua=expect_lua)
     for key in ("flush_watermark", *NON_WATERMARK_FLUSH_FIELDS):
         if require_int(status, key) < 0:
             raise ValidationError(f"{name} has negative {key}: {status}")
@@ -556,11 +615,13 @@ def validate_status_progression(
     phase1: dict[str, object],
     phase2: dict[str, object],
     settled: dict[str, object],
+    *,
+    expect_lua: bool = False,
 ) -> None:
-    validate_status("ready", ready)
-    validate_status("phase1", phase1)
-    validate_status("phase2", phase2)
-    validate_status("settled", settled, settled=True)
+    validate_status("ready", ready, expect_lua=expect_lua)
+    validate_status("phase1", phase1, expect_lua=expect_lua)
+    validate_status("phase2", phase2, expect_lua=expect_lua)
+    validate_status("settled", settled, settled=True, expect_lua=expect_lua)
     if status_counts(ready)[1] != 0:
         raise ValidationError(f"ready capture counters are not zero: {ready}")
 
@@ -578,6 +639,27 @@ def validate_status_progression(
         )
     if emitted[3] < emitted[2]:
         raise ValidationError(f"settled emitted counter regressed: {emitted}")
+
+    if expect_lua:
+        lua_seen = [
+            require_int(value, "lua_events_seen")
+            for value in (ready, phase1, phase2, settled)
+        ]
+        lua_loads = [
+            require_int(value, "lua_loads_ok")
+            for value in (ready, phase1, phase2, settled)
+        ]
+        lua_results = [
+            require_int(value, "lua_results_emitted")
+            for value in (ready, phase1, phase2, settled)
+        ]
+        for label, values in (
+            ("lua_events_seen", lua_seen),
+            ("lua_loads_ok", lua_loads),
+            ("lua_results_emitted", lua_results),
+        ):
+            if values != sorted(values):
+                raise ValidationError(f"{label} regressed across handoffs: {values}")
 
     watermarks = [
         require_int(value, "flush_watermark")
@@ -1028,7 +1110,15 @@ def validate_full(args: argparse.Namespace) -> dict[str, object]:
     phase1_status = load_status(status_paths["phase1"])
     phase2_status = load_status(status_paths["phase2"])
     settled = load_status(status_paths["settled"])
-    validate_status_progression(target, ready, phase1_status, phase2_status, settled)
+    expect_lua = bool(getattr(args, "expect_lua", False))
+    validate_status_progression(
+        target,
+        ready,
+        phase1_status,
+        phase2_status,
+        settled,
+        expect_lua=expect_lua,
+    )
 
     liveness_phase1 = parse_liveness(
         require_path(args.liveness_phase1, "--liveness-phase1"), "phase1", target
@@ -1054,6 +1144,7 @@ def validate_full(args: argparse.Namespace) -> dict[str, object]:
     return {
         "schema": "nodrop.watermark.verification/v1",
         "result": "pass",
+        "lua_expected": expect_lua,
         "target": {
             "pid": target.pid,
             "threads": target.threads,

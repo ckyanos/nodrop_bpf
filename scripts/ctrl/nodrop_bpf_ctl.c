@@ -18,12 +18,14 @@
 
 #include "ioctl.h"
 #include "nodrop_bpf_abi.h"
+#include "shared_defs.h"
 
 #define NODROP_BPF_DEFAULT_BPFFS_DIR "/sys/fs/bpf/nodrop_bpf"
 #define NODROP_BPF_DEFAULT_STATE_FILE "/tmp/nodrop_bpf/nodrop_bpf_ctl.state"
 #define NODROP_BPF_DEFAULT_STATS_FILE "/tmp/nodrop_bpf/nodrop_bpf_stats.env"
 #define NODROP_BPF_DEFAULT_LOG_FILE "/tmp/nodrop_bpf/nodrop_bpf_collector.log"
 #define NODROP_BPF_DEFAULT_OUTPUT_DIR "/tmp/nodrop_bpf/user"
+#define NODROP_BPF_DEFAULT_TARGET_UID 1000U
 #define NODROP_BPF_STOP_PENDING 75
 #define NODROP_BPF_COLLECTOR_IDENTITY_MISMATCH 76
 #define NODROP_BPF_RUN_ID_HEX_LEN 32
@@ -32,7 +34,11 @@
 struct ctl_config {
 	uint32_t mode;
 	uint32_t target_pid;
+	uint32_t target_uid;
+	bool target_uid_set;
 	uint32_t ring_size_mb;
+	uint32_t data_snaplen;
+	bool data_snaplen_set;
 	bool status_json;
 	char target_comm[NODROP_BPF_COMM_LEN];
 	char bpffs_dir[NODROP_BPF_BPFFS_DIR_MAX];
@@ -49,6 +55,7 @@ struct ctl_state_file {
 	uint64_t collector_start_ticks;
 	uint32_t mode;
 	uint32_t target_pid;
+	uint32_t target_uid;
 	uint32_t ring_size_mb;
 	char run_id[NODROP_BPF_RUN_ID_HEX_LEN + 1];
 	char target_comm[NODROP_BPF_COMM_LEN];
@@ -129,7 +136,8 @@ static void print_usage(const char *prog)
 {
 	fprintf(stderr,
 		"Usage:\n"
-		"  %s start [--mode targeted|global] [--pid N] [--name COMM] [--ring-size-mb N] [--script PATH]\n"
+		"  %s start [--mode targeted|global] [--pid N] [--name COMM] [--uid all|N] [--ring-size-mb N]\n"
+		"           [--data-snaplen N] [--script PATH]\n"
 		"           [--bpffs-dir PATH] [--nodrop-bin PATH]\n"
 		"           [--state-file PATH] [--stats-file PATH] [--log-file PATH] [--output-dir PATH]\n"
 		"  %s stop  [--state-file PATH]\n"
@@ -155,6 +163,35 @@ static int parse_u32(const char *flag, const char *value, uint32_t *out)
 	}
 	*out = (uint32_t)parsed;
 	return 0;
+}
+
+static int parse_uid(const char *value, uint32_t *out)
+{
+	if(value && strcmp(value, "all") == 0) {
+		*out = NOD_BPF_BOOTSTRAP_UID_UNSET;
+		return 0;
+	}
+	return parse_u32("--uid", value, out);
+}
+
+static const char *format_uid_scope(uint32_t uid, char *buf, size_t buf_sz)
+{
+	if(uid == NOD_BPF_BOOTSTRAP_UID_UNSET) {
+		return "all";
+	}
+	(void)snprintf(buf, buf_sz, "%u", uid);
+	return buf;
+}
+
+static uint32_t effective_target_uid(const struct ctl_config *cfg)
+{
+	if(cfg->target_uid_set) {
+		return cfg->target_uid;
+	}
+	if(cfg->target_comm[0] != '\0') {
+		return NOD_BPF_BOOTSTRAP_UID_UNSET;
+	}
+	return NODROP_BPF_DEFAULT_TARGET_UID;
 }
 
 static int ensure_dir(const char *dir)
@@ -224,7 +261,9 @@ static void init_default_config(struct ctl_config *cfg)
 {
 	memset(cfg, 0, sizeof(*cfg));
 	cfg->mode = NODROP_BPF_MODE_TARGETED;
+	cfg->target_uid = NODROP_BPF_DEFAULT_TARGET_UID;
 	cfg->ring_size_mb = 1;
+	cfg->data_snaplen = NOD_BPF_DEFAULT_DATA_SNAPLEN;
 	cfg->status_json = false;
 	snprintf(cfg->bpffs_dir, sizeof(cfg->bpffs_dir), "%s", NODROP_BPF_DEFAULT_BPFFS_DIR);
 	snprintf(cfg->state_file, sizeof(cfg->state_file), "%s", NODROP_BPF_DEFAULT_STATE_FILE);
@@ -378,6 +417,7 @@ static int write_state_file(const char *path, const struct ctl_state_file *state
 	fprintf(fp, "run_id=%s\n", state->run_id);
 	fprintf(fp, "mode=%u\n", state->mode);
 	fprintf(fp, "target_pid=%u\n", state->target_pid);
+	fprintf(fp, "target_uid=%u\n", state->target_uid);
 	fprintf(fp, "ring_size_mb=%u\n", state->ring_size_mb);
 	fprintf(fp, "target_comm=%s\n", state->target_comm);
 	fprintf(fp, "stats_file=%s\n", state->stats_file);
@@ -403,6 +443,7 @@ static int read_state_file(const char *path, struct ctl_state_file *state)
 		return -1;
 	}
 	memset(state, 0, sizeof(*state));
+	state->target_uid = NODROP_BPF_DEFAULT_TARGET_UID;
 
 	fp = fopen(path, "r");
 	if(!fp) {
@@ -426,6 +467,8 @@ static int read_state_file(const char *path, struct ctl_state_file *state)
 			state->mode = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "target_pid") == 0) {
 			state->target_pid = (uint32_t)strtoul(value, NULL, 10);
+		} else if(strcmp(key, "target_uid") == 0) {
+			state->target_uid = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "ring_size_mb") == 0) {
 			state->ring_size_mb = (uint32_t)strtoul(value, NULL, 10);
 		} else if(strcmp(key, "target_comm") == 0) {
@@ -795,6 +838,11 @@ static int parse_start_args(int argc, char **argv, struct ctl_config *cfg)
 			if(i + 1 >= argc || parse_u32("--pid", argv[++i], &cfg->target_pid) != 0) {
 				return -1;
 			}
+		} else if(strcmp(argv[i], "--uid") == 0) {
+			if(i + 1 >= argc || parse_uid(argv[++i], &cfg->target_uid) != 0) {
+				return -1;
+			}
+			cfg->target_uid_set = true;
 		} else if(strcmp(argv[i], "--name") == 0 ||
 			  strcmp(argv[i], "--comm") == 0 ||
 			  strcmp(argv[i], "--process-name") == 0) {
@@ -812,6 +860,19 @@ static int parse_start_args(int argc, char **argv, struct ctl_config *cfg)
 			   parse_u32("--thread-ring-size-mb", argv[++i], &cfg->ring_size_mb) != 0) {
 				return -1;
 			}
+		} else if(strcmp(argv[i], "--data-snaplen") == 0) {
+			if(i + 1 >= argc ||
+			   parse_u32("--data-snaplen", argv[++i], &cfg->data_snaplen) != 0) {
+				return -1;
+			}
+			if(cfg->data_snaplen > NOD_BPF_MAX_DATA_SNAPLEN) {
+				fprintf(stderr,
+					"invalid --data-snaplen value: %u (expected 0..%u)\n",
+					cfg->data_snaplen,
+					NOD_BPF_MAX_DATA_SNAPLEN);
+				return -1;
+			}
+			cfg->data_snaplen_set = true;
 		} else if(strcmp(argv[i], "--bpffs-dir") == 0) {
 			if(i + 1 >= argc) {
 				return -1;
@@ -896,14 +957,37 @@ static int parse_state_file_arg(int argc,
 	return 0;
 }
 
+static int sanitize_collector_environment(void)
+{
+	static const char *const names[] = {
+		"NODROP_TARGET_PID",
+		"NODROP_TARGET_TID",
+		"NODROP_TARGET_UID",
+		"NODROP_DATA_SNAPLEN",
+		"NODROP_THREAD_RING_SIZE_MB",
+		"NODROP_STATS_FILE",
+		"NODROP_BPF_IOCTL",
+	};
+
+	for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
+		if(unsetenv(names[i]) != 0) {
+			return -1;
+		}
+	}
+	return 0;
+}
+
 static int daemon_spawn_collector(const struct ctl_config *cfg,
 				  const char *run_id,
 				  const char *completion_receipt)
 {
 	char pid_buf[32];
+	char uid_buf[32];
 	char ring_size_buf[32];
+	char data_snaplen_buf[32];
 	char comm_buf[NODROP_BPF_COMM_LEN];
 	char *args[32];
+	const char *uid_arg;
 	size_t idx = 0;
 	pid_t child;
 	int fd;
@@ -914,7 +998,10 @@ static int daemon_spawn_collector(const struct ctl_config *cfg,
 	}
 
 	snprintf(pid_buf, sizeof(pid_buf), "%u", cfg->target_pid);
+	uid_arg = cfg->target_uid_set ?
+		format_uid_scope(cfg->target_uid, uid_buf, sizeof(uid_buf)) : NULL;
 	snprintf(ring_size_buf, sizeof(ring_size_buf), "%u", cfg->ring_size_mb);
+	snprintf(data_snaplen_buf, sizeof(data_snaplen_buf), "%u", cfg->data_snaplen);
 	snprintf(comm_buf, sizeof(comm_buf), "%s", cfg->target_comm);
 
 	child = fork();
@@ -925,7 +1012,7 @@ static int daemon_spawn_collector(const struct ctl_config *cfg,
 		return child;
 	}
 
-	if(setsid() < 0) {
+	if(setsid() < 0 || sanitize_collector_environment() != 0) {
 		_exit(127);
 	}
 	if(!run_id || !completion_receipt ||
@@ -955,6 +1042,14 @@ static int daemon_spawn_collector(const struct ctl_config *cfg,
 	args[idx++] = "1";
 	args[idx++] = "--stats-file";
 	args[idx++] = (char *)cfg->stats_file;
+	if(cfg->data_snaplen_set) {
+		args[idx++] = "--data-snaplen";
+		args[idx++] = data_snaplen_buf;
+	}
+	if(cfg->target_uid_set) {
+		args[idx++] = "--uid";
+		args[idx++] = (char *)uid_arg;
+	}
 	if(cfg->mode == NODROP_BPF_MODE_TARGETED) {
 		args[idx++] = "--pid";
 		args[idx++] = pid_buf;
@@ -1097,6 +1192,8 @@ static int do_start(const struct ctl_config *cfg)
 	pid_t wr;
 	pid_t collector_pid;
 	bool gate_ready = false;
+	char uid_scope[32] = {};
+	uint32_t target_uid = effective_target_uid(cfg);
 
 	if(ensure_dir("/tmp/nodrop_bpf") != 0) {
 		fprintf(stderr, "failed to prepare /tmp/nodrop_bpf\n");
@@ -1182,6 +1279,7 @@ static int do_start(const struct ctl_config *cfg)
 	}
 	state.mode = cfg->mode;
 	state.target_pid = cfg->target_pid;
+	state.target_uid = target_uid;
 	state.ring_size_mb = cfg->ring_size_mb;
 	snprintf(state.target_comm, sizeof(state.target_comm), "%s", cfg->target_comm);
 	snprintf(state.stats_file, sizeof(state.stats_file), "%s", cfg->stats_file);
@@ -1253,11 +1351,12 @@ static int do_start(const struct ctl_config *cfg)
 		return 1;
 	}
 
-	printf("nodrop_bpf_ctl started: mode=%s target_pid=%u target_comm=%s collector_pid=%d\n",
+	printf("nodrop_bpf_ctl started: mode=%s target_pid=%u target_comm=%s uid_scope=%s collector_pid=%d\n",
 	       cfg->mode == NODROP_BPF_MODE_GLOBAL ? "global" :
 		       (cfg->mode == NODROP_BPF_MODE_COMM ? "comm" : "targeted"),
 	       cfg->target_pid,
 	       cfg->target_comm,
+	       format_uid_scope(target_uid, uid_scope, sizeof(uid_scope)),
 	       (int)collector_pid);
 	return 0;
 }
@@ -1408,6 +1507,7 @@ static int do_status(const char *state_file, bool as_json)
 	unsigned int collector_alive = 0;
 	bool target_alive = false;
 	bool lua_status_available = false;
+	char uid_scope[32] = {};
 
 	if(read_state_file(state_file, &state) == 0) {
 		has_state = true;
@@ -1444,7 +1544,7 @@ static int do_status(const char *state_file, bool as_json)
 		}
 		note = kstatus.enabled ? "live_no_state" : "state_missing";
 		if(as_json) {
-			printf("{\"status\":\"%s\",\"enabled\":%u,\"runtime_state\":%u,\"mode\":%u,\"target_pid\":%u,\"target_comm\":\"%s\","
+			printf("{\"status\":\"%s\",\"enabled\":%u,\"runtime_state\":%u,\"mode\":%u,\"target_pid\":%u,\"target_uid\":null,\"uid_scope\":\"unknown\",\"target_comm\":\"%s\","
 			       "\"active_threads\":%u,\"seen\":%llu,\"emitted\":%llu,\"dropped\":%llu,"
 			       "\"ebpf_seen\":%llu,\"ebpf_emitted\":%llu,\"ebpf_dropped\":%llu,"
 			       "\"threadlet_seen\":%llu,\"threadlet_emitted\":%llu,\"threadlet_dropped\":%llu,"
@@ -1494,7 +1594,7 @@ static int do_status(const char *state_file, bool as_json)
 			print_lua_json_fields(&lua_status, lua_status_available);
 			printf(",\"notes\":\"%s\"}\n", note);
 		} else {
-			printf("status=%s enabled=%u runtime_state=%u mode=%u target_pid=%u active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s ",
+			printf("status=%s enabled=%u runtime_state=%u mode=%u target_pid=%u target_uid=unknown uid_scope=unknown active_threads=%u seen=%llu emitted=%llu dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s ",
 			       status_label,
 			       kstatus.enabled,
 			       kstatus.runtime_state,
@@ -1567,7 +1667,7 @@ static int do_status(const char *state_file, bool as_json)
 	}
 
 	if(as_json) {
-		printf("{\"status\":\"%s\",\"enabled\":%u,\"runtime_state\":%u,\"mode\":%u,\"target_pid\":%u,\"target_comm\":\"%s\",\"collector_pid\":%d,"
+		printf("{\"status\":\"%s\",\"enabled\":%u,\"runtime_state\":%u,\"mode\":%u,\"target_pid\":%u,\"target_uid\":%u,\"uid_scope\":\"%s\",\"target_comm\":\"%s\",\"collector_pid\":%d,"
 		       "\"active_threads\":%llu,\"seen\":%llu,\"emitted\":%llu,\"dropped\":%llu,"
 		       "\"ebpf_seen\":%llu,\"ebpf_emitted\":%llu,\"ebpf_dropped\":%llu,"
 		       "\"threadlet_seen\":%llu,\"threadlet_emitted\":%llu,\"threadlet_dropped\":%llu,"
@@ -1584,6 +1684,8 @@ static int do_status(const char *state_file, bool as_json)
 		       kstatus.runtime_state,
 		       state.mode,
 		       state.target_pid,
+		       state.target_uid,
+		       format_uid_scope(state.target_uid, uid_scope, sizeof(uid_scope)),
 		       state.target_comm,
 		       (int)state.collector_pid,
 		       out_active_threads,
@@ -1618,12 +1720,14 @@ static int do_status(const char *state_file, bool as_json)
 		print_lua_json_fields(&lua_status, lua_status_available);
 		printf(",\"notes\":\"%s\"}\n", note);
 	} else {
-		printf("status=%s enabled=%u runtime_state=%u mode=%u target_pid=%u collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s ",
+		printf("status=%s enabled=%u runtime_state=%u mode=%u target_pid=%u target_uid=%u uid_scope=%s collector_pid=%d active_threads=%llu seen=%llu emitted=%llu dropped=%llu ebpf_seen=%llu ebpf_emitted=%llu ebpf_dropped=%llu threadlet_seen=%llu threadlet_emitted=%llu threadlet_dropped=%llu dropped_ring_full=%llu dropped_not_ready=%llu skipped=%llu filtered=%llu attach_ok=%llu attach_fail=%llu kfunc_ready=%u threadlet_ready=%u collector_alive=%u threadlet_active_threads=%u nodrop_bpf_gate=%u flush_event_exit=%llu flush_process_exit=%llu flush_stop=%llu flush_watermark=%llu last_error_code=%d invariant_violation=%u lua_enabled=%u lua_path=%s ",
 		       status_label,
 		       kstatus.enabled,
 		       kstatus.runtime_state,
 		       state.mode,
 		       state.target_pid,
+		       state.target_uid,
+		       format_uid_scope(state.target_uid, uid_scope, sizeof(uid_scope)),
 		       (int)state.collector_pid,
 		       out_active_threads,
 		       out_seen,

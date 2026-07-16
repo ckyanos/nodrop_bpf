@@ -7,6 +7,7 @@ PHDRS
 {
   text PT_LOAD FILEHDR PHDRS;
   monitor PT_LOAD ;
+  xstate PT_LOAD ;
   data PT_LOAD ;
   dynamic PT_DYNAMIC ;
 }
@@ -73,6 +74,17 @@ SECTIONS
 
   . = ALIGN(0x1000);
   .monitor.info .      : { *(.monitor.info) } :monitor
+
+
+  . = ALIGN(0x1000);
+  .monitor.xstate (NOLOAD) :
+  {
+    KEEP (*(.monitor.xstate))
+  } :xstate
+  ASSERT((__nod_xstate_area & 63) == 0,
+         "monitor xstate area must be 64-byte aligned")
+  ASSERT(SIZEOF(.monitor.xstate) >= 65536,
+         "monitor xstate area must reserve at least 64 KiB")
 
   . = ALIGN(0x1000);
   PROVIDE (__bdata = .);

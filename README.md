@@ -2,34 +2,97 @@ English | [简体中文](README.zh-CN.md)
 
 # NoDrop BPF
 
-NoDrop BPF is a lossless Linux system-event capture pipeline built around eBPF event construction, a typed-kfunc handoff, per-thread kernel buffers, and same-thread monitor execution.
+NoDrop BPF is a lossless Linux system-event capture pipeline for syscall observation and online analysis. eBPF selects events and builds typed payloads. A synchronous typed-kfunc handoff enters the kernel module while `current` is still the event-producing thread. The module then uses NoDrop's per-thread threadlet data plane to run a monitor in that same thread and restore the application context afterward.
 
-```text
-syscall tracepoints
-  -> eBPF schema and event fillers
-  -> typed kfunc begin / append / commit
-  -> nodrop_bpf.ko per-thread buffer
-  -> same-thread monitor
-  -> /tmp/nodrop/*.buf
-       + optional Lua analysis JSONL
-         -> optional read-only aggregation sidecar
-         -> snapshot, Prometheus metrics, and Grafana Analysis dashboard
-       + optional Falco FIFO bridge
+The difference from a conventional `eBPF -> ring buffer -> userspace daemon` collector is ownership. Each traced thread owns its capture state and backlog. When its buffer reaches a watermark, the thread is about to exit, or capture is stopped, that thread runs its own monitor before resuming or leaving the system call path. A nonzero drop or invariant failure is a violation of the lossless contract, not an expected operating mode.
+
+## Why NoDrop BPF
+
+The repository began with a kprobe-based prototype. Its mature Ubuntu 18.04 / Linux 4.15.0-171 baseline collected ordinary syscall events mainly from the `sys_exit` tracepoint, while `sys_call_table` interposition handled `exit`, `exit_group`, and monitor-memory protection paths. The legacy implementation accumulated compatibility code for the Linux 4.17 syscall-wrapper change, the Linux 5.3+ CR0.WP write path, and Linux 5.7+ symbol lookup.
+
+The current Linux 6.8 baseline separates capture from the threadlet data plane. `tp_btf/sys_enter` and `tp_btf/sys_exit` programs now own event selection, parameter extraction, filtering, and payload construction. The kernel module keeps the stateful parts that ordinary eBPF maps and asynchronous consumers do not provide: producer-thread identity, per-thread buffers, monitor injection, exit draining, and validated context restoration. The special `exit/exit_group` control-flow path uses ftrace/IPMODIFY.
+
+## Architecture
+
+![NoDrop BPF architecture](docs/assets/nodrop-bpf-architecture.svg)
+
+The primary path has no centralized event ring. Lua, aggregation, Prometheus, Grafana, and Falco are optional outputs. None of them feeds state back into the capture gate.
+
+## Key design decisions
+
+### Why not a normal eBPF ring buffer?
+
+An eBPF ring buffer is an efficient asynchronous transport, but a full buffer can reject a submission. A separate daemon also runs as its own task, so it cannot make the original producer thread consume its backlog or resume that thread from a saved monitor context. NoDrop keeps buffering and consumption local to the producer thread instead.
+
+### Why typed kfunc?
+
+The kfunc call is synchronous inside the traced syscall path. When the module receives `begin`, `append`, and `commit`, `current` is still the producer thread, so the module can locate that thread's state and buffer. The kfunc does not save registers or restore the application; the kernel module owns those operations.
+
+### Why keep a kernel module?
+
+The module is retained for the threadlet data plane, not to duplicate syscall parsing. It owns per-thread state, watermark and exit flushes, monitor ELF and stack setup, register and FS/GS handling, stop/drain, context restoration, and teardown. Event schema and parameter order remain in the eBPF layer.
+
+## Performance
+
+NoDrop BPF uses two separate experiments. The internal suite measures the additional cost of raw capture and Lua analysis. The Sysdig suite compares system-global capture under the same VM, snaplen, workload, filesystem, warm-up, repeat count, and seeded mode order.
+
+<!-- BEGIN ACCEPTED PERFORMANCE RESULTS -->
+No clean, accepted release series has been published for this commit yet. Smoke runs and the older attested dirty development snapshot are not substituted for release-facing results.
+<!-- END ACCEPTED PERFORMANCE RESULTS -->
+
+The Sysdig comparison is global-to-global:
+
+- `baseline`: workload only;
+- `nodrop-global`: NoDrop with `--uid all` and snaplen 80;
+- `sysdig-kmod`: Sysdig's kernel-module driver;
+- `sysdig-modern-bpf`: Sysdig's `--modern-bpf` driver.
+
+NoDrop `.buf` output is formatted text and Sysdig `.scap` output is binary. File and filesystem-write sizes are reported as I/O costs, not as a claim that one encoding is more efficient. Tool-internal event counters are also kept separate; end-to-end completeness is measured with a shared `pwrite64` marker workload.
+
+CPU interpretation uses workload and collector totals together. NoDrop's same-thread monitor cost is charged to the workload cgroup, while Sysdig's daemon cost is charged to the collector cgroup; collector CPU alone is not a fair cross-tool comparison.
+
+```bash
+make lua-bench-smoke VM=kmod-noble-68
+make lua-bench VM=nodrop-perf-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+
+make sysdig-bench-provision VM=nodrop-compare-68
+make sysdig-bench-smoke VM=nodrop-compare-68
+make sysdig-bench VM=nodrop-compare-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+
+make results-publish INTERNAL_SERIES=... SYSDIG_SERIES=...
+make results-check
 ```
 
-## Why this project
+Formal numbers are published only from a clean source commit, a conclusive complete matrix, and an accepted Host/Guest attestation. See [Benchmarking](docs/developer/benchmarking.md) and [published results](results/linux-6.8-x86_64/README.md).
 
-- Event selection, parameter order, and payload construction stay in eBPF.
-- Each traced thread owns its capture state and buffer; the primary path has no centralized event ring.
-- The monitor runs in the traced thread context and returns through an explicit context-restoration path.
-- Capture, filtering, drops, flushes, invariant failures, and Lua health are exposed through structured status.
-- Optional Lua policies, Falco integration, Prometheus metrics, and Grafana dashboards build on the same capture path.
+## Demo
 
-Lossless capture is NoDrop BPF's defining contract: events are never silently discarded. Every event has a traceable terminal outcome; any drop or invariant failure is exposed explicitly and treated as a violation of the lossless contract.
+The optional analysis path uses the same lossless capture stream:
 
-## Build
+```text
+same-thread monitor
+  +-> raw .buf output
+  +-> Lua JSONL facts -> read-only aggregation sidecar (:9109)
+  +-> fixed Falco FIFO
 
-Use a recursive clone on x86-64 Linux with matching kernel headers and BTF:
+capture status/counters -> capture exporter (:9108)
+exporter + sidecar -> Prometheus -> Grafana
+```
+
+```bash
+make demo-up
+make demo-check
+make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
+  ALLOW_MODULE_RELOAD=1
+```
+
+The sidecar reads analysis JSONL only. If it stops, capture and raw `.buf` output continue unchanged.
+
+## Quick start
+
+Requirements include x86-64 Linux, matching kernel headers, kernel BTF, Clang/LLVM, CMake, bpftool, and recursive Git submodules.
 
 ```bash
 git clone --recursive https://github.com/ckyanos/nodrop_bpf.git
@@ -39,68 +102,79 @@ make bootstrap
 make build
 ```
 
-The build produces the eBPF loader, control tool, kernel module, and static monitor. Kernel-facing validation should be performed in a recoverable VM before deployment:
+Run kernel-facing validation in a recoverable VM:
 
 ```bash
-make vm-build VM=my-disposable-vm
-make smoke VM=my-disposable-vm
+make vm-build VM=kmod-noble-68
+make smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
 ```
 
-See [Getting started](docs/user/getting-started.md) for prerequisites and installation, or [VM testing](docs/developer/vm-testing.md) for the project test-lab boundary.
-
-## Run
-
-After building and installing inside the intended Linux system or disposable Guest:
+After installation on the intended system or disposable Guest:
 
 ```bash
+sudo install -d -o root -g root -m 1777 /tmp/nodrop
 sudo -E make install MONITOR_PATH=/usr/lib/nodrop_bpf/monitor
 sudo nodrop_bpf load
-sudo nodrop_bpf start --mode global
+sudo nodrop_bpf start --mode global --uid all
 nodrop_bpf status --json
 sudo nodrop_bpf stop
 ```
 
-Capture can also target a PID or a process name. Output is written beneath `/tmp/nodrop/`; the exact paths and lifecycle are documented in [Using NoDrop BPF](docs/user/usage.md).
+The module opens this root-owned output store before capture starts and passes
+trusted file descriptors to each same-thread monitor. This keeps raw and Lua
+output independent of a traced service's mount namespace or `PrivateTmp`.
+
+See [Getting started](docs/user/getting-started.md) for prerequisites and [Using NoDrop BPF](docs/user/usage.md) for lifecycle details.
+
+## Runtime modes
+
+- System-global capture: `nodrop_bpf start --mode global --uid all`.
+- UID-scoped capture: `nodrop_bpf start --mode global --uid N`.
+- PID capture: `nodrop_bpf start --mode targeted --pid N --uid N`.
+- Process-name capture: `nodrop_bpf start --name COMM --uid all`.
+
+For compatibility, omitting `--uid` preserves the previous selector behavior: global/PID capture defaults to UID 1000, while a process-name selector without an explicit UID remains unfiltered by UID. Use `--uid all` whenever "global" must mean every UID.
 
 ## Lua analysis and Falco
 
-Start capture with one of the installed per-thread Lua policies:
+Lua runs inside each thread's monitor instance. The sandbox exposes bounded event fields and `output.emit(type, fields)`; it does not expose general file, process, package, or network APIs. Bundled policies provide syscall counts, error rates, high-rate detection, and one-second facts for the showcase aggregator.
 
-```bash
-sudo nodrop_bpf start \
-  --mode global \
-  --script /usr/lib/nodrop_bpf/lua/syscall_count.lua
-```
-
-`output.emit(type, fields)` produces bounded JSONL analysis records without accepting a caller-selected output path. The bundled policies cover syscall counts, error rates, high-rate detection, and `showcase.lua`, which emits one-second per-thread syscall facts for downstream thread, process, and global aggregation. A separate fixed FIFO bridge can feed raw event JSONL to the optional Falco plugin.
+Falco uses a separate fixed FIFO bridge. It is optional and does not replace raw output or Lua health accounting.
 
 - [Lua policies](docs/user/lua-policies.md)
 - [Falco integration](docs/user/falco-integration.md)
 
 ## Observability
 
-The optional observability stack exports `nodrop_bpf status --json` and runtime statistics to Prometheus. A read-only sidecar also turns `showcase.lua` results into an atomic snapshot, bounded Prometheus metrics, and English/Chinese Analysis dashboards:
+`nodrop_bpf status --json` exposes capture, flush, invariant, and Lua health. The optional exporter and aggregation sidecar add Prometheus metrics, an atomic snapshot, and English/Chinese Grafana dashboards without changing kernel capture state.
+
+See [Observability](docs/user/observability.md) for metric meanings and cardinality limits.
+
+## Validation
+
+The normal release path starts with deterministic checks and a disposable-VM smoke:
 
 ```bash
-make demo-up
-make demo-check
-make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
-  ALLOW_MODULE_RELOAD=1
+make check
+make agent-check
+make build
+make vm-build VM=kmod-noble-68
+make smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
+make lua-smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
+make xstate-smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
 ```
 
-The sidecar listens on `http://localhost:9109`; its snapshot is also written to `/tmp/nodrop_bpf/analysis.snapshot.json`. See [Observability](docs/user/observability.md) for metrics, dashboards, and zero-loss runtime acceptance.
+Formal performance runs add fixed VM topology, CPU pinning, the performance governor, cgroup accounting, filesystem-settle gates, balanced seeded ordering, clean-snapshot restoration, and Host attestation.
 
-## Performance evidence
+## Limitations
 
-Use the disposable debug Guest for a short functional regression run, and a dedicated controlled Guest for formal measurements:
-
-```bash
-make lua-bench-smoke VM=kmod-noble-68
-make lua-bench VM=nodrop-perf-68 \
-  BENCH_REPEATS=10 BENCH_SEED=20260713
-```
-
-The formal suite compares workload-only, raw capture, Lua counting, and analysis-selective modes without reducing the raw capture stream. Results from `kmod-noble-68` are regression evidence only; performance claims belong to the pinned 4-vCPU/8-GiB `nodrop-perf-68` environment. See [Benchmarking](docs/developer/benchmarking.md).
+- The current public runtime and performance baseline is x86-64 Linux 6.8. Kernel modules, ftrace hooks, and kfunc registration are validated for a specific kernel build; this is not a stable cross-kernel ABI.
+- The repository documents an architecture transition from a Linux 4.15 prototype to a Linux 6.8 baseline. It does not claim that every intermediate kernel is supported.
+- The outer monitor boundary saves and restores enabled XCR0 user state, including the active floating-point/vector components and PKRU. Supervisor `CET_USER` state is outside that boundary; CET shadow-stack targets have not passed context-restoration acceptance and are outside the current validated target set.
+- Monitor image, stack, and XSTATE mappings live in the traced process's `mm`. Per-thread ownership is a data-path property, not an in-process security boundary against a malicious or actively remapping sibling thread.
+- Current validated workloads leave CPUID available and protection key 0 accessible during monitor entry. Targets that disable CPUID or restrict the default key require separate context-restoration acceptance before they are considered supported.
+- Same-thread Lua analysis consumes producer-thread execution time by design.
+- The current project does not provide distributed tracing, cross-host aggregation, long-term event storage, or automated remediation.
 
 ## Documentation
 
@@ -108,28 +182,24 @@ The formal suite compares workload-only, raw capture, Lua counting, and analysis
 - [User guide](docs/user/README.md)
 - [Developer guide](docs/developer/README.md)
 - [Architecture](docs/user/architecture.md)
+- [Benchmarking](docs/developer/benchmarking.md)
+- [VM testing](docs/developer/vm-testing.md)
 - [Troubleshooting](docs/user/troubleshooting.md)
 - [Architecture decisions](docs/decisions/README.md)
 
-## Repository map
+## Repository layout
 
 | Path | Responsibility |
 | --- | --- |
-| `kmodule/bpf/` | eBPF programs, syscall dispatch, fillers, and generated tables |
-| `kmodule/nodrop_bpf/` | typed-kfunc provider, per-thread data plane, exit handling, and control interface |
-| `include/nodrop_bpf/` | shared kernel/userspace ABI |
-| `user/` | loader, control CLI, filters, and statistics |
-| `monitor/` | same-thread monitor, event formatter, and Lua runtime |
+| `kmodule/bpf/` | eBPF programs, syscall dispatch, event fillers, and generated schema tables |
+| `kmodule/nodrop_bpf/` | typed-kfunc provider, per-thread threadlet data plane, exit handling, and control ABI |
+| `user/` | eBPF loader, filters, control process, and final statistics |
+| `monitor/` | same-thread monitor, raw formatter, Lua runtime, and context return |
+| `observability/` | read-only aggregation, Prometheus export, alerts, and Grafana provisioning |
 | `falco_plugin/` | optional Falco source and field-extractor plugin |
-| `observability/` | Prometheus exporter, read-only analysis sidecar, alerts, and Grafana provisioning |
-| `scripts/` | development, VM, smoke, demo, and benchmark automation |
-
-## Safety and support boundary
-
-The current NoDrop BPF build and runtime baseline is Linux x86-64 with kernel-version-compatible headers, BTF, module interfaces, and eBPF support. First execution of changes to kfunc registration, ftrace exit handling, context restoration, RCU ownership, or module teardown belongs in a disposable VM. VM-backed development and test targets keep module loading and BPF attachment inside the configured Guest; installed `nodrop_bpf load` and `nodrop_bpf start` commands act on the current system and therefore require an explicit operator decision.
+| `scripts/` | deterministic checks, VM lifecycle, demos, and benchmark automation |
+| `results/` | sanitized accepted summaries, comparisons, provenance, and figures |
 
 ## License
 
 See [LICENSE](LICENSE).
-
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->

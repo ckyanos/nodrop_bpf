@@ -8,12 +8,6 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#include "config.h"
-
-#ifndef NODROP_OUTPUT_STORE_PATH
-#define NODROP_OUTPUT_STORE_PATH STORE_PATH
-#endif
-
 #ifndef NODROP_FALCO_FIFO_PATH
 #define NODROP_FALCO_FIFO_PATH "/tmp/nodrop.fifo"
 #endif
@@ -43,40 +37,32 @@ static inline int nod_output_basename_is_safe(const char *name)
 	return 1;
 }
 
-static inline int nod_output_open_store_directory(void)
+static inline int nod_output_validate_store_directory(int fd)
 {
 	struct stat status;
-	int fd;
-	int saved_errno;
 
-	fd = open(NODROP_OUTPUT_STORE_PATH,
-		  O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
 	if(fd < 0) {
+		errno = EBADF;
 		return -1;
 	}
 	if(fstat(fd, &status) != 0) {
-		saved_errno = errno;
-		(void)close(fd);
-		errno = saved_errno;
 		return -1;
 	}
 	if(!S_ISDIR(status.st_mode)) {
-		(void)close(fd);
 		errno = ENOTDIR;
 		return -1;
 	}
 	if(status.st_uid != 0 ||
 	   (((status.st_mode & (S_IWGRP | S_IWOTH)) != 0) &&
 	    (status.st_mode & S_ISVTX) == 0)) {
-		(void)close(fd);
 		errno = EPERM;
 		return -1;
 	}
-	return fd;
+	return 0;
 }
 
-static inline int nod_output_validate_regular(
-	int fd, const struct nod_output_identity *identity)
+static inline int nod_output_bind_regular(
+	int fd, uid_t expected_uid, struct nod_output_identity *identity)
 {
 	struct stat status;
 
@@ -91,7 +77,7 @@ static inline int nod_output_validate_regular(
 		errno = EMLINK;
 		return -1;
 	}
-	if(status.st_uid != geteuid() || (status.st_mode & 0777) != 0600) {
+	if(status.st_uid != expected_uid || (status.st_mode & 0777) != 0600) {
 		errno = EPERM;
 		return -1;
 	}
@@ -101,25 +87,26 @@ static inline int nod_output_validate_regular(
 		errno = ESTALE;
 		return -1;
 	}
+	if(identity && !identity->initialized) {
+		identity->device = status.st_dev;
+		identity->inode = status.st_ino;
+		identity->initialized = 1;
+	}
 	return 0;
 }
 
-static inline int nod_output_open_regular(
-	const char *name, int append, int truncate,
+static inline int nod_output_open_regular_at(
+	int dir_fd, const char *name, int append, int truncate,
 	struct nod_output_identity *identity)
 {
 	struct stat status;
 	int created = 0;
-	int dir_fd;
 	int fd;
 	int flags;
 	int saved_errno;
 
-	if(!identity || !nod_output_basename_is_safe(name)) {
-		return -1;
-	}
-	dir_fd = nod_output_open_store_directory();
-	if(dir_fd < 0) {
+	if(!identity || !nod_output_basename_is_safe(name) ||
+	   nod_output_validate_store_directory(dir_fd) != 0) {
 		return -1;
 	}
 	flags = O_WRONLY | O_CLOEXEC | O_NOFOLLOW;
@@ -132,9 +119,6 @@ static inline int nod_output_open_regular(
 	}
 	fd = openat(dir_fd, name, flags, 0600);
 	if(fd < 0) {
-		saved_errno = errno;
-		(void)close(dir_fd);
-		errno = saved_errno;
 		return -1;
 	}
 
@@ -152,7 +136,7 @@ static inline int nod_output_open_regular(
 			goto remove_created;
 		}
 		if(fchmod(fd, 0600) != 0 ||
-		   nod_output_validate_regular(fd, NULL) != 0 ||
+		   nod_output_bind_regular(fd, geteuid(), NULL) != 0 ||
 		   fstat(fd, &status) != 0) {
 			saved_errno = errno;
 			goto remove_created;
@@ -160,10 +144,9 @@ static inline int nod_output_open_regular(
 		identity->device = status.st_dev;
 		identity->inode = status.st_ino;
 		identity->initialized = 1;
-	} else if(nod_output_validate_regular(fd, identity) != 0) {
+	} else if(nod_output_bind_regular(fd, geteuid(), identity) != 0) {
 		saved_errno = errno;
 		(void)close(fd);
-		(void)close(dir_fd);
 		errno = saved_errno;
 		return -1;
 	}
@@ -171,17 +154,14 @@ static inline int nod_output_open_regular(
 	if(truncate && ftruncate(fd, 0) != 0) {
 		saved_errno = errno;
 		(void)close(fd);
-		(void)close(dir_fd);
 		errno = saved_errno;
 		return -1;
 	}
-	(void)close(dir_fd);
 	return fd;
 
 remove_created:
 	(void)close(fd);
 	(void)unlinkat(dir_fd, name, 0);
-	(void)close(dir_fd);
 	errno = saved_errno;
 	return -1;
 }

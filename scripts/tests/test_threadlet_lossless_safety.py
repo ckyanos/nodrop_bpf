@@ -115,7 +115,7 @@ class ThreadletLosslessSafetyTests(unittest.TestCase):
         self.assertIn("runtime_set_last_error(-EIO)", acknowledgement)
         self.assertIn("runtime_set_invariant_violation(true)", acknowledgement)
         self.assertEqual(
-            self.threadlet.count("nod_bpf_note_handoff_result(p);"), 3
+            self.threadlet.count("nod_bpf_note_handoff_result(p);"), 4
         )
 
         monitor = function_body(
@@ -178,7 +178,9 @@ class ThreadletLosslessSafetyTests(unittest.TestCase):
         self.assertIn("nod_bpf_builder_release(builder)", abort)
 
         stop = function_body(
-            self.threadlet, "int threadlet_stop(void)", "int threadlet_quiesce"
+            self.threadlet,
+            "static int nod_bpf_stop(bool drain_timeout_is_progress)",
+            "int threadlet_stop(void)",
         )
         order = [
             stop.index("tracepoint_synchronize_unregister()"),
@@ -189,7 +191,54 @@ class ThreadletLosslessSafetyTests(unittest.TestCase):
             stop.index("g_accept_new_monitors = false"),
         ]
         self.assertEqual(order, sorted(order))
-        self.assertIn("return -EINPROGRESS", stop)
+        self.assertEqual(stop.count("wait_event_timeout("), 2)
+        queue_stop_flush = stop.index(
+            "nod_proc_traverse(__proc_queue_stop_flush)"
+        )
+        progress_returns = [
+            match.start()
+            for match in re.finditer(r"return -EINPROGRESS;", stop)
+        ]
+        self.assertEqual(len(progress_returns), 2)
+        self.assertTrue(
+            all(queue_stop_flush < position for position in progress_returns)
+        )
+
+        strict_stop = function_body(
+            self.threadlet,
+            "int threadlet_stop(void)",
+            "int threadlet_stop_recording_poll(void)",
+        )
+        polling_stop = function_body(
+            self.threadlet,
+            "int threadlet_stop_recording_poll(void)",
+            "int threadlet_quiesce(void)",
+        )
+        self.assertIn("return nod_bpf_stop(false);", strict_stop)
+        self.assertIn("return nod_bpf_stop(true);", polling_stop)
+
+        inflight_timeout = stop[
+            stop.index(
+                "if(waited == 0 && atomic_read(&g_inflight_builders) != 0)"
+            ) : stop.index("queued_rc = nod_proc_traverse")
+        ]
+        self.assertIn("runtime_set_last_error(-ETIMEDOUT)", inflight_timeout)
+        self.assertIn("return -ETIMEDOUT", inflight_timeout)
+        self.assertNotIn("drain_timeout_is_progress", inflight_timeout)
+
+        drain_start = stop.index(
+            "if(waited == 0 && !nod_bpf_drain_complete())"
+        )
+        drain_end = stop.index(
+            "spin_lock_irqsave(&g_proc_table_lock", drain_start
+        )
+        drain_timeout = stop[drain_start:drain_end]
+        self.assertLess(
+            drain_timeout.index("if(drain_timeout_is_progress)"),
+            drain_timeout.index("runtime_set_last_error(-ETIMEDOUT)"),
+        )
+        self.assertIn("return -EINPROGRESS", drain_timeout)
+        self.assertIn("return -ETIMEDOUT", drain_timeout)
 
         stop_case = function_body(
             self.proc,
@@ -197,10 +246,17 @@ class ThreadletLosslessSafetyTests(unittest.TestCase):
             "default:",
         )
         self.assertLess(
-            stop_case.index("rc = threadlet_stop()"),
+            stop_case.index("rc = threadlet_stop_recording_poll()"),
             stop_case.index("runtime_stop_recording()"),
         )
+        self.assertNotIn("rc = threadlet_stop();", stop_case)
         self.assertIn("if(rc == 0)", stop_case)
+
+        quiesce = function_body(
+            self.threadlet, "int threadlet_quiesce(void)", "int threadlet_init(void)"
+        )
+        self.assertIn("threadlet_stop()", quiesce)
+        self.assertNotIn("threadlet_stop_recording_poll()", quiesce)
 
     def test_kernel_stop_and_disable_are_retryable_and_idempotent(self) -> None:
         disable_case = function_body(
@@ -451,6 +507,203 @@ class ThreadletLosslessSafetyTests(unittest.TestCase):
         self.assertIn("monitor_entry_owned", self.loader)
         self.assertIn("vma->vm_file == filp_monitor", self.loader)
         self.assertIn("refusing to unmap replaced monitor", self.loader)
+
+    def test_data_vmas_use_nonowning_tokens_and_never_pin_proc_inodes(self) -> None:
+        mmap_body = function_body(
+            self.threadlet,
+            "static int nod_bpf_proc_mmap",
+            "static int nod_bpf_proc_release",
+        )
+        matcher = function_body(
+            self.threadlet,
+            "static bool nod_bpf_vma_matches_mapping",
+            "static bool nod_bpf_mapping_present",
+        )
+        cleanup = function_body(
+            self.threadlet,
+            "static int nod_bpf_unmap_user_mapping",
+            "static void nod_bpf_prepare_monitor_cleanup",
+        )
+
+        self.assertIn("vma->vm_private_data = mapping", mmap_body)
+        self.assertIn("vma->vm_pgoff = (unsigned long)cookie", mmap_body)
+        self.assertIn("vma->vm_private_data != mapping", matcher)
+        self.assertIn("mapping->cookie_pgoff", matcher)
+        self.assertIn("mapping->cookie_pages", matcher)
+        self.assertIn("vm_munmap(addr, len)", cleanup)
+        self.assertNotIn("ihold(", self.threadlet)
+        self.assertNotIn("iput(", self.threadlet)
+        self.assertNotIn("struct inode *inode;", self.procinfo)
+
+    def test_trusted_output_fds_precede_monitor_context_switch(self) -> None:
+        install = function_body(
+            self.threadlet,
+            "int threadlet_install_monitor_output",
+            "static int nod_bpf_reap_output_fd",
+        )
+        store = function_body(
+            self.threadlet,
+            "static int nod_bpf_open_output_store",
+            "static void nod_bpf_close_output_store",
+        )
+        raw = function_body(
+            self.threadlet,
+            "static struct file *nod_bpf_open_raw_output",
+            "static int nod_bpf_install_output_file",
+        )
+        load = function_body(
+            self.loader,
+            "int\nnod_load_monitor_regs",
+            "int\nnod_load_monitor(struct nod_proc_info *p)",
+        )
+
+        self.assertIn("get_current_cred()", store)
+        self.assertIn("filp_open(STORE_PATH", store)
+        self.assertIn("override_creds(g_output_store_cred)", raw)
+        self.assertIn("file_open_root(&g_output_store_dir->f_path", raw)
+        for flag in ("O_NOFOLLOW", "O_CREAT", "O_EXCL", "O_APPEND"):
+            self.assertIn(flag, raw)
+        self.assertIn("nod_bpf_set_created_output_mode(file)", raw)
+        self.assertIn("get_unused_fd_flags(O_CLOEXEC)", self.threadlet)
+        self.assertIn("fd_install((unsigned int)fd, file)", self.threadlet)
+        self.assertIn("p->active_raw_output_file = raw_file", install)
+        self.assertIn("p->active_store_dir_file = store_file", install)
+        self.assertGreaterEqual(install.count("get_file(raw_file)"), 1)
+        self.assertGreaterEqual(install.count("get_file(store_file)"), 2)
+        self.assertIn("fput(expected)", self.threadlet)
+        self.assertLess(
+            load.index("threadlet_install_monitor_output(p)"),
+            load.index("nod_prepare_security(p)"),
+        )
+        self.assertIn("nod_output_bind_regular(output_fd, 0", self.monitor_main)
+        self.assertNotIn("STORE_PATH", self.monitor_main)
+        self.assertIn("nod_output_open_regular_at(g_store_dir_fd", (
+            ROOT / "monitor/src/lua_output.c"
+        ).read_text(encoding="utf-8"))
+
+    def test_do_exit_reaps_only_identity_bound_monitor_fds(self) -> None:
+        do_exit = function_body(
+            self.threadlet,
+            "void threadlet_prepare_do_exit_current",
+            "int threadlet_force_exit_flush_current",
+        )
+        exact = function_body(
+            self.threadlet,
+            "static int nod_bpf_close_exact_fd",
+            "static int nod_bpf_validate_output_store",
+        )
+
+        self.assertIn('nod_bpf_reap_monitor_files(p, "do_exit", true)', do_exit)
+        self.assertIn("if(file != expected)", exact)
+        self.assertLess(
+            do_exit.index('nod_bpf_reap_monitor_files(p, "do_exit", true)'),
+            do_exit.index("nod_restore_security(p)"),
+        )
+
+    def test_closed_output_fd_reuse_by_shared_files_struct_is_success(self) -> None:
+        reap = function_body(
+            self.threadlet,
+            "static int nod_bpf_reap_output_fd",
+            "static int nod_bpf_reap_monitor_output",
+        )
+        ioctl_reap = function_body(
+            self.threadlet,
+            "static int nod_bpf_reap_monitor_ioctl",
+            "static int nod_bpf_close_exact_fd",
+        )
+
+        # A sibling can reuse the monitor-closed fd in a shared files_struct.
+        # The retained file reference rules out pointer ABA, so ESTALE means
+        # the original output is closed and the replacement must be untouched.
+        reuse = "if(require_closed && ret == -ESTALE)"
+        self.assertIn(reuse, reap)
+        reuse_start = reap.index(reuse)
+        reuse_end = reap.index("if(ret != 0)", reuse_start)
+        reuse_body = reap[reuse_start:reuse_end]
+        self.assertLess(
+            reuse_start,
+            reap.index('pr_warn_ratelimited("nodrop_bpf: monitor %s fd identity'),
+        )
+        self.assertIn("fput(expected);", reuse_body)
+        self.assertIn("return 0;", reuse_body)
+
+        # ioctl ownership and pre-monitor aborts retain strict identity checks.
+        self.assertNotIn("require_closed", ioctl_reap)
+        self.assertIn("if(ret != 0)", ioctl_reap)
+        self.assertIn("nod_bpf_reap_monitor_output(p, false)", self.threadlet)
+
+    def test_monitor_ioctl_owned_reference_is_reaped_on_all_abort_paths(self) -> None:
+        bind = function_body(
+            self.threadlet,
+            "static int nod_bpf_bind_monitor_fd",
+            "static int nod_bpf_reap_monitor_ioctl",
+        )
+        reap = function_body(
+            self.threadlet,
+            "static int nod_bpf_reap_monitor_ioctl",
+            "static int nod_bpf_close_exact_fd",
+        )
+        refresh = function_body(
+            self.threadlet,
+            "static void nod_bpf_refresh_proc_mm",
+            "static struct nod_proc_info *__find_proc_info_locked",
+        )
+        ioctl = function_body(
+            self.threadlet,
+            "static long nod_bpf_proc_ioctl",
+            "static int nod_bpf_proc_mmap",
+        )
+
+        self.assertIn("p->active_ioctl_file || p->ioctl_fd >= 0", bind)
+        self.assertIn("get_file(file)", bind)
+        self.assertIn("nod_bpf_close_exact_fd(fd, expected, &closed)", reap)
+        self.assertIn("fput(expected)", reap)
+        self.assertIn('nod_bpf_reap_monitor_files(p, "exec-mm-refresh", true)', refresh)
+        for reason in (
+            "restore-state-mismatch",
+            "restore-copy-failure",
+            "restore-file-mismatch",
+            "restore-hash-mismatch",
+            "restore-mapping-mismatch",
+        ):
+            self.assertIn(reason, ioctl)
+
+    def test_exec_rotates_output_instance_and_forgets_raw_identity(self) -> None:
+        refresh = function_body(
+            self.threadlet,
+            "static void nod_bpf_refresh_proc_mm",
+            "static struct nod_proc_info *__find_proc_info_locked",
+        )
+        ordered = [
+            refresh.index('nod_bpf_reap_monitor_files(p, "exec-mm-refresh", true)'),
+            refresh.index("next_output_start_us = div_u64"),
+            refresh.index("if(next_output_start_us <= p->output_start_us)"),
+            refresh.index("p->output_start_us = next_output_start_us"),
+            refresh.index("p->stack.output_start_us = next_output_start_us"),
+            refresh.index("p->raw_output_initialized = false"),
+            refresh.index("p->monitor_image_addr = 0"),
+        ]
+        self.assertEqual(ordered, sorted(ordered))
+        self.assertIn("next_output_start_us = p->output_start_us + 1", refresh)
+        self.assertIn("p->raw_output_device = 0", refresh)
+        self.assertIn("p->raw_output_inode = 0", refresh)
+
+    def test_quiesce_releases_global_store_after_admission_stops(self) -> None:
+        quiesce = function_body(
+            self.threadlet,
+            "int threadlet_quiesce(void)",
+            "int threadlet_init(void)",
+        )
+        wait_failure = quiesce[quiesce.index("threadlet_wait_active_monitors") :]
+
+        self.assertGreaterEqual(wait_failure.count("nod_bpf_close_output_store()"), 3)
+        self.assertIn("per-proc fd references keep their files alive", quiesce)
+        self.assertIn("Timed-out procinfo objects intentionally retain", quiesce)
+        destroy = self.threadlet[self.threadlet.index("void threadlet_destroy(void)") :]
+        self.assertLess(
+            destroy.index("g_accept_new_monitors = false"),
+            destroy.index("nod_bpf_close_output_store()"),
+        )
 
     def test_kernel_and_monitor_plan_the_same_empty_environment_stack(self) -> None:
         plan = function_body(

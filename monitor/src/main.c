@@ -3,7 +3,6 @@
 #include <string.h>
 #include <unistd.h>
 #include <inttypes.h>
-#include <sys/time.h>
 #include <sys/syscall.h>
 #include <ctype.h>
 
@@ -17,7 +16,6 @@
 #include "common.h"
 
 static char path[100];
-static struct timeval tv;
 static unsigned int tid;
 static struct nod_output_identity output_identity;
 
@@ -148,14 +146,16 @@ static int _parse(FILE *out, struct nod_event_hdr *hdr, char *buffer, void *__da
     return 0;
 }
 
-void nod_monitor_init(int argc, char *argv[], char *env[]) {
+void nod_monitor_init(int argc, char *argv[], char *env[],
+                      const struct nod_stack_info *stack) {
     int written;
 
-    gettimeofday(&tv, NULL);
+    (void)argc;
+    (void)argv;
+    (void)env;
     tid = (unsigned int)syscall(SYS_gettid);
     written = snprintf(path, sizeof(path), "%u-%llu.buf", tid,
-                       (unsigned long long)tv.tv_sec * SECOND_IN_US +
-                       (unsigned long long)tv.tv_usec);
+                       (unsigned long long)(stack ? stack->output_start_us : 0));
     if (written < 0 || (size_t)written >= sizeof(path))
         path[0] = '\0';
     memset(&output_identity, 0, sizeof(output_identity));
@@ -163,7 +163,9 @@ void nod_monitor_init(int argc, char *argv[], char *env[]) {
 }
 
 int nod_monitor_main(char *buffer, struct nod_buffer_info *buffer_info,
-                     const struct nodrop_bpf_policy *policy, int is_last) {
+                     const struct nodrop_bpf_policy *policy, int is_last,
+                     int raw_output_fd, int store_dir_fd,
+                     uint64_t output_start_us) {
     // printf("nod_monitor_main\n");
     char *ptr, *buffer_end;
     struct nod_event_hdr *hdr;
@@ -173,12 +175,17 @@ int nod_monitor_main(char *buffer, struct nod_buffer_info *buffer_info,
     int output_error = 0;
     int output_fd;
 
-    lua_runtime_bind(buffer_info, tid);
+    lua_runtime_bind(buffer_info, tid, output_start_us, store_dir_fd);
     (void)lua_run_script(policy);
 
-    output_fd = nod_output_open_regular(path, 1, 0, &output_identity);
-    if(output_fd < 0) {
-        perror("Cannot open log file");
+    output_fd = raw_output_fd;
+    if(output_fd < 0 ||
+       nod_output_bind_regular(output_fd, 0, &output_identity) != 0) {
+        if(output_fd >= 0) {
+            (void)close(output_fd);
+        }
+        fprintf(stderr, "Cannot use injected log file %s: %s\n",
+                path, strerror(errno));
         return 0;
     }
     file = fdopen(output_fd, "ab");

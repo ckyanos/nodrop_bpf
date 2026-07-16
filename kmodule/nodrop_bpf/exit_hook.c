@@ -3,6 +3,7 @@
 #include <linux/kprobes.h>
 #include <linux/module.h>
 #include <linux/ptrace.h>
+#include <linux/rcupdate.h>
 #include <linux/version.h>
 #include <asm/syscall.h>
 #include <asm/unistd.h>
@@ -34,6 +35,7 @@ static inline void nod_exit_ftrace_set_ip(struct pt_regs *regs, unsigned long ip
 #endif
 
 typedef long (*nod_x64_sys_call_t)(const struct pt_regs *, unsigned int);
+typedef void (*nod_do_exit_t)(long code);
 
 static void notrace nod_do_exit_restore_thunk(unsigned long ip,
 					       unsigned long parent_ip,
@@ -44,6 +46,7 @@ static void notrace nod_x64_sys_call_exit_thunk(unsigned long ip,
 						struct ftrace_ops *ops,
 						NOD_EXIT_FTRACE_REGS_TYPE *fregs);
 static int nod_do_exit_restore_stop(void);
+static __noreturn void notrace nod_do_exit_hook(long code);
 
 /* ftrace initializes private hash and lock state inside each ops object.
  * Keep these objects intact after their first filter/register operation so a
@@ -56,9 +59,12 @@ static struct ftrace_ops g_exit_ftrace_ops = {
 };
 static struct ftrace_ops g_do_exit_ftrace_ops = {
 	.func = nod_do_exit_restore_thunk,
-	.flags = FTRACE_OPS_FL_RECURSION,
+	.flags = FTRACE_OPS_FL_SAVE_REGS |
+		 FTRACE_OPS_FL_RECURSION |
+		 FTRACE_OPS_FL_IPMODIFY,
 };
 static nod_x64_sys_call_t g_old_x64_sys_call;
+static nod_do_exit_t g_old_do_exit;
 static unsigned long g_x64_sys_call_addr;
 static unsigned long g_do_exit_addr;
 static bool g_exit_ftrace_hooked;
@@ -101,14 +107,29 @@ static void notrace nod_do_exit_restore_thunk(unsigned long ip,
 				       NOD_EXIT_FTRACE_REGS_TYPE *fregs)
 {
 	(void)ip;
-	(void)parent_ip;
 	(void)ops;
-	(void)fregs;
-	if(unlikely(READ_ONCE(g_exit_ftrace_stopping)) ||
-	   unlikely(current->flags & PF_KTHREAD)) {
+	if(within_module(parent_ip, THIS_MODULE)) {
 		return;
 	}
-	threadlet_restore_exit_security_current();
+	if(unlikely(READ_ONCE(g_exit_ftrace_stopping)) ||
+	   unlikely(current->flags & PF_KTHREAD) ||
+	   unlikely(!fregs) || unlikely(!READ_ONCE(g_old_do_exit))) {
+		return;
+	}
+	nod_exit_ftrace_set_ip(fregs, (unsigned long)nod_do_exit_hook);
+}
+
+static __noreturn void notrace nod_do_exit_hook(long code)
+{
+	nod_do_exit_t old_do_exit = READ_ONCE(g_old_do_exit);
+
+	if(unlikely(!old_do_exit)) {
+		pr_emerg("nodrop_bpf: do_exit redirect lost original target\n");
+		BUG();
+	}
+	threadlet_prepare_do_exit_current();
+	old_do_exit(code);
+	BUG();
 }
 
 static int nod_do_exit_restore_start(void)
@@ -121,9 +142,11 @@ static int nod_do_exit_restore_start(void)
 		pr_err("nodrop_bpf: cannot find do_exit for fatal monitor cleanup\n");
 		return -ENOENT;
 	}
+	g_old_do_exit = (nod_do_exit_t)g_do_exit_addr;
 	rc = ftrace_set_filter_ip(&g_do_exit_ftrace_ops, g_do_exit_addr, 0, 0);
 	if(rc != 0) {
 		pr_err("nodrop_bpf: set ftrace filter do_exit failed (%d)\n", rc);
+		g_old_do_exit = NULL;
 		g_do_exit_addr = 0;
 		return rc;
 	}
@@ -155,6 +178,10 @@ static int nod_do_exit_restore_stop(void)
 			return rc;
 		}
 		g_do_exit_ftrace_hooked = false;
+		/* An IPMODIFY callback may already have redirected a task that has left
+		 * ftrace but not entered nod_do_exit_hook yet.  Wait before any later
+		 * cleanup path can clear the original target pointer. */
+		synchronize_rcu_tasks_rude();
 	}
 	if(g_do_exit_ftrace_filtered) {
 		if(!g_do_exit_addr) {
@@ -170,6 +197,7 @@ static int nod_do_exit_restore_stop(void)
 		}
 		g_do_exit_ftrace_filtered = false;
 	}
+	g_old_do_exit = NULL;
 	g_do_exit_addr = 0;
 	return 0;
 }
@@ -263,12 +291,14 @@ int exit_hook_start(void)
 
 	if(g_exit_ftrace_hooked && g_exit_ftrace_filtered &&
 	   g_do_exit_ftrace_hooked && g_do_exit_ftrace_filtered &&
+	   g_old_do_exit &&
 	   !READ_ONCE(g_exit_ftrace_stopping)) {
 		return 0;
 	}
 	if(g_exit_ftrace_hooked || g_exit_ftrace_filtered ||
 	   g_do_exit_ftrace_hooked || g_do_exit_ftrace_filtered ||
-	   g_x64_sys_call_addr || g_do_exit_addr || g_old_x64_sys_call) {
+	   g_x64_sys_call_addr || g_do_exit_addr || g_old_x64_sys_call ||
+	   g_old_do_exit) {
 		pr_err("nodrop_bpf: cannot start ftrace exit hooks with cleanup pending\n");
 		return -EBUSY;
 	}
@@ -329,7 +359,8 @@ int exit_hook_stop(void)
 
 	if(!g_exit_ftrace_hooked && !g_exit_ftrace_filtered &&
 	   !g_do_exit_ftrace_hooked && !g_do_exit_ftrace_filtered &&
-	   !g_x64_sys_call_addr && !g_do_exit_addr && !g_old_x64_sys_call) {
+	   !g_x64_sys_call_addr && !g_do_exit_addr && !g_old_x64_sys_call &&
+	   !g_old_do_exit) {
 		return 0;
 	}
 

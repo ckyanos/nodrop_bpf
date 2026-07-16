@@ -9,7 +9,7 @@ Lua 策略可增加每线程分析能力，同时不改变默认的 `.buf` 采�
 使用文档主入口 `--script`，并传入绝对且可读的文件：
 
 ```bash
-sudo nodrop_bpf start --mode global \
+sudo nodrop_bpf start --mode global --uid all \
   --script /usr/lib/nodrop_bpf/lua/syscall_count.lua
 ```
 
@@ -93,4 +93,4 @@ Lua 健康状态包括 `disabled`、`pending`、`ready`、`degraded` 或 `failed
 
 Lua 失败只会改变 Lua 健康状态。核心采集、`.buf` 输出和宿主上下文恢复仍沿正常链路继续。
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

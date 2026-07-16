@@ -64,6 +64,9 @@ GUEST_NOISE_INACTIVE_REQUIRED_SAMPLES = 2
 GUEST_RESTORE_SETTLE_TIMEOUT_SEC = 180.0
 GUEST_RESTORE_SETTLE_POLL_INTERVAL_SEC = 0.5
 GUEST_RESTORE_SETTLE_REQUIRED_SAMPLES = 2
+GUEST_RESTORE_TIMER_TRIGGER_NORMALIZATION_REASON = (
+    "active-timer-running-with-active-or-activating-trigger-restores-to-active-waiting"
+)
 NOISE_RESTORE_MODE_LIVE = "live"
 NOISE_RESTORE_MODE_HOST_CLEAN_SNAPSHOT = "host-clean-snapshot"
 NOISE_RESTORE_EVIDENCE_MODE_DEFERRED = "deferred-clean-snapshot"
@@ -1172,11 +1175,12 @@ class BenchmarkInterrupted(RuntimeError):
 
 
 class GuestNoiseControl:
-    """Quiesce and restore formal-Guest maintenance triggers.
+    """Quiesce and restore Guest maintenance and selected noise sources.
 
-    Timer and scheduler control is deliberately separate from the benchmark
-    cgroups.  Already-running timer-triggered services are allowed to finish;
-    this helper never kills them or asks systemd to stop them.
+    Timer, scheduler and explicitly configured service control is deliberately
+    separate from benchmark cgroups.  Already-running timer-triggered services
+    are allowed to finish naturally and are never stopped; configured quiesce
+    services are stopped only after their original state has been captured.
     """
 
     def __init__(
@@ -1185,6 +1189,9 @@ class GuestNoiseControl:
         *,
         required: bool,
         restore_mode: str = NOISE_RESTORE_MODE_LIVE,
+        quiesce_service_units: Sequence[str] = (),
+        deferred_vm_name: str = FORMAL_BENCHMARK_VM_NAME,
+        deferred_snapshot_name: str = FORMAL_BENCHMARK_SNAPSHOT,
         proc_root: Path = Path("/proc"),
         runtime_unit_dir: Path = Path("/run/systemd/system"),
     ):
@@ -1193,9 +1200,26 @@ class GuestNoiseControl:
             NOISE_RESTORE_MODE_HOST_CLEAN_SNAPSHOT,
         ):
             raise ValueError(f"unsupported Guest noise restore mode: {restore_mode}")
+        configured_quiesce_services = tuple(quiesce_service_units)
+        if len(configured_quiesce_services) != len(
+            set(configured_quiesce_services)
+        ):
+            raise ValueError("duplicate Guest quiesce service unit")
+        for unit in configured_quiesce_services:
+            if not isinstance(unit, str) or not re.fullmatch(
+                r"[A-Za-z0-9:_.@\-]+\.service", unit
+            ):
+                raise ValueError(
+                    f"invalid Guest quiesce service unit name: {unit!r}"
+                )
+        if not deferred_vm_name or not deferred_snapshot_name:
+            raise ValueError("deferred Guest VM and snapshot names must be non-empty")
         self.evidence_path = Path(evidence_path)
         self.required = required
         self.restore_mode = restore_mode
+        self.quiesce_service_units = sorted(configured_quiesce_services)
+        self.deferred_vm_name = deferred_vm_name
+        self.deferred_snapshot_name = deferred_snapshot_name
         self.proc_root = Path(proc_root)
         self.runtime_unit_dir = Path(runtime_unit_dir)
         self.timer_units: List[str] = []
@@ -1212,32 +1236,35 @@ class GuestNoiseControl:
         self.restore_errors: List[str] = []
         self.handoff_sealed = False
         self.deferred_identity: Dict[str, str] = {}
+        policy: Dict[str, object] = {
+            "formal_only": True,
+            "timer_selection": "all-system-manager-timers",
+            "runtime_mask": True,
+            "wait_timeout_sec": GUEST_NOISE_WAIT_TIMEOUT_SEC,
+            "poll_interval_sec": GUEST_NOISE_WAIT_POLL_INTERVAL_SEC,
+            "required_idle_samples": GUEST_NOISE_REQUIRED_IDLE_SAMPLES,
+            "inactive_timeout_sec": GUEST_NOISE_INACTIVE_TIMEOUT_SEC,
+            "inactive_poll_interval_sec": (
+                GUEST_NOISE_INACTIVE_POLL_INTERVAL_SEC
+            ),
+            "inactive_required_samples": (
+                GUEST_NOISE_INACTIVE_REQUIRED_SAMPLES
+            ),
+            "restore_timeout_sec": GUEST_RESTORE_SETTLE_TIMEOUT_SEC,
+            "restore_poll_interval_sec": GUEST_RESTORE_SETTLE_POLL_INTERVAL_SEC,
+            "restore_required_samples": GUEST_RESTORE_SETTLE_REQUIRED_SAMPLES,
+            "deferred_restore_requires_host_clean_snapshot": True,
+            "package_lock_paths": list(GUEST_PACKAGE_LOCK_PATHS),
+            "force_kill_allowed": False,
+        }
+        if self.quiesce_service_units:
+            policy["quiesce_service_units"] = list(self.quiesce_service_units)
         self.evidence: Dict[str, object] = {
             "schema": "nodrop.benchmark.guest-noise-control/v2",
             "required": required,
             "status": "pending" if required else "skipped-smoke",
             "configured_restore_mode": restore_mode,
-            "policy": {
-                "formal_only": True,
-                "timer_selection": "all-system-manager-timers",
-                "runtime_mask": True,
-                "wait_timeout_sec": GUEST_NOISE_WAIT_TIMEOUT_SEC,
-                "poll_interval_sec": GUEST_NOISE_WAIT_POLL_INTERVAL_SEC,
-                "required_idle_samples": GUEST_NOISE_REQUIRED_IDLE_SAMPLES,
-                "inactive_timeout_sec": GUEST_NOISE_INACTIVE_TIMEOUT_SEC,
-                "inactive_poll_interval_sec": (
-                    GUEST_NOISE_INACTIVE_POLL_INTERVAL_SEC
-                ),
-                "inactive_required_samples": (
-                    GUEST_NOISE_INACTIVE_REQUIRED_SAMPLES
-                ),
-                "restore_timeout_sec": GUEST_RESTORE_SETTLE_TIMEOUT_SEC,
-                "restore_poll_interval_sec": GUEST_RESTORE_SETTLE_POLL_INTERVAL_SEC,
-                "restore_required_samples": GUEST_RESTORE_SETTLE_REQUIRED_SAMPLES,
-                "deferred_restore_requires_host_clean_snapshot": True,
-                "package_lock_paths": list(GUEST_PACKAGE_LOCK_PATHS),
-                "force_kill_allowed": False,
-            },
+            "policy": policy,
             "actions": [],
         }
 
@@ -1282,15 +1309,15 @@ class GuestNoiseControl:
             raise RuntimeError(
                 "deferred Guest noise restoration owner must exist and exactly match RUN_ID"
             )
-        if values["vm"] != FORMAL_BENCHMARK_VM_NAME:
+        if values["vm"] != self.deferred_vm_name:
             raise RuntimeError(
                 "deferred Guest noise restoration requires "
-                f"NODROP_BPF_VM_NAME={FORMAL_BENCHMARK_VM_NAME}"
+                f"NODROP_BPF_VM_NAME={self.deferred_vm_name}"
             )
-        if values["snapshot"] != FORMAL_BENCHMARK_SNAPSHOT:
+        if values["snapshot"] != self.deferred_snapshot_name:
             raise RuntimeError(
                 "deferred Guest noise restoration requires "
-                f"NODROP_BPF_VM_SNAPSHOT={FORMAL_BENCHMARK_SNAPSHOT}"
+                f"NODROP_BPF_VM_SNAPSHOT={self.deferred_snapshot_name}"
             )
         marker_value = values["guest_marker"]
         if not marker_value:
@@ -1560,7 +1587,8 @@ class GuestNoiseControl:
         return self._capture_named_units(
             set(self.timer_units)
             | set(self.trigger_service_units)
-            | set(self.scheduler_units),
+            | set(self.scheduler_units)
+            | set(self.quiesce_service_units),
             deadline=deadline,
         )
 
@@ -1618,6 +1646,22 @@ class GuestNoiseControl:
             self.scheduler_units = sorted(
                 unit for unit, state in scheduler_states.items() if state["present"]
             )
+            quiesce_service_states = {
+                unit: self._unit_state(unit)
+                for unit in self.quiesce_service_units
+            }
+            service_overlap = sorted(
+                set(self.quiesce_service_units)
+                & (
+                    set(self.trigger_service_units)
+                    | set(self.scheduler_units)
+                )
+            )
+            if service_overlap:
+                raise RuntimeError(
+                    "Guest quiesce service overlaps another noise-control role: "
+                    + ",".join(service_overlap)
+                )
             self.before = {
                 **{unit: timer_states[unit] for unit in self.timer_units},
                 **{
@@ -1625,6 +1669,7 @@ class GuestNoiseControl:
                     for unit in self.trigger_service_units
                 },
                 **{unit: scheduler_states[unit] for unit in self.scheduler_units},
+                **quiesce_service_states,
             }
             for unit in self.scheduler_units:
                 state = self.before[unit]
@@ -1636,7 +1681,7 @@ class GuestNoiseControl:
                     raise RuntimeError(
                         "formal Guest cron.service must use KillMode=process before it can be paused"
                     )
-            self.evidence["before"] = {
+            before_evidence: Dict[str, object] = {
                 "timer_template_units": list(self.timer_template_units),
                 "unit_file_timer_units": list(self.unit_file_timer_units),
                 "loaded_timer_units": list(self.loaded_timer_units),
@@ -1648,6 +1693,11 @@ class GuestNoiseControl:
                     self.before[unit] for unit in self.scheduler_units
                 ],
             }
+            if self.quiesce_service_units:
+                before_evidence["quiesce_service_units"] = [
+                    self.before[unit] for unit in self.quiesce_service_units
+                ]
+            self.evidence["before"] = before_evidence
             self.evidence["status"] = "discovered"
             self._write()
         except Exception as exc:
@@ -1656,8 +1706,24 @@ class GuestNoiseControl:
             self._write()
             raise
 
-    def fingerprint_contract(self) -> Dict[str, object]:
+    @staticmethod
+    def _fingerprint_unit_state(
+        state: Dict[str, object]
+    ) -> Dict[str, object]:
         return {
+            "name": state.get("name"),
+            "present": state.get("present"),
+            "load_state": state.get("load_state"),
+            "active_state": state.get("active_state"),
+            "sub_state": state.get("sub_state"),
+            "unit_file_state": state.get("unit_file_state"),
+            "fragment_path": state.get("fragment_path"),
+            "kill_mode": state.get("kill_mode"),
+            "runtime_mask": state.get("runtime_mask"),
+        }
+
+    def fingerprint_contract(self) -> Dict[str, object]:
+        contract: Dict[str, object] = {
             "required": self.required,
             "restore_mode": self.restore_mode,
             "timer_selection": "all-system-manager-timers",
@@ -1684,6 +1750,23 @@ class GuestNoiseControl:
             "package_lock_paths": list(GUEST_PACKAGE_LOCK_PATHS),
             "force_kill_allowed": False,
         }
+        if self.quiesce_service_units:
+            missing = sorted(
+                set(self.quiesce_service_units) - set(self.before)
+            )
+            if missing:
+                raise RuntimeError(
+                    "Guest quiesce services were not discovered before "
+                    "environment fingerprinting: " + ",".join(missing)
+                )
+            contract["quiesce_service_units"] = list(
+                self.quiesce_service_units
+            )
+            contract["quiesce_service_states"] = {
+                unit: self._fingerprint_unit_state(self.before[unit])
+                for unit in self.quiesce_service_units
+            }
+        return contract
 
     def _record_action(
         self,
@@ -1822,6 +1905,7 @@ class GuestNoiseControl:
 
     def _inactive_candidates(self) -> List[str]:
         candidates = set(self.timer_units)
+        candidates.update(self.quiesce_service_units)
         candidates.update(
             unit
             for unit in self.scheduler_units
@@ -2428,7 +2512,9 @@ class GuestNoiseControl:
             {
                 "status": "running",
                 "primary_mask_units": sorted(
-                    set(self.timer_units) | set(self.scheduler_units)
+                    set(self.timer_units)
+                    | set(self.scheduler_units)
+                    | set(self.quiesce_service_units)
                 ),
                 "trigger_mask_units": sorted(set(self.trigger_service_units)),
                 "phases": [],
@@ -2472,14 +2558,18 @@ class GuestNoiseControl:
             self.evidence["activation_sequence"] = {
                 "status": "running",
                 "primary_mask_units": sorted(
-                    set(self.timer_units) | set(self.scheduler_units)
+                    set(self.timer_units)
+                    | set(self.scheduler_units)
+                    | set(self.quiesce_service_units)
                 ),
                 "trigger_mask_units": sorted(set(self.trigger_service_units)),
                 "phases": [],
             }
             self._write()
             primary_units = sorted(
-                set(self.timer_units) | set(self.scheduler_units)
+                set(self.timer_units)
+                | set(self.scheduler_units)
+                | set(self.quiesce_service_units)
             )
             current_phase = "primary-mask"
             self._record_activation_phase(
@@ -2495,7 +2585,10 @@ class GuestNoiseControl:
                 state = self.before[unit]
                 if state.get("active_state") != "active":
                     continue
-                if unit == "cron.service":
+                self._stop(unit)
+            for unit in self.quiesce_service_units:
+                state = self.before[unit]
+                if state.get("active_state") == "active":
                     self._stop(unit)
             current_phase = "primary-inactive-settle"
             self._wait_for_inactive_units()
@@ -2571,7 +2664,11 @@ class GuestNoiseControl:
                 raise RuntimeError(error)
             active_failures = [
                 unit
-                for unit in self.timer_units + self.scheduler_units
+                for unit in (
+                    self.timer_units
+                    + self.scheduler_units
+                    + self.quiesce_service_units
+                )
                 if active[unit].get("active_state") != "inactive"
             ]
             trigger_failures = [
@@ -2696,6 +2793,90 @@ class GuestNoiseControl:
             projection[unit] = value
         return projection
 
+    @classmethod
+    def _restore_target_projection(
+        cls,
+        states: Dict[str, Dict[str, object]],
+        *,
+        activity_units: Iterable[str],
+    ) -> Tuple[Dict[str, object], List[Dict[str, object]]]:
+        """Derive the exact live-restore target from authenticated takeover state.
+
+        A timer can be observed as ``active/running`` while one of its trigger
+        services is still active.  Restarting that timer after the trigger has
+        naturally quiesced safely converges to ``active/waiting``.  Normalize
+        only that authenticated transient; every other unit and state remains
+        an exact takeover-state target.
+        """
+
+        activity = set(activity_units)
+        projection = cls._restore_projection(
+            states, activity_units=activity
+        )
+        normalizations: List[Dict[str, object]] = []
+        for unit in sorted(activity):
+            state = states.get(unit)
+            if (
+                not unit.endswith(".timer")
+                or not isinstance(state, dict)
+                or state.get("name") != unit
+                or state.get("present") is not True
+                or state.get("load_state") != "loaded"
+                or state.get("active_state") != "active"
+                or state.get("sub_state") != "running"
+            ):
+                continue
+            triggers = state.get("triggers")
+            if not isinstance(triggers, list):
+                continue
+            authenticated_triggers: List[Dict[str, object]] = []
+            for trigger in sorted(set(triggers)):
+                if not isinstance(trigger, str) or not trigger.endswith(".service"):
+                    continue
+                trigger_state = states.get(trigger)
+                if (
+                    not isinstance(trigger_state, dict)
+                    or trigger_state.get("name") != trigger
+                    or trigger_state.get("present") is not True
+                    or trigger_state.get("load_state") != "loaded"
+                    or trigger_state.get("active_state")
+                    not in ("active", "activating")
+                ):
+                    continue
+                authenticated_triggers.append(
+                    {
+                        "name": trigger,
+                        "present": True,
+                        "load_state": "loaded",
+                        "active_state": trigger_state.get("active_state"),
+                        "sub_state": trigger_state.get("sub_state"),
+                    }
+                )
+            if not authenticated_triggers:
+                continue
+            target = projection.get(unit)
+            if not isinstance(target, dict):
+                continue
+            original_state = {
+                "active_state": state.get("active_state"),
+                "sub_state": state.get("sub_state"),
+            }
+            expected_state = {
+                "active_state": "active",
+                "sub_state": "waiting",
+            }
+            target.update(expected_state)
+            normalizations.append(
+                {
+                    "unit": unit,
+                    "original_state": original_state,
+                    "expected_state": expected_state,
+                    "authenticated_triggers": authenticated_triggers,
+                    "reason": GUEST_RESTORE_TIMER_TRIGGER_NORMALIZATION_REASON,
+                }
+            )
+        return projection, normalizations
+
     @staticmethod
     def _projection_sha256(projection: Dict[str, object]) -> str:
         return hashlib.sha256(
@@ -2766,7 +2947,11 @@ class GuestNoiseControl:
                 observed_at = time.monotonic()
                 projection = self._restore_projection(
                     after,
-                    activity_units=self.timer_units + self.scheduler_units,
+                    activity_units=(
+                        self.timer_units
+                        + self.scheduler_units
+                        + self.quiesce_service_units
+                    ),
                 )
                 projection_sha = self._projection_sha256(projection)
                 pending_jobs = [
@@ -2873,6 +3058,10 @@ class GuestNoiseControl:
                 "trigger_services": sorted(set(self.trigger_service_units)),
                 "schedulers": sorted(set(self.scheduler_units)),
             }
+            if self.quiesce_service_units:
+                selected_by_kind["quiesce_services"] = sorted(
+                    set(self.quiesce_service_units)
+                )
             selected_units = sorted(
                 set().union(*[set(value) for value in selected_by_kind.values()])
             )
@@ -3103,7 +3292,11 @@ class GuestNoiseControl:
                     )
             except BaseException as exc:
                 errors.append(f"cannot remove runtime mask for {unit}: {exc}")
-        for unit in self.timer_units + self.scheduler_units:
+        for unit in (
+            self.timer_units
+            + self.scheduler_units
+            + self.quiesce_service_units
+        ):
             before = self.before.get(unit, {})
             if before.get("active_state") != "active":
                 continue
@@ -3122,16 +3315,33 @@ class GuestNoiseControl:
                     )
             except BaseException as exc:
                 errors.append(f"cannot restore active Guest unit {unit}: {exc}")
-        activity_units = self.timer_units + self.scheduler_units
-        expected_projection = self._restore_projection(
+        activity_units = (
+            self.timer_units
+            + self.scheduler_units
+            + self.quiesce_service_units
+        )
+        raw_takeover_projection = self._restore_projection(
             self.before, activity_units=activity_units
         )
+        expected_projection, target_normalizations = (
+            self._restore_target_projection(
+                self.before, activity_units=activity_units
+            )
+        )
+        raw_takeover_sha = self._projection_sha256(raw_takeover_projection)
+        expected_sha = self._projection_sha256(expected_projection)
+        self.evidence["restore_target"] = {
+            "raw_takeover_projection_sha256": raw_takeover_sha,
+            "expected_projection_sha256": expected_sha,
+            "normalizations": target_normalizations,
+        }
+        self._write()
         after, after_projection, settle_error = self._wait_for_restore_settle(
             expected_projection
         )
         if settle_error:
             errors.append(settle_error)
-        before_sha = self._projection_sha256(expected_projection)
+        before_sha = expected_sha
         after_sha = self._projection_sha256(after_projection)
         if expected_projection != after_projection and not settle_error:
             errors.append(
@@ -3149,8 +3359,10 @@ class GuestNoiseControl:
             "created_masks_removed": removed,
             "units_unmasked": removed,
             "units_restarted": restarted,
+            "raw_takeover_projection_sha256": raw_takeover_sha,
             "normalized_before_sha256": before_sha,
             "normalized_after_sha256": after_sha,
+            "target_normalizations": target_normalizations,
             "exact_match": (
                 not errors
                 and expected_projection == after_projection
@@ -3221,12 +3433,25 @@ class GuestNoiseControl:
         selected_valid = False
         selected_all: List[str] = []
         if isinstance(selected, dict):
+            base_selected_keys = {
+                "timers",
+                "trigger_services",
+                "schedulers",
+                "all",
+            }
+            selected_keys = set(selected)
+            selected_shape_valid = selected_keys in (
+                base_selected_keys,
+                base_selected_keys | {"quiesce_services"},
+            )
             selected_lists = [
                 selected.get("timers"),
                 selected.get("trigger_services"),
                 selected.get("schedulers"),
             ]
-            if all(
+            if "quiesce_services" in selected:
+                selected_lists.append(selected.get("quiesce_services"))
+            if selected_shape_valid and all(
                 isinstance(value, list)
                 and all(isinstance(unit, str) and unit for unit in value)
                 and value == sorted(set(value))
@@ -3280,8 +3505,8 @@ class GuestNoiseControl:
             isinstance(run_id, str)
             and run_id_timestamp_valid
             and handoff.get("owner") == run_id
-            and handoff.get("vm") == FORMAL_BENCHMARK_VM_NAME
-            and handoff.get("snapshot") == FORMAL_BENCHMARK_SNAPSHOT
+            and handoff.get("vm") == self.deferred_vm_name
+            and handoff.get("snapshot") == self.deferred_snapshot_name
             and isinstance(handoff.get("guest_marker"), str)
             and bool(handoff.get("guest_marker"))
         )

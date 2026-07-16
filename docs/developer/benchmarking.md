@@ -18,28 +18,7 @@ eBPF event builder
 
 ## Entry points
 
-Run a short NoDrop-only I/O case in the disposable Guest:
-
-```bash
-make bench-smoke VM=kmod-noble-68
-```
-
-Run the unified suite in a prepared, dedicated performance VM:
-
-```bash
-make bench VM=nodrop-perf-68
-```
-
-Choose a unique output path:
-
-```bash
-make bench VM=nodrop-perf-68 \
-  BENCH_OUT=/path/to/results/run-001
-```
-
-The short Guest target accepts `BENCH_SMOKE_OUT` inside the Guest environment. The VM runner's normal log directory remains the durable orchestration evidence.
-
-Run the Lua overhead and producer-isolation smoke in the debug Guest:
+Run the internal-overhead smoke in the debug Guest:
 
 ```bash
 make lua-bench-smoke VM=kmod-noble-68
@@ -51,6 +30,24 @@ Run the formal suite with a recorded seed and at least ten repetitions:
 make lua-bench VM=nodrop-perf-68 \
   BENCH_REPEATS=10 BENCH_SEED=20260713
 ```
+
+Provision the comparison toolchain once, then run the short and formal Sysdig suites:
+
+```bash
+make sysdig-bench-provision VM=nodrop-compare-68
+make sysdig-bench-smoke VM=nodrop-compare-68
+make sysdig-bench VM=nodrop-compare-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+```
+
+After both series are accepted, publish and recheck the sanitized package:
+
+```bash
+make results-publish INTERNAL_SERIES=... SYSDIG_SERIES=...
+make results-check
+```
+
+`make bench-smoke` and `make bench` are one-release compatibility aliases. New automation and documentation must use the suite-specific entry points. The VM runner's normal log directory remains the durable orchestration evidence; `BENCH_OUT` may select a unique Guest result directory for non-formal debugging.
 
 ## Lua Overhead Modes
 
@@ -99,6 +96,102 @@ The Guest also derives a disk budget from the complete remaining attempt matrix.
 
 The Host uses the same Guest estimator before starting the VM. It groups every writable qcow2 image, the future result copy, and a pending baseline by filesystem device; the current single-filesystem layout requires 44,946,082,816 bytes (41.86 GiB). Immediately before rsync, the runner replaces the result estimate with `du -sb` from the Guest and checks again. `guest-disk-plan.json`, `host-disk-budget.json`, and the initial/pre-rsync/completion logs preserve the decision without recording sensitive path strings in the JSON evidence.
 
+## Sysdig Comparison
+
+The primary comparison is system-global to system-global. It never substitutes targeted NoDrop capture when the global path fails.
+
+### Modes and capture contract
+
+| Mode | Meaning |
+| --- | --- |
+| `baseline` | Workload only; neither NoDrop nor Sysdig is active |
+| `nodrop-global` | NoDrop with `--uid all`, no PID/TID/comm selector, snaplen 80, and complete `.buf` output |
+| `sysdig-kmod` | Sysdig 0.41.4 with its kernel-module driver, snaplen 80, and uncompressed `.scap` output |
+| `sysdig-modern-bpf` | The same Sysdig build using `--modern-bpf`, snaplen 80, and uncompressed `.scap` output |
+
+Sysdig is pinned to source commit `7f09646f010f257f3854bc7a6cfbf432c85897d3`. Provisioning records the source, binary, kmod, compiled modern-BPF capability, dependency versions, vermagic, and SHA256 identities. The same immutable bundle contains Nginx 1.21.1, wrk, Redis 6.0.9, `test.html`, and the SHA256 identities of both repository archives and built artifacts. Formal execution is offline and fails if any pinned artifact differs.
+
+Offline is an enforced runtime property, not an assumption based on predownloaded artifacts. After the source and immutable bundle are transferred, the formal Host runner installs a dedicated fail-closed `inet` nftables output chain in the Guest. It allows loopback plus established/related traffic to the exact SSH management peer and rejects every other IPv4 and IPv6 packet through named counters. Installation must pass counter-backed blocked probes, the live ruleset is verified again before handoff and in the final Guest command, and the table remains active until the Host restores the `clean` snapshot. `guest-egress-isolation.json` and `guest-egress-isolation.pre-handoff.json` are fingerprinted and attested Sysdig evidence; smoke records `not-required-smoke` and cannot claim formal isolation.
+
+NoDrop `.buf` and Sysdig `.scap` retain their native formats. Raw file bytes and cgroup filesystem I/O remain useful cost measurements, but they do not establish encoding efficiency. NoDrop and Sysdig internal event counters also use different event definitions, so they are reported separately rather than divided into one cross-tool success ratio.
+
+Interpret CPU with workload and collector totals together. NoDrop monitor work executes in the producer thread and is charged to the workload cgroup; Sysdig capture work runs primarily in its daemon and is charged to the collector cgroup. A collector-only CPU table is therefore not a fair cross-tool comparison.
+
+### Workloads and ordering
+
+The fixed suite contains five logical workload rows:
+
+1. `io_pwrite_6s`: four workers, 4-KiB `pwrite64`, six-second throughput window.
+2. `nginx_wrk_6s`: four wrk threads, 200 connections, six seconds, and `--latency`.
+3. `redis_get_300k`: 100 clients and 300,000 GET requests.
+4. `redis_set_300k`: 100 clients and 300,000 SET requests.
+5. `common_event_oracle`: four threads with 10,000 marked `pwrite64` calls each; smoke uses two threads with 100 calls each.
+
+Every workload/mode pair has one warm-up and ten measured repetitions. The runner builds a balanced order from `BENCH_SEED`, records the complete schedule before execution, and uses zero formal case retries. A failure remains a failed row and retained evidence; it cannot be replaced by a successful retry.
+
+### Nginx document and HTTP validity
+
+Every `nginx_wrk_6s` case serves a case-owned copy of the pinned `test.html` from `cases/<case>/nginx-prefix/html/test.html`; Nginx must not serve the shared provision bundle directly. The case directory and every Nginx runtime directory are plain directories with mode `0755`; the runtime directories and document are owned by the authenticated non-root Nginx worker. The document and `nginx.conf` are plain files with mode `0644`. The generated configuration must resolve its only `root` directive to that case-owned `nginx-prefix/html` directory.
+
+Before wrk starts, the runner requests `http://127.0.0.1:8089/test.html` and requires HTTP 200 plus body byte count and SHA256 exactly matching both the immutable provision manifest and the case-owned file. `nginx.document-root.json` records the source identity, worker identity, directory and document metadata, and the HTTP proof under schema `nodrop.benchmark.nginx-document-root/v1`.
+
+The fixed wrk output parser requires zero non-2xx/3xx responses and zero connect, read, write, and timeout socket errors; a non-zero, duplicated, or malformed error line fails the row. The document, configuration, proof, and wrk stdout/stderr are retained in `artifact_manifest.json`. The accepted-series validator independently rechecks their paths, modes, identities, hashes, exact Nginx/wrk commands, HTTP proof, parsed wrk metrics, and agreement with `raw_runs.tsv`. Missing, stale, or tampered Nginx evidence invalidates the series.
+
+Earlier Nginx rows in which every request returned HTTP 403 did not execute the intended workload and are invalid performance evidence, even if the old runner labeled the row `ok`. They must not be summarized, published, or retroactively treated as passing because a later run succeeds.
+
+### Redis lifecycle and measurement window
+
+Both Redis rows use the same lifecycle in every mode. The server starts in the workload cgroup and must reach an authenticated ready state before the collector starts. `redis.service.ready.json` binds the leader's TGID to its PID, its executable and start identity, the exact workload cgroup, and one case-owned Unix listener that is root-owned with permissions exactly `0700`. The runner then applies a separate Redis-ready filesystem quiet-state gate. Formal cases must reach `settled`; smoke deliberately records `skipped-smoke` for this gate.
+
+After that gate, capture starts, all benchmark business requests execute inside the capture interval, and the runner reauthenticates and stops that exact Redis instance while capture is still active. The leader must disappear and its case-owned socket must be removed before NoDrop or Sysdig is stopped. This fixed order is part of the comparison contract:
+
+```text
+Redis ready and authenticated
+  -> Redis-ready filesystem quiet state
+  -> collector start
+  -> benchmark business requests
+  -> exact Redis stop and socket removal
+  -> collector stop
+```
+
+For formal Redis rows, workload CPU total/user/system time and read/write I/O bytes and operations are pre/post cgroup deltas around the `redis-benchmark` business command. Redis startup, readiness, and exact shutdown are therefore excluded from those row values even though shutdown remains inside capture. Because cgroup `memory.peak` is not a subtractable counter, the row records its absolute value immediately after the business command. `redis.business-cgroup.json` preserves the before/after samples and these semantics.
+
+### NoDrop global stop-liveness contract
+
+NoDrop treats enter/exit pairing and same-thread task work queued by the STOP ioctl as separate drain predicates. An empty armed map proves that admitted enter markers have reached their paired exit handling; it does not prove that every queued same-thread callback has resumed and completed. Final completion therefore comes from the collector receipt and disabled runtime state, not from the armed map alone.
+
+When an armed snapshot contains more than one TID, the runner performs only read-only samples every 100 milliseconds for up to three seconds. The map/BTF/owner identity must remain stable and the TID set must be monotonically non-increasing. Natural emptying completes this diagnostic phase; reduction to one TID enters the existing exact singleton proof. A stable multi-TID remainder is recorded as `passive-pending`, with no wake sent and no success inferred. Its deterministic `pending_reason` is `armed-map has <N> unresolved tasks; continuing authenticated natural drain without broad wake`, where `<N>` must equal the final unresolved TID count; evidence with any other status must not carry this field. Identity drift, set growth, or an unauthenticated snapshot fails closed. Broad wake is never permitted. An exactly authenticated singleton journald adapter remains bounded to at most one empty datagram per proven phase and reauthenticates the task and wait resource immediately before each send.
+
+The phase-2 journald nudge is not authorized merely by observing the collector in a STOP ioctl or by matching a wait-channel name. After journald has rearmed on the authenticated epoll resource, the runner establishes a complete `collector.log` baseline that already contains exactly one `nodrop-bpf-drain=sys-exit-detached` marker and no `retry error=` line. It then waits for a new `nodrop-bpf-drain=stop-pending` line appended after that baseline. This append proves that one STOP epoch has passed through `__proc_queue_stop_flush`. The retained `post_stop_queue_proof` records the baseline and authenticated prefix line count, byte count, and SHA256 through the new marker. Log replacement, truncation, prefix mutation, missing or reordered markers, and any retry-error line fail closed.
+
+After the queue-crossing proof, the runner reauthenticates a STOP ioctl with the same collector PID, start ticks, executable identity, control FD, request, and control path. The sampled task state and `wchan` are diagnostic only; a `wchan` value is not an authorization predicate or stable-identity equality gate. Only after that reauthentication, a final proof of the same empty armed map, and a final journald identity/wait-resource proof may the adapter send the zero-byte datagram. If the collector completes naturally at any checkpoint, the runner records that outcome and sends no phase-2 datagram.
+
+Collector completion uses `nodrop.collector.drain-settle/v2` with two independent, identity-bound absolute budgets, each 180 seconds by default. The `armed_pairing` phase waits for the exact complete `nodrop-bpf-drain=sys-exit-detached` line in the same case-owned `collector.log`. Observing that marker permits one forward-only transition to `stop_and_receipt` and starts a fresh budget; the phase cannot move backward or reset either budget. `stop_and_receipt` then requires the original collector to exit, its matching completion receipt to report the disabled state, and the live kernel state to agree. Every sample remains bound to the original collector PID/start ticks and run ID. A changed identity, either phase expiring, a missing receipt, or an active final state fails the case. Completion after a phase deadline is retained as late diagnostic evidence but cannot retroactively turn the failed case into an accepted one.
+
+`collector.drain-settle.json` records `collector_log`, `phase_timeouts_sec`, `phase_elapsed_ms`, `sys_exit_detached_line`, `sys_exit_detached_prefix_bytes`, `sys_exit_detached_prefix_sha256`, `timeout_phase`, total `elapsed_ms`, and the per-attempt `drain_evidence` path. `collector_log` must name the final hash-bound `collector.log`; the accepted-series validator independently finds its one exact complete sys-exit-detached marker and recomputes the marker line number, the byte count through that line's newline, and the SHA256 of that prefix. Each sample records `phase`, total and phase-local elapsed milliseconds, collector state, receipt readiness, and whether the exact marker has been observed. On success, both phase elapsed values and all three marker-binding values must be present and match the final log; on timeout, `timeout_phase` identifies the exhausted phase. This phase split does not alter the singleton phase-2 `post_stop_queue_proof`: its authenticated baseline, newly appended `stop-pending` marker, prefix hashes, STOP reauthentication, and final bounded journald nudge remain separate and unchanged.
+
+The STOP ioctl still has a bounded five-second queued-work wait. Expiry of that wait is progress, not failure: it returns `EINPROGRESS`, emits `nodrop-bpf-drain=stop-pending`, and must not change `last_error`. An inflight-builder timeout or any other real error remains a failure. Any collector `retry error=` line rejects the case even if later evidence looks complete. The retained evidence must include pending duration and progress count, the per-attempt drain proof, `collector.drain-settle.json`, `nodrop.stop-liveness.json`, the matching receipt and disabled state, and exact raw-line/`threadlet_emitted` conservation. This contract does not promise a fixed shutdown latency.
+
+### Common-event oracle
+
+The oracle writes expected JSONL before comparing each capture. Its canonical key is:
+
+```text
+TID + syscall + fd + size + offset + marker
+```
+
+TGID remains audit metadata because the current NoDrop `pwrite` raw record does not carry TGID. The NoDrop parser reads `.buf`; the Sysdig parser uses the same pinned `sysdig` binary to read `.scap` and selects the completed `pwrite` event direction. Each row reports expected, observed, matched, duplicate, missing, unexpected, success ratio, self-reported drops, and the sealed capture/canonical hashes.
+
+NoDrop formal acceptance requires a 1.0 oracle ratio together with exact raw-line/threadlet conservation and zero drop/invariant categories. Sysdig missing events or reported drops remain valid comparison results and must be shown beside performance. Tool startup, parse, artifact, or cleanup failure still fails the case.
+
+### Result and raw-artifact contract
+
+The Guest emits `manifest.json`, `raw_runs.tsv`, `summary.tsv`, `comparisons.tsv`, `invariant_violations.tsv`, `common_event_oracle.tsv`, `artifact_manifest.json`, and per-case logs. A successful native capture is fsynced with its parent directory, hashed twice, parsed completely to EOF twice, checked against the case invariants, and removed only after module/BPF/cgroup/dmesg cleanup succeeds. `artifact_manifest.json` retains the original identity plus a case-verification removal receipt. The first failed formal case retains its raw capture and stops the suite immediately.
+
+Each retained `collector.command.txt` is validated as an exact mode-specific argv grammar. NoDrop must use the fixed `build-vm/nodrop_bpf_ctl start --mode global --uid all --data-snaplen 80 --ring-size-mb 8` sequence and the authenticated case/output/binary paths. Sysdig must use the pinned `sysdig-artifacts/sysdig`, the exact kmod or `--modern-bpf` flag sequence, `-s 80`, and the case-owned `.scap` path. Missing, reordered, duplicated, legacy, compressed, selector, or trailing filter tokens invalidate the series.
+
+Formal comparison capacity is bounded by one case rather than the complete matrix: 8 GiB for the active native capture, 1 GiB for case evidence, and a physically allocated 5 GiB cleanup reserve. The Guest therefore requires 14 GiB before reserve allocation and 9 GiB while the reserve is active. On the current single-filesystem Host layout, qcow2 growth, one failed-result copy, one accepted series, and the Host reserve require 29 GiB. The reserve is released before failure cleanup and must be absent from an accepted series.
+
 ## Producer Isolation
 
 The isolation workload pins a high-rate producer thread and a latency thread to different Guest vCPUs. The latency thread uses one-millisecond absolute sleeps and records exactly 20,000 wakeup-lateness samples in a formal run. Each mode runs both producer-off and producer-on cases and reports P50, P95, P99, maximum, and producer throughput.
@@ -107,9 +200,9 @@ This is a per-thread ownership test: both threads remain inside the selected cap
 
 ## Performance Guest
 
-Formal results use the `nodrop-perf-68` libvirt domain: Ubuntu 24.04.4, Linux 6.8.0-124, 4 vCPU, 8 GiB RAM, host-passthrough CPU, pinned vCPUs, and an internal `clean` snapshot. The 2-vCPU/4-GiB `kmod-noble-68` Guest is for functional smoke only.
+Internal-overhead results use `nodrop-perf-68`; Sysdig comparison results use `nodrop-compare-68`. Both formal domains use Ubuntu 24.04.4, Linux 6.8.0-124, 4 vCPU, 8 GiB RAM, host-passthrough CPU, static non-overlapping vCPU pins, a separate emulator pin, and an internal `clean` snapshot. The 2-vCPU/4-GiB `kmod-noble-68` Guest is for functional smoke only.
 
-When cloning a Guest, raise the persistent maximum vCPU count before setting the current vCPU count. Also replace cloned netplan MAC matches and reset the machine identity before the first network oracle. Do not create the clean snapshot until hostname, DHCP, kernel, BTF, toolchain, taint, vCPU count, memory, and pinning are verified.
+When cloning a Guest, raise the persistent maximum vCPU count before setting the current vCPU count. Also replace cloned netplan MAC matches and reset the machine identity before the first network oracle. Register the Guest's independently verified SSH host key in the runner's strict `KNOWN_HOSTS` file; do not disable host-key checking for a new clone. Do not create the clean snapshot until hostname, DHCP, kernel, BTF, toolchain, taint, vCPU count, memory, pinning, and strict SSH identity are verified.
 
 Before a formal run, the Host runner refuses concurrent VMs, records the Host topology and libvirt pinning, switches all available CPU governor controls to `performance`, and restores their exact prior values on every exit path. The durable before, active, and after governor files must prove that the restored state is byte-for-byte identical to the initial state.
 
@@ -117,9 +210,13 @@ Before a formal run, the Host runner refuses concurrent VMs, records the Host to
 
 The formal runner treats background work as part of the experiment contract. Inside the dedicated Guest it discovers every system-manager timer, first runtime-masks the timer/scheduler sources, pauses timer units and the active cron scheduler, and proves those sources inactive before touching their trigger services. Already-running trigger services remain unmasked while package services, locks, and real apt/dpkg/unattended-upgrade workers finish naturally; only after two quiet samples does the guard runtime-mask trigger services and perform the final all-unit verification. Discovery combines concrete timer unit files with every loaded concrete timer instance, including instantiated templates and transient/generated units. Uninstantiated `name@.timer` definitions are recorded in the evidence and environment fingerprint but are not queried as runnable units. A successful `systemctl mask` or `systemctl stop` return code is only action evidence: every timer and every scheduler that was active at takeover must remain `ActiveState=inactive`, retain its runtime mask, and have no pending job for two consecutive 250-millisecond samples within 30 seconds. Every state read must return successfully with the complete common and unit-type-specific property set; partial output, a missing selected unit, a command timeout, or a result returned at or after the absolute deadline fails closed. Runtime masking can leave a timer that was active at takeover in systemd's latched `failed` state. Within the same 30-second budget, the guard may issue `reset-failed` once for each such timer or originally active scheduler; this is remediation rather than acceptance, and the following samples must still prove the unit truly inactive. It never resets a failure that existed before takeover or any trigger service. The subsequent 180-second package-quiescence budget is absolute across trigger-state, lock-holder, and process-identity queries. The boot-persistent `unattended-upgrade-shutdown --wait-for-signal` process is treated as benign only when its truncated comm, exact sanitized argv role, and `unattended-upgrades.service` cgroup all match; near misses and real workers remain blocking even when `write_bytes=0`. Full argv is never written to evidence. The runner never stops, kills, or resets a trigger service and never uses `cgroup.kill` to manufacture an idle state. `guest-noise-control.json` records the discovered units, lock holders, redacted process roles, actions, the ordered `activation_sequence`, `inactive_settle` samples, and the complete `active_attempt` on both success and failure.
 
-Direct Guest execution and non-formal smoke keep the default `live` restoration path. That path polls for at most 180 seconds at 500-millisecond intervals and requires two consecutive samples with the exact normalized takeover state, no pending unit-level `Job`, inactive trigger services, and no daemon-reload requirement. `JobType` remains optional diagnostic evidence because it belongs to the job object rather than the unit object. Late success is rejected, and `restore_settle` records the bounded attempt. This live path is a safety contract for direct Guest use; it cannot produce formal performance evidence.
+Direct Guest execution and non-formal smoke keep the default `live` restoration path. The complete raw takeover projection and its SHA256 remain preserved. The restore target may differ from that raw projection in exactly one narrowly authenticated case: a present, loaded, active `.timer` whose transient takeover `sub_state` is `running` and whose listed trigger service is independently captured as present, loaded, and `active` or `activating` in the same takeover state is expected to stabilize as `active/waiting` after that trigger finishes naturally. `restore_target.normalizations` and the matching restore evidence record the timer, original and expected states, authenticated trigger state, reason, and raw/target projection hashes. Observed restore samples are never normalized; the restarted timer must actually report `active/waiting`.
+
+Every other projected field and unit state remains an exact takeover-state requirement, including runtime masks. Trigger services must be inactive, unit-level `Job` values empty, and daemon-reload state clean. The path polls at 500-millisecond intervals under one absolute 180-second deadline and requires two consecutive exact samples. `JobType` remains optional diagnostic evidence because it belongs to the job object rather than the unit object. A result returned at or after the deadline is rejected even if it otherwise matches. A `snapd.snap-repair.service` query that happens to be the query crossing the deadline is ordinary late diagnostic evidence, not a snapd exception, a reason to extend the budget, or authorization to normalize another state. `restore_settle` records the bounded attempt. This live path is a safety contract for direct Guest use; it cannot produce formal performance evidence.
 
 Only the formal outer runner may request `host-clean-snapshot` restoration. The Guest keeps every runner-created runtime mask in place, does not unmask or restart maintenance units, seals its selected-unit inventory and quiet projection, and ends in `handoff-ready` with restore status `awaiting-host-revert`. The Guest manifest records `runtime_evidence_disposition=provisional-awaiting-host-revert`; it cannot claim restoration or acceptance.
+
+The manifest derives `runtime_evidence_disposition` from the actual noise-control evidence, not from the requested restore path: an exact live restore is `restored`, a valid sealed deferred handoff is `provisional-awaiting-host-revert`, and any failed, partial, or mismatched restore is `not-accepted`. Selecting a non-deferred path therefore never permits the manifest to claim `restored` by itself. This disposition is an evidence classification, not baseline eligibility. `accepted_baseline_eligible` remains a separate strict conjunction of completed suite status, the full formal contract, cgroup and filesystem-settle gates, and acceptable runtime evidence; a deferred candidate still requires the outer Host verifier, clean-snapshot reversion, and runner attestation before promotion.
 
 After collecting the Guest results and recording Host pre-restore evidence, the Host performs one final read-only SSH verification. It recomputes the sealed projection and proves that every runner-owned mask remains effective, all selected timer/scheduler/trigger units are inactive and job-free, daemon-reload state is clean, package locks and matching maintenance processes are absent, and the live projection matches the Guest seal. The resulting `guest-handoff.pre-revert.json` is `verified`. This verifier is the last permitted Guest command; no further SSH is allowed. The Host then uses bounded libvirt operations to destroy the running domain when necessary, reverts the requested `clean` snapshot, verifies the unchanged VM/snapshot identity and final `shut off` state, and writes `guest-restoration.json` with status `restored-by-clean-snapshot`. It does not boot the Guest again merely to recheck the snapshot.
 
@@ -138,13 +235,13 @@ This is logical-vCPU shielding, not full physical-core isolation: SMT siblings, 
 1. Pass deterministic checks, build, and strict runtime smoke for the exact commit.
 2. Use a stable VM definition, snapshot, vCPU/memory allocation, storage, governor, and workload toolchain.
 3. Verify the generated Guest/Host disk plans pass and that comparison-tool artifacts are available; do not substitute a fixed free-space guess.
-4. Define selected modes, workloads, repeats, warm-up, duration, filtering scope, and acceptance thresholds before observing results.
+4. Define selected modes, workloads, repeats, warm-up, duration, filtering scope, snaplen, tool artifact hashes, and acceptance thresholds before observing results.
 5. Record whether each mode is `global` or `targeted` and whether its comparison is primary or extended.
 6. Use a unique marker and output directory; never append ambiguous rows to an older run.
 
 ## Comparability
 
-Do not present global Sysdig capture and targeted NoDrop capture as equivalent. Preserve the benchmark's comparability label in raw data, summaries, tables, and conclusions. Compare workload throughput only when workload, duration, CPU/memory, capture scope, output destination, warm-up, and run count are aligned.
+Do not present global Sysdig capture and targeted NoDrop capture as equivalent. The formal comparison uses `nodrop-global` with `--uid all`; a global safety failure blocks the suite rather than changing scope. Preserve the comparability label in raw data, summaries, tables, and conclusions. Compare workload throughput only when workload, duration, CPU/memory, capture scope, snaplen, output filesystem, warm-up, and run count are aligned.
 
 Filtering fewer events can be a valid product mode, but it is not an unexplained performance win over global capture. Likewise, successful event submission and bytes written are different measurements; report both when available.
 
@@ -156,9 +253,11 @@ For every mode/workload/run, retain:
 - tool/mode, comparison scope, filter, workload command, and throughput metric;
 - driver/event seen count, userspace success, drops and drop categories;
 - attach success/failure, skipped/filtered events, timeouts, and active threads where applicable;
-- capture-success ratio and output bytes;
-- workload and collector cgroup CPU, `memory.peak`, and I/O statistics;
+- NoDrop capture-success ratio, Sysdig native counters, and output bytes;
+- workload and collector cgroup CPU, `memory.peak`, and I/O statistics, with Redis formal rows using business-command CPU/I/O deltas and post-business absolute `memory.peak`;
 - per-case filesystem writeback quiet-state evidence;
+- Redis ready/stop identity proofs, its dedicated pre-capture quiet-state evidence, and its business-window cgroup evidence;
+- NoDrop armed-pairing/passive-drain proofs, pending duration and progress count, identity-bound `collector.drain-settle.json`, the baseline/prefix-bound `post_stop_queue_proof`, and `nodrop.stop-liveness.json`, including zero collector `retry error=` lines;
 - Guest timer/service noise-control, sealed handoff, final Host verifier, clean-snapshot restoration, and suite-level filesystem-settle evidence;
 - Host logical-CPU shield plan, full-tree cpuset gate, before/active/pre-restore/after evidence, recorded default-node churn, and strict controller/runtime-control semantic restoration;
 - Guest remaining-matrix disk checks and Host initial/pre-rsync/completion capacity evidence;
@@ -167,13 +266,15 @@ For every mode/workload/run, retain:
 - stdout/stderr, status, dmesg delta, and invariant violations;
 - cleanup result and final module state.
 
-The Lua suite emits `manifest.json`, `raw_runs.tsv`, `summary.tsv`, `comparisons.tsv`, `invariant_violations.tsv`, and per-case logs. The existing comparison suite retains its primary/extended summaries, iteration deltas, and merged CSV. Keep the raw table as the source for derived charts. A formal deferred Guest retains raw capture files as `retained-awaiting-host-attestation`; the Host verifies their line counts, byte counts, and SHA256 values after collection and removes them only after runner attestation and baseline promotion succeed. Failed handoff, restoration, attestation, or promotion keeps the raw evidence.
+The Lua suite emits `manifest.json`, `raw_runs.tsv`, `summary.tsv`, `comparisons.tsv`, `invariant_violations.tsv`, and per-case logs. The Sysdig suite adds `common_event_oracle.tsv` and `artifact_manifest.json`. Keep raw tables as the source for derived charts. The Lua v2 deferred Guest retains raw files for Host-owned post-acceptance housekeeping. The Sysdig suite instead deletes each successful capture in the Guest after complete per-case verification and records `removed-after-case-verification`; the Host attests those receipts after collection. A failed Sysdig case retains at most that first failed raw capture and cannot be attested or published.
 
 ## Settled Capture Evidence
 
 For every non-baseline Lua benchmark case, the workload must exit completely before capture evidence is accepted. While the collector is still running, the suite polls one status JSON and collector-stats pair until two consecutive complete pairs are byte-for-byte equivalent after canonical normalization. A complete pair requires zero active workload threads, complete counter fields, and agreement between eBPF status and collector statistics.
 
 Only the second identical pair becomes `status.settled.json` and `stats.settled.env`. The collector is then stopped. Control stop succeeds only after a matching completion receipt and live disabled kernel state are verified, and its `nodrop-final` statistics must equal the settled statistics. Across every newly created raw `.buf` file, the newline-delimited event count must equal `threadlet_emitted`; `artifacts.tsv` retains each file's byte count, line count, and SHA256. Any unsettled counter, final-stat change, missing receipt or raw output, or line-count mismatch fails the case.
+
+For a Redis `nodrop-global` comparison case, “workload complete” means the business command has returned and the authenticated Redis leader plus its Unix socket have been removed while capture remains active. NoDrop stop acceptance then additionally requires the identity-bound drain/settle evidence and `nodrop.stop-liveness.json` to report success. A final receipt cannot override a collector `retry error=` line, a changed collector/run identity, a settle timeout, or a raw-line/threadlet mismatch.
 
 ## Run discipline
 
@@ -191,7 +292,7 @@ A failed case with a concrete reason can make a run evidence-complete, but it do
 
 Report P50/P95/P99 and CV across repeats rather than choosing the best run. Throughput CV above 5%, producer-throughput CV above 5%, or latency-P99 CV above 10% makes the affected block inconclusive and requires a complete rerun, not selective replacement.
 
-Only a completed formal run from `nodrop-perf-68` may supply quoted performance numbers or an accepted baseline. Results from `kmod-noble-68`, smoke mode, a partial mode/workload matrix, or fewer than ten repetitions are functional regression evidence only.
+Only a completed formal run from `nodrop-perf-68` may supply internal-overhead numbers, and only `nodrop-compare-68` may supply NoDrop/Sysdig comparison numbers. Results from `kmod-noble-68`, smoke mode, dirty source, a partial matrix, fewer than ten repetitions, or an inconclusive block are functional or diagnostic evidence only.
 
 ## Accepted Baseline Lifecycle
 
@@ -203,4 +304,6 @@ Formal acceptance follows one fixed state chain: Guest noise control active; Gue
 
 The accepted directory has an exact 16-file regular-file contract: `manifest.json`, `summary.tsv`, `guest-noise-control.json`, `suite-filesystem-settle.json`, `host-disk-budget.json`, `source-snapshot.json`, `source-provenance.before.json`, `source-provenance.after.json`, `host-governors.before.tsv`, `host-governors.active.tsv`, `host-governors.pre-restore.tsv`, `host-governors.after.tsv`, `host-cpu-shield.pre-restore.json`, `host-cpu-shield.after.json`, `guest-restoration.json`, and `runner-attestation.json`. The attestation hashes every retained file required by its schema and binds the source transport identity, Guest sealed handoff, clean-snapshot restoration, Host shield/governor lifecycle, and cleanup results. Only after this fixed bundle validates does an atomic no-replace rename promote the pending directory. A signal, run, cleanup, handoff, snapshot restoration, attestation, or promotion failure removes runner-owned pending state and must not leave a baseline from the failed run. Existing accepted series are validated and never overwritten.
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->
+The Sysdig series is independent at `/srv/kernel-module-lab/baselines/nodrop_bpf/nodrop-compare-68/sysdig-comparison/series/<fingerprint>/`. It uses `nodrop.benchmark.sysdig-runner-attestation/v1`, which hash-binds the seven Guest result files plus the same Host/source/governor/shield/restoration evidence. The Lua v2 16-file contract remains byte-for-byte compatible. Neither series may overwrite an accepted fingerprint.
+
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

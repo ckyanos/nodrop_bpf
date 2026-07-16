@@ -45,10 +45,18 @@ The default installation provides:
 ## Run a First Capture
 
 ```bash
+sudo install -d -o root -g root -m 1777 /tmp/nodrop
 sudo nodrop_bpf load
-sudo nodrop_bpf start --mode global
+sudo nodrop_bpf start --mode global --uid all
 nodrop_bpf status --json
 ```
+
+`/tmp/nodrop` must be a root-owned directory. Mode `1777` lets ordinary users
+and the optional read-only analysis sidecar access their own artifacts while
+the sticky bit prevents cross-user deletion. The module opens the directory
+before capture and injects trusted raw-output and directory file descriptors
+into each same-thread monitor, so a service's mount namespace or `PrivateTmp`
+does not redirect capture output.
 
 Run a small workload in another shell, then inspect the output:
 
@@ -72,4 +80,4 @@ Use `nodrop_bpf doctor` when the load, collector, or status path does not look h
 - Add structured analysis with [Lua Policies](lua-policies.md).
 - Connect the capture path to [Falco](falco-integration.md) or the [observability stack](observability.md).
 
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

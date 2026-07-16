@@ -45,10 +45,16 @@ sudo -E make install MONITOR_PATH=/usr/lib/nodrop_bpf/monitor
 ## 完成首次采集
 
 ```bash
+sudo install -d -o root -g root -m 1777 /tmp/nodrop
 sudo nodrop_bpf load
-sudo nodrop_bpf start --mode global
+sudo nodrop_bpf start --mode global --uid all
 nodrop_bpf status --json
 ```
+
+`/tmp/nodrop` 必须是 root 所有的目录。`1777` 模式允许普通用户和可选的只读
+分析 sidecar 访问自己的产物，同时 sticky bit 防止跨用户删除。模块会在采集前
+打开该目录，并向每个同线程 monitor 注入可信的原始输出和目录文件描述符，
+因此服务的 mount namespace 或 `PrivateTmp` 不会重定向采集输出。
 
 在另一个终端中运行一个小型工作负载，然后查看输出：
 
@@ -72,4 +78,4 @@ sudo nodrop_bpf stop
 - 使用 [Lua 策略](lua-policies.zh-CN.md)增加结构化分析。
 - 将采集链路连接到 [Falco](falco-integration.zh-CN.md) 或[可观测性栈](observability.zh-CN.md)。
 
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

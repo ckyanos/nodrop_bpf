@@ -39,6 +39,9 @@ required=(
 	scripts/tests/test_development_workflow.py
 	scripts/tests/test_markdown_links.py
 	scripts/lab/run-vm.sh
+	scripts/dev/xstate-smoke.sh
+	scripts/tests/check_xstate_smoke.py
+	scripts/tests/test_xstate_smoke.py
 	scripts/lab/benchmark-host-cpu-shield.py
 	scripts/lab/benchmark-host-cpu-shield.sh
 	scripts/lab/guest-guard.sh
@@ -66,7 +69,7 @@ while IFS= read -r path; do
 done < <(
 	git ls-files --cached --others --exclude-standard \
 		'AGENTS.md' 'README.md' 'README.zh-CN.md' \
-		'**/AGENTS.md' 'docs/*.md' 'docs/**/*.md' 'docs/development-records/**' '.agents/**' '.codex/**' \
+		'**/AGENTS.md' 'docs/*.md' 'docs/**/*.md' 'docs/development-records/**' 'results/**/*.md' '.agents/**' '.codex/**' \
 		'.githooks/**' '.github/**' 'scripts/dev/**' 'scripts/lab/**'
 )
 
@@ -142,6 +145,7 @@ rg -q 'DEFAULT_BRANCH' .github/workflows/checks.yml
 rg -q 'REF_TYPE' .github/workflows/checks.yml
 rg -q -- '--require-accepted' .github/workflows/checks.yml
 rg -Fq '[[ -e "${path}" ]] || continue' scripts/dev/agent-check.sh
+rg -Fq '[[ -e "${script}" ]] || continue' scripts/dev/check.sh
 
 python3 scripts/dev/development_record.py check --all
 python3 scripts/dev/development_record.py history-audit --lab-root /nonexistent --allow-missing-lab
@@ -149,10 +153,11 @@ python3 scripts/dev/check_documentation_structure.py
 python3 scripts/dev/check_markdown_links.py
 python3 -m unittest discover -s scripts/tests -p 'test_markdown_links.py'
 python3 -m unittest discover -s scripts/tests -p 'test_development_workflow.py'
+python3 -m unittest discover -s scripts/tests -p 'test_xstate_smoke.py'
 
 make -n dev-start dev-resume dev-check dev-finalize workflow-heartbeat hooks-install hooks-test history-audit \
 	vm-build smoke lua-smoke falco-smoke demo-runtime demo-showcase monitor-mt-smoke \
-	watermark-smoke raw-output-failure-smoke armed-stop-smoke bench-smoke \
+	watermark-smoke raw-output-failure-smoke armed-stop-smoke xstate-smoke bench-smoke \
 	lua-bench-smoke lua-bench >/dev/null
 make -n bootstrap | rg -q 'scripts/dev/install-hooks.sh'
 ./scripts/lab/guest-guard.sh >/dev/null 2>&1 && {

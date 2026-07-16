@@ -771,6 +771,7 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
 {
     int retval;
     bool image_created = false;
+    bool output_installed = false;
     bool stack_created = false;
     uint64_t active_sp;
     uint64_t active_stack_info_addr;
@@ -798,6 +799,17 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
     default:
         break;
     }
+
+    retval = threadlet_install_monitor_output(p);
+    if (retval != 0) {
+        vpr_warn("cannot prepare trusted raw output pid=%d (%d)\n",
+                 current->pid, retval);
+        runtime_set_last_error(-EIO);
+        runtime_set_invariant_violation(true);
+        retval = -EIO;
+        goto out;
+    }
+    output_installed = true;
 
     if (!p->entry_addr) {
         retval = do_load_monitor(regs, &p->entry_addr, &p->load_addr,
@@ -870,6 +882,9 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
 	return NOD_SUCCESS_LOAD;
 
 out:
+    if (output_installed) {
+        threadlet_abort_monitor_output(p);
+    }
     if (image_created) {
         int cleanup_ret = nod_unmap_monitor_mappings(p);
 

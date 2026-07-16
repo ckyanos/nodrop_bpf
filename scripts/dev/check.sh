@@ -12,6 +12,9 @@ python3 -m unittest discover -s scripts/tests -p 'test_lua_analysis.py'
 python3 -m unittest discover -s scripts/tests -p 'test_benchmark_workload_budget.py'
 python3 -m unittest discover -s scripts/tests -p 'test_lua_overhead_suite.py'
 python3 -m unittest discover -s scripts/tests -p 'test_lua_benchmark_vm_runner.py'
+python3 -m unittest discover -s scripts/tests -p 'test_host_safety_check.py'
+python3 -m unittest discover -s scripts/tests -p 'test_sysdig_comparison_suite.py'
+python3 -m unittest discover -s scripts/tests -p 'test_public_results.py'
 python3 -m unittest discover -s scripts/tests -p 'test_runtime_acceptance.py'
 python3 -m unittest discover -s scripts/tests -p 'test_showcase_live.py'
 python3 -m unittest discover -s scripts/tests -p 'test_monitor_mt_smoke.py'
@@ -35,6 +38,7 @@ cc -std=c11 -Wall -Wextra -Werror -I"${ROOT_DIR}/include" \
 "${abi_test}"
 
 while IFS= read -r script; do
+	[[ -e "${script}" ]] || continue
 	bash -n "${script}"
 done < <(git ls-files --cached --others --exclude-standard '*.sh')
 

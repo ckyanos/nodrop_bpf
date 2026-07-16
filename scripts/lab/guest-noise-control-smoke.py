@@ -194,6 +194,46 @@ def require_sorted_unique_strings(value: object, label: str) -> list[str]:
     return list(value)
 
 
+def validate_selected_units(
+    value: object, *, label: str
+) -> dict[str, list[str]]:
+    base_fields = {"timers", "trigger_services", "schedulers", "all"}
+    if not isinstance(value, dict) or set(value) not in (
+        base_fields,
+        base_fields | {"quiesce_services"},
+    ):
+        raise ContractError(f"{label} selected-unit inventory is malformed")
+    selected = {
+        "timers": require_sorted_unique_strings(
+            value["timers"], f"{label} timers"
+        ),
+        "trigger_services": require_sorted_unique_strings(
+            value["trigger_services"], f"{label} trigger services"
+        ),
+        "schedulers": require_sorted_unique_strings(
+            value["schedulers"], f"{label} schedulers"
+        ),
+        "all": require_sorted_unique_strings(
+            value["all"], f"all {label} units"
+        ),
+    }
+    if "quiesce_services" in value:
+        selected["quiesce_services"] = require_sorted_unique_strings(
+            value["quiesce_services"], f"{label} quiesce services"
+        )
+    categories = (
+        selected["timers"],
+        selected["trigger_services"],
+        selected["schedulers"],
+        selected.get("quiesce_services", []),
+    )
+    if selected["all"] != sorted(
+        set().union(*(set(category) for category in categories))
+    ):
+        raise ContractError(f"{label} selected-unit union is stale")
+    return selected
+
+
 def validate_gates(value: object) -> dict[str, dict[str, object]]:
     if not isinstance(value, dict) or set(value) != set(GATE_FIELDS):
         raise ContractError("deferred handoff has an unexpected gate set")
@@ -297,26 +337,12 @@ def validate_deferred_noise_evidence(
         if contract.get(field) != expected:
             raise ContractError(f"Guest handoff contract {field} is stale")
 
-    selected = handoff.get("selected_units")
-    if not isinstance(selected, dict) or set(selected) != {
-        "timers",
-        "trigger_services",
-        "schedulers",
-        "all",
-    }:
-        raise ContractError("Guest deferred selected-unit inventory is malformed")
-    timers = require_sorted_unique_strings(selected["timers"], "selected timers")
-    triggers = require_sorted_unique_strings(
-        selected["trigger_services"], "selected trigger services"
+    selected = validate_selected_units(
+        handoff.get("selected_units"), label="Guest deferred"
     )
-    schedulers = require_sorted_unique_strings(
-        selected["schedulers"], "selected schedulers"
-    )
-    all_units = require_sorted_unique_strings(selected["all"], "all selected units")
+    all_units = selected["all"]
     if not all_units:
         raise ContractError("Guest deferred selected-unit inventory is empty")
-    if all_units != sorted(set(timers) | set(triggers) | set(schedulers)):
-        raise ContractError("Guest deferred selected-unit union is stale")
     created_masks = require_sorted_unique_strings(
         handoff.get("created_runtime_masks"), "created runtime masks"
     )
@@ -496,6 +522,9 @@ def verify_live_handoff(
     control.timer_units = list(selected["timers"])
     control.trigger_service_units = list(selected["trigger_services"])
     control.scheduler_units = list(selected["schedulers"])
+    control.quiesce_service_units = list(
+        selected.get("quiesce_services", [])
+    )
     started = time.monotonic()
     deadline = started + suite.GUEST_NOISE_INACTIVE_TIMEOUT_SEC
     states = control._capture_units(deadline=deadline)
@@ -594,28 +623,12 @@ def validate_verification(
     projection = value.get("observed_full_projection")
     if not isinstance(projection, dict) or canonical_sha256(projection) != observed_sha:
         raise ContractError("observed full projection digest is stale")
-    selected = value.get("selected_units")
-    if not isinstance(selected, dict) or set(selected) != {
-        "timers",
-        "trigger_services",
-        "schedulers",
-        "all",
-    }:
-        raise ContractError("verified selected-unit inventory is malformed")
-    timers = require_sorted_unique_strings(selected["timers"], "verified timers")
-    triggers = require_sorted_unique_strings(
-        selected["trigger_services"], "verified trigger services"
+    selected = validate_selected_units(
+        value.get("selected_units"), label="verified"
     )
-    schedulers = require_sorted_unique_strings(
-        selected["schedulers"], "verified schedulers"
-    )
-    all_units = require_sorted_unique_strings(
-        selected["all"], "all verified selected units"
-    )
+    all_units = selected["all"]
     if not all_units:
         raise ContractError("verified selected-unit inventory is empty")
-    if all_units != sorted(set(timers) | set(triggers) | set(schedulers)):
-        raise ContractError("verified selected-unit union is stale")
     if list(projection) != all_units:
         raise ContractError("verified projection unit set is stale")
     for unit, state in projection.items():

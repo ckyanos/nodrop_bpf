@@ -1,6 +1,6 @@
 ---
 name: nodrop-benchmark
-description: Prepare, run, validate, and report reproducible NoDrop BPF capture and disk-output benchmarks. Use for short performance smoke, full NoDrop versus Sysdig comparisons, regression analysis, throughput/drop measurements, workload changes, or benchmark result audits.
+description: Prepare, run, validate, and report reproducible NoDrop BPF performance evidence. Use for Lua internal-overhead experiments, system-global NoDrop versus Sysdig kmod/modern-BPF comparisons, regression analysis, workload or runner changes, accepted-series audits, and public benchmark result publication.
 ---
 
 # NoDrop Benchmark
@@ -15,16 +15,21 @@ description: Prepare, run, validate, and report reproducible NoDrop BPF capture 
 
 1. After the active record is valid, read `AGENTS.md`, every applicable nested `AGENTS.md`, and `docs/developer/benchmarking.md`.
 2. Record commit, kernel, CPU, toolchain, module state, free disk, workloads, modes, and comparison scope.
-3. Run `make check`, `make vm-build`, and `make smoke` before a long benchmark.
-4. Use `make bench-smoke VM=kmod-noble-68` for one NoDrop I/O Guest case.
-5. Use `make bench VM=<dedicated-performance-vm>` only when all configured NoDrop and comparison artifacts exist.
-6. Preserve per-run stdout, stderr, status, workload output, dmesg delta, metrics, comparability labels, and small event samples.
-7. Confirm invariant results and remove large capture artifacts unless retention was explicitly enabled.
-8. Report initial and final module/process state. Module unload/reload is permitted benchmark setup and cleanup.
+3. Run `make check`, `make vm-build VM=kmod-noble-68`, and `make smoke VM=kmod-noble-68` before a formal benchmark.
+4. Use `make lua-bench-smoke VM=kmod-noble-68` for internal-overhead functional regression, then `make lua-bench VM=nodrop-perf-68 BENCH_REPEATS=10 BENCH_SEED=<seed>` for formal evidence.
+5. Provision the pinned comparison bundle with `make sysdig-bench-provision VM=nodrop-compare-68`; provisioning may use the network, but formal execution must use only the verified offline bundle.
+6. Run `make sysdig-bench-smoke VM=nodrop-compare-68` before `make sysdig-bench VM=nodrop-compare-68 BENCH_REPEATS=10 BENCH_SEED=<seed>`. Do not use the deprecated `make bench*` aliases in new work.
+7. Require the Sysdig matrix to remain `baseline`, `nodrop-global`, `sysdig-kmod`, and `sysdig-modern-bpf`. NoDrop must explicitly use `--uid all`; a global safety failure blocks the comparison and must not fall back to targeted capture.
+8. Preserve every warm-up, measurement, failure row, stdout, stderr, workload output, dmesg delta, cgroup evidence, native-capture hash, oracle row, cleanup result, and Host/Guest restoration artifact.
+9. Accept NoDrop only with zero drop/skip/filter/attach/invariant categories, final receipt/raw-line/threadlet conservation, and a 1.0 common-event oracle. Accept Nginx rows only when a manifest-authenticated case-owned document root passes HTTP 200 plus exact body identity and wrk reports zero non-2xx/3xx and socket errors. Preserve Sysdig missing events and reported drops as results, but fail startup, workload-validity, parse, artifact, or cleanup errors.
+10. Publish with `make results-publish INTERNAL_SERIES=... SYSDIG_SERIES=...` only after both clean, conclusive, non-overwritable series carry accepted runner attestations; run `make results-check` afterward.
+11. Report initial and final module/process/VM/taint state. Module unload/reload is permitted benchmark setup and cleanup only inside the disposable Guest.
 
 ## Interpretation
 
 - Keep global and targeted results explicitly labeled.
 - Report seen, emitted/userspace success, drops, filtering, output bytes, and workload throughput together.
+- Treat `.buf` and `.scap` bytes only as native I/O cost; do not claim cross-format encoding efficiency.
+- Report workload and collector CPU together because NoDrop same-thread monitor cost is charged to workload CPU while Sysdig daemon cost is charged to collector CPU.
 - Do not generalize from one kernel or one run.
-- Treat missing artifacts, parser failures, kernel warnings, or cleanup failures as failed cases rather than silently dropping rows.
+- Treat dirty source, partial matrices, fewer than ten repeats, inconclusive CV blocks, missing artifacts, parser failures, kernel warnings, attestation gaps, or cleanup failures as non-publishable rather than silently dropping rows.

@@ -65,13 +65,46 @@ def make_status(emitted: int, watermark: int, *, event_exit: int = 0) -> dict[st
         "last_error_code": 0,
         "invariant_violation": 0,
         "lua_enabled": 0,
+        "lua_path": "",
+        "lua_status_available": 1,
         "lua_state": "disabled",
+        "lua_ready": 0,
+        "lua_loads_ok": 0,
         "lua_load_errors": 0,
         "lua_init_errors": 0,
+        "lua_events_seen": 0,
+        "lua_events_processed": 0,
         "lua_runtime_errors": 0,
         "lua_unknown_fields": 0,
+        "lua_results_emitted": 0,
         "lua_result_errors": 0,
     }
+
+
+def make_lua_status(
+    emitted: int,
+    watermark: int,
+    *,
+    state: str,
+    loads_ok: int,
+    events_seen: int,
+    results_emitted: int = 0,
+    event_exit: int = 0,
+) -> dict[str, object]:
+    value = make_status(emitted, watermark, event_exit=event_exit)
+    value.update(
+        {
+            "lua_enabled": 1,
+            "lua_path": "/tmp/nodrop-watermark-fixture.lua",
+            "lua_state": state,
+            "lua_ready": int(state == "ready"),
+            "lua_loads_ok": loads_ok,
+            "lua_events_seen": events_seen,
+            "lua_events_processed": events_seen,
+            "lua_results_emitted": results_emitted,
+        }
+    )
+    return value
 
 
 class Fixture:
@@ -79,8 +112,9 @@ class Fixture:
     tids = (101, 102)
     writes_per_phase = 3
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, expect_lua: bool = False) -> None:
         self.root = root
+        self.expect_lua = expect_lua
         self.target_log = root / "target.log"
         self.status_ready = root / "status-ready.json"
         self.status_phase1 = root / "status-phase1.json"
@@ -114,12 +148,58 @@ class Fixture:
             "total_writes=12\n",
             encoding="utf-8",
         )
-        statuses = (
-            (self.status_ready, make_status(0, 0)),
-            (self.status_phase1, make_status(6, 2)),
-            (self.status_phase2, make_status(12, 4)),
-            (self.status_settled, make_status(15, 4, event_exit=3)),
-        )
+        if self.expect_lua:
+            statuses = (
+                (
+                    self.status_ready,
+                    make_lua_status(
+                        0,
+                        0,
+                        state="pending",
+                        loads_ok=0,
+                        events_seen=0,
+                    ),
+                ),
+                (
+                    self.status_phase1,
+                    make_lua_status(
+                        6,
+                        2,
+                        state="ready",
+                        loads_ok=1,
+                        events_seen=4,
+                    ),
+                ),
+                (
+                    self.status_phase2,
+                    make_lua_status(
+                        12,
+                        4,
+                        state="ready",
+                        loads_ok=2,
+                        events_seen=9,
+                    ),
+                ),
+                (
+                    self.status_settled,
+                    make_lua_status(
+                        15,
+                        4,
+                        state="ready",
+                        loads_ok=3,
+                        events_seen=15,
+                        results_emitted=4,
+                        event_exit=3,
+                    ),
+                ),
+            )
+        else:
+            statuses = (
+                (self.status_ready, make_status(0, 0)),
+                (self.status_phase1, make_status(6, 2)),
+                (self.status_phase2, make_status(12, 4)),
+                (self.status_settled, make_status(15, 4, event_exit=3)),
+            )
         for path, status in statuses:
             self.write_status(path, status)
 
@@ -263,6 +343,7 @@ class Fixture:
                 "artifacts_final": str(self.artifacts_final),
                 "nodrop_log": str(self.nodrop_log),
                 "proof_output": str(self.proof_output),
+                "expect_lua": self.expect_lua,
             },
         )()
 
@@ -271,6 +352,61 @@ class Fixture:
 
 
 class WatermarkSmokeCheckerTests(unittest.TestCase):
+    def test_lua_pending_then_ready_fixture_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(Path(tmp), expect_lua=True)
+            proof = fixture.validate()
+            self.assertTrue(proof["lua_expected"])
+
+    def test_lua_ready_before_first_monitor_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(Path(tmp), expect_lua=True)
+            value = json.loads(fixture.status_ready.read_text(encoding="utf-8"))
+            value["lua_state"] = "ready"
+            value["lua_ready"] = 1
+            value["lua_loads_ok"] = 1
+            fixture.write_status(fixture.status_ready, value)
+            with self.assertRaisesRegex(CHECKER.ValidationError, "pending before first monitor"):
+                fixture.validate()
+
+    def test_lua_must_be_ready_after_first_handoff(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(Path(tmp), expect_lua=True)
+            value = json.loads(fixture.status_phase1.read_text(encoding="utf-8"))
+            value["lua_state"] = "pending"
+            value["lua_ready"] = 0
+            fixture.write_status(fixture.status_phase1, value)
+            with self.assertRaisesRegex(CHECKER.ValidationError, "ready after monitor handoff"):
+                fixture.validate()
+
+    def test_lua_seen_processed_mismatch_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(Path(tmp), expect_lua=True)
+            value = json.loads(fixture.status_phase2.read_text(encoding="utf-8"))
+            value["lua_events_processed"] -= 1
+            fixture.write_status(fixture.status_phase2, value)
+            with self.assertRaisesRegex(CHECKER.ValidationError, "do not conserve"):
+                fixture.validate()
+
+    def test_lua_runtime_error_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(Path(tmp), expect_lua=True)
+            value = json.loads(fixture.status_settled.read_text(encoding="utf-8"))
+            value["lua_runtime_errors"] = 1
+            fixture.write_status(fixture.status_settled, value)
+            with self.assertRaisesRegex(CHECKER.ValidationError, "lua_runtime_errors=0"):
+                fixture.validate()
+
+    def test_raw_default_still_rejects_lua(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(Path(tmp))
+            value = json.loads(fixture.status_ready.read_text(encoding="utf-8"))
+            value["lua_enabled"] = 1
+            value["lua_state"] = "pending"
+            fixture.write_status(fixture.status_ready, value)
+            with self.assertRaisesRegex(CHECKER.ValidationError, "unexpectedly enabled Lua"):
+                fixture.validate()
+
     def test_valid_fixture_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Fixture(Path(tmp))

@@ -1,11 +1,15 @@
 #include <linux/errno.h>
+#include <linux/cred.h>
 #include <linux/delay.h>
+#include <linux/file.h>
 #include <linux/fdtable.h>
+#include <linux/fs.h>
 #include <linux/hashtable.h>
 #include <linux/kthread.h>
 #include <linux/ktime.h>
 #include <linux/mm.h>
 #include <linux/module.h>
+#include <linux/mount.h>
 #include <linux/proc_fs.h>
 #include <linux/rcupdate.h>
 #include <linux/pid.h>
@@ -14,7 +18,9 @@
 #include <linux/slab.h>
 #include <linux/spinlock.h>
 #include <linux/task_work.h>
+#include <linux/timekeeping.h>
 #include <linux/tracepoint.h>
+#include <linux/uidgid.h>
 #include <linux/uaccess.h>
 #include <linux/mm.h>
 #include <linux/vmalloc.h>
@@ -52,6 +58,8 @@ static atomic_t g_procinfo_live = ATOMIC_INIT(0);
 static DECLARE_WAIT_QUEUE_HEAD(g_procinfo_waitq);
 static nodrop_bpf_u64 g_lua_generation;
 static struct nodrop_bpf_lua_status g_lua_retired;
+static struct file *g_output_store_dir;
+static const struct cred *g_output_store_cred;
 
 static void nod_bpf_monitor_task_work(struct callback_head *work);
 static void nod_bpf_monitor_cleanup_work(struct work_struct *work);
@@ -63,6 +71,10 @@ static void nod_bpf_note_handoff_result(struct nod_proc_info *p);
 static void nod_bpf_complete_handoff(struct nod_proc_info *p);
 static int nod_bpf_queue_monitor_work(struct nod_proc_info *p);
 static void nod_bpf_monitor_work_ref_put(struct nod_proc_info *p);
+static int nod_bpf_reap_monitor_output(struct nod_proc_info *p,
+					bool require_closed);
+static int nod_bpf_close_exact_fd(int fd, struct file *expected,
+				  bool *closed);
 
 static void nod_bpf_procinfo_put(struct nod_proc_info *p)
 {
@@ -185,7 +197,10 @@ static int nod_bpf_bind_monitor_fd(struct nod_proc_info *p, struct file *file)
 	found = files_lookup_fd_locked(files, (unsigned int)fd);
 	if(found != file) {
 		ret = -ESTALE;
+	} else if(p->active_ioctl_file || p->ioctl_fd >= 0) {
+		ret = -EBUSY;
 	} else {
+		get_file(file);
 		p->active_ioctl_file = file;
 		p->ioctl_fd = fd;
 	}
@@ -193,15 +208,47 @@ static int nod_bpf_bind_monitor_fd(struct nod_proc_info *p, struct file *file)
 	return ret;
 }
 
-static int nod_bpf_close_monitor_fd(struct nod_proc_info *p, int fd,
-				    struct file *expected)
+static int nod_bpf_reap_monitor_ioctl(struct nod_proc_info *p)
+{
+	struct file *expected;
+	bool closed = false;
+	int fd;
+	int ret;
+
+	if(!p) {
+		return -EINVAL;
+	}
+	expected = p->active_ioctl_file;
+	fd = p->ioctl_fd;
+	p->active_ioctl_file = NULL;
+	p->ioctl_fd = -1;
+	if(!expected) {
+		return fd < 0 ? 0 : -ESTALE;
+	}
+	if(fd < 0) {
+		fput(expected);
+		return -ESTALE;
+	}
+	ret = nod_bpf_close_exact_fd(fd, expected, &closed);
+	fput(expected);
+	if(ret != 0) {
+		return ret;
+	}
+	return closed ? 0 : -EBADF;
+}
+
+static int nod_bpf_close_exact_fd(int fd, struct file *expected,
+				  bool *closed)
 {
 	struct files_struct *files = current->files;
 	struct fdtable *fdt;
 	struct file *file;
 	int ret;
 
-	if(!p || !files || fd < 0 || !expected) {
+	if(closed) {
+		*closed = false;
+	}
+	if(!files || fd < 0 || !expected) {
 		return -EINVAL;
 	}
 	spin_lock(&files->file_lock);
@@ -213,21 +260,400 @@ static int nod_bpf_close_monitor_fd(struct nod_proc_info *p, int fd,
 	fd = array_index_nospec(fd, fdt->max_fds);
 	file = rcu_dereference_protected(fdt->fd[fd],
 					 lockdep_is_held(&files->file_lock));
+	if(!file) {
+		spin_unlock(&files->file_lock);
+		return 0;
+	}
 	if(file != expected) {
 		spin_unlock(&files->file_lock);
 		return -ESTALE;
 	}
 	rcu_assign_pointer(fdt->fd[fd], NULL);
 	__clear_bit(fd, fdt->open_fds);
+	__clear_bit(fd, fdt->close_on_exec);
 	__clear_bit(fd / BITS_PER_LONG, fdt->full_fds_bits);
 	if((unsigned int)fd < files->next_fd) {
 		files->next_fd = (unsigned int)fd;
 	}
-	p->active_ioctl_file = NULL;
-	p->ioctl_fd = -1;
 	spin_unlock(&files->file_lock);
+	if(closed) {
+		*closed = true;
+	}
 	ret = filp_close(file, files);
 	return ret;
+}
+
+static int nod_bpf_validate_output_store(struct file *file)
+{
+	struct inode *inode;
+	umode_t mode;
+
+	if(!file) {
+		return -EINVAL;
+	}
+	inode = file_inode(file);
+	mode = READ_ONCE(inode->i_mode);
+	if(!S_ISDIR(mode)) {
+		return -ENOTDIR;
+	}
+	if(i_uid_read(inode) != __kuid_val(GLOBAL_ROOT_UID)) {
+		return -EPERM;
+	}
+	if((mode & (S_IWGRP | S_IWOTH)) && !(mode & S_ISVTX)) {
+		return -EPERM;
+	}
+	return 0;
+}
+
+static int nod_bpf_open_output_store(void)
+{
+	const struct cred *cred;
+	struct file *file;
+	int ret;
+
+	if(g_output_store_dir && g_output_store_cred) {
+		return 0;
+	}
+	if(!uid_eq(current_fsuid(), GLOBAL_ROOT_UID)) {
+		return -EPERM;
+	}
+	file = filp_open(STORE_PATH,
+			 O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
+	if(IS_ERR(file)) {
+		return PTR_ERR(file);
+	}
+	ret = nod_bpf_validate_output_store(file);
+	if(ret != 0) {
+		fput(file);
+		return ret;
+	}
+	cred = get_current_cred();
+	if(!uid_eq(cred->fsuid, GLOBAL_ROOT_UID)) {
+		put_cred(cred);
+		fput(file);
+		return -EPERM;
+	}
+	g_output_store_dir = file;
+	g_output_store_cred = cred;
+	return 0;
+}
+
+static void nod_bpf_close_output_store(void)
+{
+	struct file *file = g_output_store_dir;
+	const struct cred *cred = g_output_store_cred;
+
+	g_output_store_dir = NULL;
+	g_output_store_cred = NULL;
+	if(file) {
+		fput(file);
+	}
+	if(cred) {
+		put_cred(cred);
+	}
+}
+
+static int nod_bpf_set_created_output_mode(struct file *file)
+{
+	struct iattr attrs = {};
+	struct inode *inode;
+	int ret;
+
+	if(!file) {
+		return -EINVAL;
+	}
+	inode = file_inode(file);
+	attrs.ia_valid = ATTR_MODE | ATTR_CTIME;
+	attrs.ia_mode = (READ_ONCE(inode->i_mode) & S_IFMT) | 0600;
+	inode_lock(inode);
+	ret = notify_change(file_mnt_idmap(file), file->f_path.dentry,
+			    &attrs, NULL);
+	inode_unlock(inode);
+	return ret;
+}
+
+static void nod_bpf_unlink_created_output(struct file *file)
+{
+	struct dentry *parent;
+	struct inode *dir;
+	int ret;
+
+	if(!file) {
+		return;
+	}
+	ret = mnt_want_write_file(file);
+	if(ret != 0) {
+		return;
+	}
+	parent = dget_parent(file->f_path.dentry);
+	dir = d_inode(parent);
+	inode_lock_nested(dir, I_MUTEX_PARENT);
+	(void)vfs_unlink(file_mnt_idmap(file), dir, file->f_path.dentry, NULL);
+	inode_unlock(dir);
+	dput(parent);
+	mnt_drop_write_file(file);
+}
+
+static int nod_bpf_validate_raw_output(struct nod_proc_info *p,
+				       struct file *file)
+{
+	struct inode *inode;
+	dev_t device;
+	unsigned long ino;
+	umode_t mode;
+
+	if(!p || !file || !g_output_store_cred) {
+		return -EINVAL;
+	}
+	inode = file_inode(file);
+	mode = READ_ONCE(inode->i_mode);
+	device = inode->i_sb->s_dev;
+	ino = inode->i_ino;
+	if(!S_ISREG(mode) || READ_ONCE(inode->i_nlink) != 1) {
+		return -EINVAL;
+	}
+	if(i_uid_read(inode) != __kuid_val(g_output_store_cred->fsuid) ||
+	   (mode & 0777) != 0600) {
+		return -EPERM;
+	}
+	if(p->raw_output_initialized) {
+		if(device != p->raw_output_device || ino != p->raw_output_inode) {
+			return -ESTALE;
+		}
+	} else {
+		p->raw_output_device = device;
+		p->raw_output_inode = ino;
+		p->raw_output_initialized = true;
+	}
+	return 0;
+}
+
+static struct file *nod_bpf_open_raw_output(struct nod_proc_info *p)
+{
+	const struct cred *old_cred;
+	struct file *file;
+	char name[64];
+	bool created;
+	int flags;
+	int ret;
+
+	if(!p || !g_output_store_dir || !g_output_store_cred ||
+	   !p->output_start_us) {
+		return ERR_PTR(-EINVAL);
+	}
+	if(snprintf(name, sizeof(name), "%d-%llu.buf", p->pid,
+		    (unsigned long long)p->output_start_us) >= sizeof(name)) {
+		return ERR_PTR(-ENAMETOOLONG);
+	}
+	created = !p->raw_output_initialized;
+	flags = O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_LARGEFILE;
+	if(created) {
+		flags |= O_CREAT | O_EXCL;
+	}
+	old_cred = override_creds(g_output_store_cred);
+	file = file_open_root(&g_output_store_dir->f_path, name, flags, 0600);
+	if(IS_ERR(file)) {
+		revert_creds(old_cred);
+		return file;
+	}
+	if(created) {
+		ret = nod_bpf_set_created_output_mode(file);
+		if(ret != 0) {
+			nod_bpf_unlink_created_output(file);
+			fput(file);
+			revert_creds(old_cred);
+			return ERR_PTR(ret);
+		}
+	}
+	ret = nod_bpf_validate_raw_output(p, file);
+	if(ret != 0) {
+		if(created) {
+			nod_bpf_unlink_created_output(file);
+		}
+		fput(file);
+		revert_creds(old_cred);
+		return ERR_PTR(ret);
+	}
+	revert_creds(old_cred);
+	return file;
+}
+
+static int nod_bpf_install_output_file(struct file *file, int *fd_out)
+{
+	int fd;
+
+	if(!file || !fd_out) {
+		return -EINVAL;
+	}
+	fd = get_unused_fd_flags(O_CLOEXEC);
+	if(fd < 0) {
+		return fd;
+	}
+	fd_install((unsigned int)fd, file);
+	*fd_out = fd;
+	return 0;
+}
+
+int threadlet_install_monitor_output(struct nod_proc_info *p)
+{
+	struct file *raw_file;
+	struct file *store_file;
+	int raw_fd = -1;
+	int store_fd = -1;
+	int ret;
+
+	if(!p || p->active_raw_output_file || p->active_store_dir_file ||
+	   p->stack.raw_output_fd >= 0 || p->stack.store_dir_fd >= 0) {
+		return -EBUSY;
+	}
+	raw_file = nod_bpf_open_raw_output(p);
+	if(IS_ERR(raw_file)) {
+		return PTR_ERR(raw_file);
+	}
+	/* Keep a module-owned reference until restore/do_exit so a sibling using
+	 * the shared files_struct cannot turn a closed fd plus recycled struct file
+	 * address into an ABA identity match. */
+	get_file(raw_file);
+	ret = nod_bpf_install_output_file(raw_file, &raw_fd);
+	if(ret != 0) {
+		fput(raw_file);
+		fput(raw_file);
+		return ret;
+	}
+	p->active_raw_output_file = raw_file;
+	p->stack.raw_output_fd = raw_fd;
+
+	store_file = g_output_store_dir;
+	if(!store_file) {
+		ret = -ENODEV;
+		goto fail;
+	}
+	/* One reference is owned by active_store_dir_file and one is transferred
+	 * to the installed fd; the global trusted-root reference remains separate. */
+	get_file(store_file);
+	get_file(store_file);
+	ret = nod_bpf_install_output_file(store_file, &store_fd);
+	if(ret != 0) {
+		fput(store_file);
+		fput(store_file);
+		goto fail;
+	}
+	p->active_store_dir_file = store_file;
+	p->stack.store_dir_fd = store_fd;
+	return 0;
+
+fail:
+	threadlet_abort_monitor_output(p);
+	return ret;
+}
+
+static int nod_bpf_reap_output_fd(struct file **active_file, int fd,
+				  const char *name, bool require_closed)
+{
+	struct file *expected;
+	bool closed = false;
+	int ret;
+
+	if(!active_file) {
+		return -EINVAL;
+	}
+	expected = *active_file;
+	*active_file = NULL;
+	if(!expected) {
+		return 0;
+	}
+	if(fd < 0) {
+		fput(expected);
+		return -EINVAL;
+	}
+	ret = nod_bpf_close_exact_fd(fd, expected, &closed);
+	/* The monitor closes its injected output descriptors before returning.
+	 * A sibling sharing files_struct can reuse the fd slot before exit-family
+	 * cleanup runs.  The active get_file() reference prevents file-pointer ABA,
+	 * so an identity mismatch proves that the original output fd is already
+	 * closed; leave the replacement file untouched. */
+	if(require_closed && ret == -ESTALE) {
+		fput(expected);
+		return 0;
+	}
+	if(ret != 0) {
+		pr_warn_ratelimited("nodrop_bpf: monitor %s fd identity cleanup failed pid=%d fd=%d (%d)\n",
+				    name, current->pid, fd, ret);
+		fput(expected);
+		return ret;
+	}
+	if(require_closed && closed) {
+		pr_warn_ratelimited("nodrop_bpf: monitor left %s fd open pid=%d fd=%d\n",
+				    name, current->pid, fd);
+		fput(expected);
+		return -EIO;
+	}
+	fput(expected);
+	return 0;
+}
+
+static int nod_bpf_reap_monitor_output(struct nod_proc_info *p,
+					bool require_closed)
+{
+	int first_ret = 0;
+	int ret;
+
+	if(!p) {
+		return -EINVAL;
+	}
+	ret = nod_bpf_reap_output_fd(&p->active_raw_output_file,
+				     p->stack.raw_output_fd, "raw-output",
+				     require_closed);
+	if(ret != 0) {
+		first_ret = ret;
+	}
+	ret = nod_bpf_reap_output_fd(&p->active_store_dir_file,
+				     p->stack.store_dir_fd, "store-directory",
+				     require_closed);
+	if(ret != 0 && first_ret == 0) {
+		first_ret = ret;
+	}
+	p->stack.raw_output_fd = -1;
+	p->stack.store_dir_fd = -1;
+	if(first_ret != 0 && require_closed) {
+		runtime_set_last_error(-EIO);
+		runtime_set_invariant_violation(true);
+	}
+	return first_ret;
+}
+
+void threadlet_abort_monitor_output(struct nod_proc_info *p)
+{
+	(void)nod_bpf_reap_monitor_output(p, false);
+}
+
+static int nod_bpf_reap_monitor_files(struct nod_proc_info *p,
+				      const char *reason,
+				      bool require_output_closed)
+{
+	int first_ret = 0;
+	int ret;
+
+	if(!p) {
+		return -EINVAL;
+	}
+	ret = nod_bpf_reap_monitor_output(p, require_output_closed);
+	if(ret != 0) {
+		first_ret = ret;
+	}
+	ret = nod_bpf_reap_monitor_ioctl(p);
+	if(ret != 0 && first_ret == 0) {
+		first_ret = ret;
+	}
+	if(ret != 0) {
+		pr_warn_ratelimited("nodrop_bpf: monitor ioctl fd reap failed pid=%d reason=%s (%d)\n",
+				    current->pid, reason, ret);
+	}
+	if(first_ret != 0 && require_output_closed) {
+		runtime_set_last_error(-EIO);
+		runtime_set_invariant_violation(true);
+	}
+	return first_ret;
 }
 
 static void nod_bpf_lua_status_reset(struct nod_lua_buffer_status *status,
@@ -398,6 +824,7 @@ static void nod_bpf_refresh_proc_mm(struct nod_proc_info *p)
 {
 	struct mm_struct *mm;
 	struct mm_struct *old_mm;
+	u64 next_output_start_us;
 
 	if(!p || !current || (current->flags & PF_KTHREAD)) {
 		return;
@@ -406,6 +833,19 @@ static void nod_bpf_refresh_proc_mm(struct nod_proc_info *p)
 	if(!mm || p->mm == mm) {
 		return;
 	}
+	if(p->active_ioctl_file || p->ioctl_fd >= 0 ||
+	   p->active_raw_output_file || p->active_store_dir_file) {
+		(void)nod_bpf_reap_monitor_files(p, "exec-mm-refresh", true);
+	}
+	next_output_start_us = div_u64(ktime_get_real_ns(), NSEC_PER_USEC);
+	if(next_output_start_us <= p->output_start_us) {
+		next_output_start_us = p->output_start_us + 1;
+	}
+	p->output_start_us = next_output_start_us;
+	p->stack.output_start_us = next_output_start_us;
+	p->raw_output_device = 0;
+	p->raw_output_inode = 0;
+	p->raw_output_initialized = false;
 	/* exec has already torn down the old address space; only release our
 	 * structural reference and forget addresses that belonged to it. */
 	old_mm = p->mm;
@@ -435,8 +875,6 @@ static void nod_bpf_refresh_proc_mm(struct nod_proc_info *p)
 	p->stack.ioctl_fd = -1;
 	nod_bpf_forget_user_mapping(&p->buffer_mapping);
 	nod_bpf_forget_user_mapping(&p->buffer_info_mapping);
-	p->active_ioctl_file = NULL;
-	p->ioctl_fd = -1;
 	p->stack.pkey = -1;
 }
 
@@ -571,14 +1009,10 @@ static void nod_bpf_free_procinfo_storage(struct nod_proc_info *p)
 	bool return_to_pool;
 
 	WARN_ON_ONCE(p->monitor_module_ref_held);
+	WARN_ON_ONCE(p->active_ioctl_file || p->active_raw_output_file ||
+		     p->active_store_dir_file);
 	WARN_ON_ONCE(p->buffer_mapping.registered ||
 		     p->buffer_info_mapping.registered);
-	if(p->buffer_mapping.inode) {
-		nod_bpf_forget_user_mapping(&p->buffer_mapping);
-	}
-	if(p->buffer_info_mapping.inode) {
-		nod_bpf_forget_user_mapping(&p->buffer_info_mapping);
-	}
 	if(p->mm) {
 		mmdrop(p->mm);
 		p->mm = NULL;
@@ -625,8 +1059,7 @@ static bool nod_bpf_vma_matches_mapping(const struct vm_area_struct *vma,
 	if(!mapping->registered || !mapping->cookie_pages) {
 		return false;
 	}
-	if(!mapping->inode || !vma->vm_file ||
-	   file_inode(vma->vm_file) != mapping->inode) {
+	if(vma->vm_private_data != mapping) {
 		return false;
 	}
 	pages = (vma->vm_end - vma->vm_start) >> PAGE_SHIFT;
@@ -666,17 +1099,11 @@ static bool nod_bpf_mapping_present(struct mm_struct *mm,
 
 static void nod_bpf_forget_user_mapping(struct nod_user_mapping *mapping)
 {
-	struct inode *inode = mapping->inode;
-
 	mapping->registered = false;
 	mapping->addr = 0;
 	mapping->len = 0;
 	mapping->cookie_pgoff = 0;
 	mapping->cookie_pages = 0;
-	mapping->inode = NULL;
-	if(inode) {
-		iput(inode);
-	}
 }
 
 static int nod_bpf_unmap_user_mapping(struct mm_struct *mm,
@@ -1628,12 +2055,15 @@ out:
 	return prepared;
 }
 
-void threadlet_restore_exit_security_current(void)
+void threadlet_prepare_do_exit_current(void)
 {
 	struct nod_proc_info *p = nod_bpf_find_proc_info_get(current->pid);
 
-	if(p && p->status == NOD_IN && p->sec.available) {
+	if(p && p->status == NOD_IN) {
+		(void)nod_bpf_reap_monitor_files(p, "do_exit", true);
+		nod_bpf_note_handoff_result(p);
 		nod_restore_security(p);
+		nod_bpf_complete_handoff(p);
 	}
 	if(p) {
 		nod_bpf_procinfo_put(p);
@@ -1643,8 +2073,6 @@ void threadlet_restore_exit_security_current(void)
 int threadlet_force_exit_flush_current(struct pt_regs *regs)
 {
 	struct nod_proc_info *p;
-	int fd_rc;
-	int monitor_fd;
 	int rc = 0;
 
 	(void)regs;
@@ -1661,14 +2089,7 @@ int threadlet_force_exit_flush_current(struct pt_regs *regs)
 		 * into surviving siblings. Then restore security so clear_child_tid
 		 * still produces the pthread_join futex wake from do_exit().
 		 */
-		monitor_fd = p->ioctl_fd;
-		fd_rc = nod_bpf_close_monitor_fd(p, monitor_fd,
-					       p->active_ioctl_file);
-		if(fd_rc != 0) {
-			pr_warn_ratelimited("nodrop_bpf: exit monitor fd close failed pid=%d fd=%d (%d)\n",
-					    current->pid, monitor_fd, fd_rc);
-			runtime_set_last_error(fd_rc);
-		}
+		(void)nod_bpf_reap_monitor_files(p, "exit-family", true);
 		nod_bpf_note_handoff_result(p);
 		nod_restore_security(p);
 		nod_bpf_complete_handoff(p);
@@ -1899,6 +2320,10 @@ void nod_init_procinfo(struct task_struct *task, struct nod_proc_info *p)
 		mmgrab(p->mm);
 	}
 	p->ioctl_fd = -1;
+	p->stack.raw_output_fd = -1;
+	p->stack.store_dir_fd = -1;
+	p->output_start_us = div_u64(ktime_get_real_ns(), NSEC_PER_USEC);
+	p->stack.output_start_us = p->output_start_us;
 	p->status = NOD_OUT;
 	INIT_WORK(&p->monitor_cleanup_work, nod_bpf_monitor_cleanup_work);
 	INIT_WORK(&p->storage_free_work, nod_bpf_storage_free_work);
@@ -2017,12 +2442,18 @@ static long nod_bpf_proc_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 			   !p->ctx.available || !p->monitor_module_ref_held) {
 				pr_warn_ratelimited("nodrop_bpf: restore ioctl no proc current=%d p=%px\n",
 						    current->pid, p);
+				if(p) {
+					(void)nod_bpf_reap_monitor_files(
+						p, "restore-state-mismatch", true);
+				}
 				ret = -ENODEV;
 				break;
 			}
 			if(copy_from_user(&stack, (void __user *)arg, sizeof(stack))) {
 				pr_warn_ratelimited("nodrop_bpf: restore ioctl copy stack failed pid=%d\n",
 						    current->pid);
+				(void)nod_bpf_reap_monitor_files(
+					p, "restore-copy-failure", true);
 				ret = -EFAULT;
 				break;
 			}
@@ -2034,6 +2465,8 @@ static long nod_bpf_proc_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 				pr_warn_ratelimited("nodrop_bpf: restore ioctl file identity mismatch pid=%d fd=%d expected=%d\n",
 						    current->pid, stack.ioctl_fd,
 						    stack.ioctl_fd);
+				(void)nod_bpf_reap_monitor_files(
+					p, "restore-file-mismatch", true);
 				ret = -EBADF;
 				break;
 			}
@@ -2047,6 +2480,8 @@ static long nod_bpf_proc_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 						    (unsigned long long)stack.stack_end,
 						    (unsigned long long)stack.stack_addr,
 						    (unsigned long long)stack.stack_info_addr);
+				(void)nod_bpf_reap_monitor_files(
+					p, "restore-hash-mismatch", true);
 				ret = -EINVAL;
 				break;
 			}
@@ -2054,6 +2489,9 @@ static long nod_bpf_proc_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 			   stack.stack_end != p->stack.stack_end ||
 			   stack.stack_addr != p->stack_addr ||
 			   stack.stack_info_addr != p->stack_info_addr ||
+			   stack.raw_output_fd != p->stack.raw_output_fd ||
+			   stack.store_dir_fd != p->stack.store_dir_fd ||
+			   stack.output_start_us != p->stack.output_start_us ||
 			   stack.buffer != (char *)(unsigned long)p->buffer_mapping.addr ||
 			   stack.buffer_info != (struct nod_buffer_info *)(unsigned long)
 				p->buffer_info_mapping.addr ||
@@ -2076,6 +2514,8 @@ static long nod_bpf_proc_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 					(unsigned long long)(unsigned long)stack.buffer_info,
 					p->buffer_info_mapping.addr,
 					stack.fsbase);
+				(void)nod_bpf_reap_monitor_files(
+					p, "restore-mapping-mismatch", true);
 				ret = -ESTALE;
 				break;
 			}
@@ -2084,10 +2524,7 @@ static long nod_bpf_proc_ioctl(struct file *filp, unsigned int cmd, unsigned lon
 		p->stack.buffer_info = (struct nod_buffer_info *)(unsigned long)
 			p->buffer_info_mapping.addr;
 		ret = p->ctx.available ? (long)p->ctx.regs.ax : 0;
-		if(nod_bpf_close_monitor_fd(p, stack.ioctl_fd, filp) != 0) {
-			pr_warn_ratelimited("nodrop_bpf: monitor fd close mismatch pid=%d fd=%d\n",
-					    current->pid, stack.ioctl_fd);
-			}
+		(void)nod_bpf_reap_monitor_files(p, "restore", true);
 			p->stack.ioctl_fd = -1;
 			nod_bpf_note_handoff_result(p);
 			nod_bpf_complete_handoff(p);
@@ -2168,12 +2605,14 @@ static int nod_bpf_proc_mmap(struct file *filp, struct vm_area_struct *vma)
 		vm_flags_clear(vma, VM_MAYWRITE);
 	}
 	vma->vm_pgoff = (unsigned long)cookie;
+	/* The non-owning token survives VMA splits/mremap but disappears when the
+	 * target replaces the range.  No extra proc inode reference may outlive
+	 * exit_mmap and block teardown of a private proc mount. */
+	vma->vm_private_data = mapping;
 	mapping->addr = vma->vm_start;
 	mapping->len = (unsigned long)length;
 	mapping->cookie_pgoff = (unsigned long)cookie;
 	mapping->cookie_pages = pages;
-	mapping->inode = file_inode(filp);
-	ihold(mapping->inode);
 	mapping->registered = true;
 	return 0;
 }
@@ -2185,7 +2624,10 @@ static int nod_bpf_proc_release(struct inode *inode, struct file *filp)
 	(void)inode;
 	filp->private_data = NULL;
 	if(p) {
-		if(p->active_ioctl_file == filp) {
+		/* Binding owns an extra file reference, so release cannot be the path
+		 * that breaks the p -> file -> private_data cycle.  Every valid close,
+		 * mismatch and do_exit path must detach that owned reference first. */
+		if(WARN_ON_ONCE(p->active_ioctl_file == filp)) {
 			p->active_ioctl_file = NULL;
 			p->ioctl_fd = -1;
 		}
@@ -2207,8 +2649,16 @@ int threadlet_start(void)
 	unsigned long flags;
 	int rc;
 
+	rc = nod_bpf_open_output_store();
+	if(rc != 0) {
+		runtime_set_last_error(rc);
+		pr_err("nodrop_bpf: cannot open trusted output store %s (%d)\n",
+		       STORE_PATH, rc);
+		return rc;
+	}
 	rc = nod_bpf_prepare_proc_pool();
 	if(rc != 0) {
+		nod_bpf_close_output_store();
 		runtime_set_last_error(rc);
 		return rc;
 	}
@@ -2220,7 +2670,7 @@ int threadlet_start(void)
 	return 0;
 }
 
-int threadlet_stop(void)
+static int nod_bpf_stop(bool drain_timeout_is_progress)
 {
 	unsigned long flags;
 	unsigned long queued_rc;
@@ -2257,6 +2707,13 @@ int threadlet_stop(void)
 		nod_bpf_drain_complete(),
 		msecs_to_jiffies(NOD_BPF_MAPPING_CLEANUP_TIMEOUT_MS));
 	if(waited == 0 && !nod_bpf_drain_complete()) {
+		/* A control-plane STOP is pollable: a sleeping owner may need an
+		 * external event before its queued same-thread task work can run.
+		 * Keep that bounded wait visible as progress without poisoning the
+		 * runtime error state.  Teardown and unload callers remain strict. */
+		if(drain_timeout_is_progress) {
+			return -EINPROGRESS;
+		}
 		runtime_set_last_error(-ETIMEDOUT);
 		return -ETIMEDOUT;
 	}
@@ -2265,6 +2722,16 @@ int threadlet_stop(void)
 	g_accept_new_monitors = false;
 	spin_unlock_irqrestore(&g_proc_table_lock, flags);
 	return 0;
+}
+
+int threadlet_stop(void)
+{
+	return nod_bpf_stop(false);
+}
+
+int threadlet_stop_recording_poll(void)
+{
+	return nod_bpf_stop(true);
 }
 
 int threadlet_quiesce(void)
@@ -2279,6 +2746,10 @@ int threadlet_quiesce(void)
 	}
 	if(threadlet_wait_active_monitors(
 		   NOD_BPF_MAPPING_CLEANUP_TIMEOUT_MS) != 0) {
+		/* threadlet_stop() has already disabled new monitors.  Existing
+		 * per-proc fd references keep their files alive; the global trusted
+		 * directory and credential references are no longer needed. */
+		nod_bpf_close_output_store();
 		return -EBUSY;
 	}
 	spin_lock(&g_proc_table_lock);
@@ -2303,9 +2774,14 @@ int threadlet_quiesce(void)
 		atomic_read(&g_procinfo_live) == 0,
 		msecs_to_jiffies(NOD_BPF_MAPPING_CLEANUP_TIMEOUT_MS));
 	if(drained == 0) {
+		/* Timed-out procinfo objects intentionally retain their owned file and
+		 * mapping references.  They must not also pin global store state after
+		 * monitor admission has stopped. */
+		nod_bpf_close_output_store();
 		return -ETIMEDOUT;
 	}
 	nod_bpf_release_proc_pool();
+	nod_bpf_close_output_store();
 	return 0;
 }
 
@@ -2352,11 +2828,20 @@ void threadlet_proc_destroy(void)
 
 void threadlet_destroy(void)
 {
+	unsigned long flags;
 	bool procinfo_drained = true;
 	int quiesce_rc;
 
 	quiesce_rc = threadlet_quiesce();
 	WRITE_ONCE(g_recording, false);
+	/* Module teardown must not retain a mount or credential reference merely
+	 * because a per-proc mapping cleanup timed out.  Stop admission first;
+	 * remaining proc-owned file references are self-contained and deliberately
+	 * retained with their procinfo backing. */
+	spin_lock_irqsave(&g_proc_table_lock, flags);
+	g_accept_new_monitors = false;
+	spin_unlock_irqrestore(&g_proc_table_lock, flags);
+	nod_bpf_close_output_store();
 	WARN_ON_ONCE(atomic_read(&g_active_monitors) != 0);
 	threadlet_proc_destroy();
 	rcu_barrier();

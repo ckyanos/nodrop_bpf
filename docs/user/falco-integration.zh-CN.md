@@ -41,7 +41,7 @@ falco -X falco_plugin/libnodrop_bpf.so \
 在另一个终端中，使用内置桥接策略启动采集：
 
 ```bash
-sudo nodrop_bpf start --mode global \
+sudo nodrop_bpf start --mode global --uid all \
   --script /usr/lib/nodrop_bpf/lua/falco.lua
 ```
 
@@ -66,4 +66,4 @@ Plugin 暴露：
 - 如果没有出现告警，检查 FIFO 类型和权限、plugin 路径、`open_params`、策略路径和 Falco source name。
 - 替换 plugin、rule 文件或已安装采集组件前，先停止 NoDrop。
 
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

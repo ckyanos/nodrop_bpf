@@ -15,14 +15,12 @@
 
 struct cred;
 struct file;
-struct inode;
 
 struct nod_user_mapping {
 	unsigned long addr;
 	unsigned long len;
 	unsigned long cookie_pgoff;
 	unsigned long cookie_pages;
-	struct inode *inode;
 	bool registered;
 };
 
@@ -62,6 +60,10 @@ struct nod_proc_info {
 	struct mm_struct *mm;
 	struct nod_buffer buffer;
 	int ioctl_fd;
+	u64 output_start_us;
+	dev_t raw_output_device;
+	unsigned long raw_output_inode;
+	bool raw_output_initialized;
 	uint64_t load_addr;
 	uint64_t interp_load_addr;
 	uint64_t entry_addr;
@@ -81,6 +83,8 @@ struct nod_proc_info {
 	struct nod_user_mapping buffer_mapping;
 	struct nod_user_mapping buffer_info_mapping;
 	struct file *active_ioctl_file;
+	struct file *active_raw_output_file;
+	struct file *active_store_dir_file;
 	struct callback_head monitor_work;
 	bool monitor_work_queued;
 	bool monitor_work_ref_held;

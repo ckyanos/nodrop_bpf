@@ -413,7 +413,7 @@ class MonitorMtSmokeTests(unittest.TestCase):
         )
 
         bind_start = source.index("static int nod_bpf_bind_monitor_fd")
-        bind_end = source.index("static int nod_bpf_close_monitor_fd", bind_start)
+        bind_end = source.index("static int nod_bpf_reap_monitor_ioctl", bind_start)
         bind_body = source[bind_start:bind_end]
         bind_order = [
             bind_body.index("p->stack_info_addr"),
@@ -421,26 +421,38 @@ class MonitorMtSmokeTests(unittest.TestCase):
             bind_body.index("spin_lock(&files->file_lock)"),
             bind_body.index("files_lookup_fd_locked"),
             bind_body.index("if(found != file)"),
+            bind_body.index("get_file(file)"),
             bind_body.index("p->active_ioctl_file = file;"),
             bind_body.index("p->ioctl_fd = fd;"),
             bind_body.index("spin_unlock(&files->file_lock)"),
         ]
         self.assertEqual(bind_order, sorted(bind_order))
 
-        close_start = bind_end
-        close_end = source.index("static void nod_bpf_lua_status_reset", close_start)
-        close_body = source[close_start:close_end]
-        close_order = [
-            close_body.index("spin_lock(&files->file_lock)"),
-            close_body.index("files_fdtable(files)"),
-            close_body.index("if(file != expected)"),
-            close_body.index("rcu_assign_pointer(fdt->fd[fd], NULL)"),
-            close_body.index("p->active_ioctl_file = NULL;"),
-            close_body.index("p->ioctl_fd = -1;"),
-            close_body.rindex("spin_unlock(&files->file_lock)"),
-            close_body.index("filp_close(file, files)"),
+        reap_start = bind_end
+        reap_end = source.index("static int nod_bpf_close_exact_fd", reap_start)
+        reap_body = source[reap_start:reap_end]
+        self.assertLess(
+            reap_body.index("p->active_ioctl_file = NULL;"),
+            reap_body.index("nod_bpf_close_exact_fd(fd, expected, &closed)"),
+        )
+        self.assertLess(
+            reap_body.index("nod_bpf_close_exact_fd(fd, expected, &closed)"),
+            reap_body.rindex("fput(expected)"),
+        )
+
+        exact_start = reap_end
+        exact_end = source.index("static int nod_bpf_validate_output_store", exact_start)
+        exact_body = source[exact_start:exact_end]
+        exact_order = [
+            exact_body.index("spin_lock(&files->file_lock)"),
+            exact_body.index("files_fdtable(files)"),
+            exact_body.index("if(file != expected)"),
+            exact_body.index("rcu_assign_pointer(fdt->fd[fd], NULL)"),
+            exact_body.index("__clear_bit(fd, fdt->close_on_exec)"),
+            exact_body.rindex("spin_unlock(&files->file_lock)"),
+            exact_body.index("filp_close(file, files)"),
         ]
-        self.assertEqual(close_order, sorted(close_order))
+        self.assertEqual(exact_order, sorted(exact_order))
 
         ioctl_start = source.index("static long nod_bpf_proc_ioctl")
         ioctl_end = source.index("static int nod_bpf_proc_mmap", ioctl_start)
@@ -460,7 +472,7 @@ class MonitorMtSmokeTests(unittest.TestCase):
         self.assertIn("stack.ioctl_fd != p->ioctl_fd", restore_case)
         self.assertIn("nod_bpf_fd_matches_file(current->files", restore_case)
         normal_order = [
-            restore_case.index("nod_bpf_close_monitor_fd(p, stack.ioctl_fd, filp)"),
+            restore_case.rindex('nod_bpf_reap_monitor_files(p, "restore", true)'),
             restore_case.index("nod_restore_security(p)"),
             restore_case.index("nod_restore_context(p, current_pt_regs())"),
         ]
@@ -472,15 +484,11 @@ class MonitorMtSmokeTests(unittest.TestCase):
         in_start = exit_body.index("if(p->status == NOD_IN) {")
         in_end = exit_body.index("if(!READ_ONCE(g_recording)", in_start)
         in_branch = exit_body[in_start:in_end]
-        exact_close = re.search(
-            r"nod_bpf_close_monitor_fd\(p,\s*"
-            r"(?:p->ioctl_fd|monitor_fd),\s*p->active_ioctl_file\)",
-            in_branch,
+        exact_close = in_branch.index(
+            'nod_bpf_reap_monitor_files(p, "exit-family", true)'
         )
-        self.assertIsNotNone(exact_close)
         exit_order = [
-            in_branch.index("monitor_fd = p->ioctl_fd;"),
-            exact_close.start(),
+            exact_close,
             in_branch.index("nod_restore_security(p)"),
             in_branch.index("goto out;"),
         ]
@@ -533,6 +541,29 @@ class MonitorMtSmokeTests(unittest.TestCase):
             self.assertIsNotNone(initializer)
             self.assertIn(f".func = {callback}", initializer.group("body"))
             self.assertIn(".flags =", initializer.group("body"))
+            if ops_name == "g_do_exit_ftrace_ops":
+                for flag in (
+                    "FTRACE_OPS_FL_SAVE_REGS",
+                    "FTRACE_OPS_FL_RECURSION",
+                    "FTRACE_OPS_FL_IPMODIFY",
+                ):
+                    self.assertIn(flag, initializer.group("body"))
+
+        thunk_start = source.index(
+            "static void notrace nod_do_exit_restore_thunk(",
+            source.index("static __always_inline bool nod_exit_is_exit_nr"),
+        )
+        thunk_end = source.index("static __noreturn void notrace nod_do_exit_hook", thunk_start)
+        thunk = source[thunk_start:thunk_end]
+        self.assertIn("within_module(parent_ip, THIS_MODULE)", thunk)
+        self.assertIn("nod_exit_ftrace_set_ip(fregs", thunk)
+        self.assertNotIn("threadlet_prepare_do_exit_current()", thunk)
+        self.assertNotIn("filp_close", thunk)
+        self.assertNotIn("fput(", thunk)
+        hook_end = source.index("static int nod_do_exit_restore_start", thunk_end)
+        hook = source[thunk_end:hook_end]
+        self.assertIn("threadlet_prepare_do_exit_current()", hook)
+        self.assertIn("old_do_exit(code)", hook)
 
         do_stop_start = source.index("static int nod_do_exit_restore_stop(void)\n{")
         do_stop_end = source.index(
@@ -542,8 +573,10 @@ class MonitorMtSmokeTests(unittest.TestCase):
         do_order = [
             do_stop.index("unregister_ftrace_function(&g_do_exit_ftrace_ops)"),
             do_stop.index("g_do_exit_ftrace_hooked = false"),
+            do_stop.index("synchronize_rcu_tasks_rude()"),
             do_stop.index("rc = ftrace_set_filter_ip(&g_do_exit_ftrace_ops"),
             do_stop.index("g_do_exit_ftrace_filtered = false"),
+            do_stop.index("g_old_do_exit = NULL"),
             do_stop.index("g_do_exit_addr = 0"),
         ]
         self.assertEqual(do_order, sorted(do_order))
@@ -620,7 +653,7 @@ class MonitorMtSmokeTests(unittest.TestCase):
             encoding="utf-8"
         )
         bind_start = source.index("static int nod_bpf_bind_monitor_fd")
-        bind_end = source.index("static int nod_bpf_close_monitor_fd", bind_start)
+        bind_end = source.index("static int nod_bpf_reap_monitor_ioctl", bind_start)
         bind_body = source[bind_start:bind_end]
         exit_start = source.index("int threadlet_force_exit_flush_current")
         exit_end = source.index("static void nod_bpf_monitor_task_work", exit_start)
@@ -634,15 +667,15 @@ class MonitorMtSmokeTests(unittest.TestCase):
         self.assertIn("spin_lock(&files->file_lock)", bind_body)
         self.assertIn("found = files_lookup_fd_locked", bind_body)
         self.assertIn("if(found != file)", bind_body)
+        self.assertIn("get_file(file)", bind_body)
         self.assertIn("p->active_ioctl_file = file;", bind_body)
         self.assertIn("p->ioctl_fd = fd;", bind_body)
         self.assertIn("nod_bpf_bind_monitor_fd(p, filp)", ioctl_body)
-        fd_bind_at = exit_body.index("monitor_fd = p->ioctl_fd;")
-        close_at = exit_body.index("nod_bpf_close_monitor_fd(")
+        close_at = exit_body.index(
+            'nod_bpf_reap_monitor_files(p, "exit-family", true)'
+        )
         restore_at = exit_body.index("nod_restore_security(p)")
-        self.assertLess(fd_bind_at, close_at)
         self.assertLess(close_at, restore_at)
-        self.assertIn("p->active_ioctl_file", exit_body[close_at:restore_at])
         self.assertNotIn("syscall(SYS_close", startup)
 
     def test_monitor_internal_syscalls_are_excluded_before_bpf_accounting(self) -> None:

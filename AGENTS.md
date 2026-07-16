@@ -76,7 +76,9 @@ Changes under `include/nodrop_bpf/` must update every kernel and userspace consu
 - kfunc/threadlet/exit hook/RCU/monitor: `make vm-build` and `make smoke` in `kmod-noble-68` or an equivalent disposable VM.
 - Lua/Falco monitor path: VM build, strict smoke, `make lua-smoke`, and Falco plugin unit/build checks.
 - Observability: exporter unit tests, `make demo-check`, and runtime acceptance when metrics or status semantics change.
-- Benchmark changes: `make bench-smoke` before `make bench`.
+- Internal-overhead benchmark changes: `make lua-bench-smoke VM=kmod-noble-68` before `make lua-bench VM=nodrop-perf-68`.
+- Sysdig comparison changes: provision with `make sysdig-bench-provision VM=nodrop-compare-68`, then run `make sysdig-bench-smoke VM=nodrop-compare-68` before `make sysdig-bench VM=nodrop-compare-68`. New work must not use the deprecated `make bench*` aliases or substitute targeted NoDrop capture for a failed global comparison.
+- Public benchmark results may be generated only from clean, conclusive, accepted series with `make results-publish INTERNAL_SERIES=... SYSDIG_SERIES=...`, followed by `make results-check`.
 
 ## Completion Report
 
@@ -86,3 +88,4 @@ Include the development-record ID, branch/commit, kernel and toolchain used, fil
 
 - [DR-20260713-001-development-workflow-closure](docs/development-records/DR-20260713-001-development-workflow-closure.md)
 - [DR-20260713-012-bilingual-documentation-structure-reorganization](docs/development-records/DR-20260713-012-bilingual-documentation-structure-reorganization.md)
+- [DR-20260715-001-sysdig-comparison-and-public-project-evidence](docs/development-records/DR-20260715-001-sysdig-comparison-and-public-project-evidence.md)

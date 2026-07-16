@@ -1,4 +1,5 @@
 include(CheckCCompilerFlag)
+enable_language(ASM)
 check_c_compiler_flag(--static-pie HAS_STATIC_PIE)
 if (NOT HAS_STATIC_PIE)
     message(FATAL_ERROR "Compiler does NOT support --static-pie, try a new version greater than 8.0, current ${CMAKE_C_COMPILER_VERSION}")
@@ -21,6 +22,8 @@ set(LUA_SOURCES
 set(MONITOR_SOURCES
         src/main.c
         src/startup.c
+		src/xstate_x86_64.S
+		src/xstate.h
         src/dynlink.h
         src/pkeys.h
         src/lua_runtime.c
@@ -51,10 +54,9 @@ endforeach ()
 
 list(APPEND MONITOR_SOURCES ${LUA_SOURCES})
 
-# The injected monitor itself avoids vector registers so it cannot perturb the
-# traced thread. Lua's x86_64 numeric ABI requires SSE2, so compile only the Lua
-# VM with baseline SSE2; lua_runtime.c saves and restores the user FP/SSE state
-# around every entry into the VM.
+# The assembly entry/restore boundary preserves the traced thread's complete
+# enabled XCR0 state. Lua's numeric ABI still uses baseline SSE2, and its local
+# guard remains as an additional VM-scoped protection layer.
 set_source_files_properties(${LUA_SOURCES} src/lua_output.c
 	PROPERTIES COMPILE_OPTIONS "-msse2;-mfpmath=sse")
 

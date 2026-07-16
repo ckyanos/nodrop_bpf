@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,6 +19,11 @@ from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
+TEST_DIR = ROOT / "scripts/tests"
+if str(TEST_DIR) not in sys.path:
+    sys.path.insert(0, str(TEST_DIR))
+import sysdig_comparison_suite as sysdig_suite
+
 VALIDATOR_PATH = ROOT / "scripts/lab/validate-benchmark-baseline.py"
 SPEC = importlib.util.spec_from_file_location("benchmark_baseline_validator", VALIDATOR_PATH)
 assert SPEC is not None and SPEC.loader is not None
@@ -525,6 +531,420 @@ def file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def refresh_sysdig_fixture_artifact(result: Path, path: Path) -> None:
+    manifest_path = result / "artifact_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    relative = path.relative_to(result).as_posix()
+    entries = [item for item in manifest["files"] if item["path"] == relative]
+    if len(entries) != 1:
+        raise AssertionError(f"fixture artifact is not unique: {relative}")
+    entries[0]["bytes"] = path.stat().st_size
+    entries[0]["sha256"] = file_sha256(path)
+    write_json(manifest_path, manifest)
+
+
+def append_sysdig_fixture_artifact(
+    result: Path, path: Path, role: str, retained: str = "yes"
+) -> None:
+    manifest_path = result / "artifact_manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    relative = path.relative_to(result).as_posix()
+    if any(item["path"] == relative for item in manifest["files"]):
+        raise AssertionError(f"fixture artifact already exists: {relative}")
+    manifest["files"].append(
+        {
+            "role": role,
+            "path": relative,
+            "bytes": path.stat().st_size,
+            "sha256": file_sha256(path),
+            "retained": retained,
+        }
+    )
+    write_json(manifest_path, manifest)
+
+
+def install_sysdig_drain_settle_fixture(
+    result: Path,
+    case: Path,
+    drain_path: Path,
+    state: dict[str, str],
+) -> Path:
+    collector = case / "collector.log"
+    collector_bytes = collector.read_bytes()
+    chunks = collector_bytes.splitlines(keepends=True)
+    marker_lines = [
+        index
+        for index, chunk in enumerate(chunks, start=1)
+        if chunk.decode("utf-8").rstrip("\r\n")
+        == "nodrop-bpf-drain=sys-exit-detached"
+    ]
+    if len(marker_lines) != 1:
+        raise AssertionError("fixture collector log has no unique sys-exit marker")
+    marker_line = marker_lines[0]
+    marker_prefix = b"".join(chunks[:marker_line])
+    settle_path = case / "collector.drain-settle.json"
+    write_json(
+        settle_path,
+        {
+            "schema": validator.SYSDIG_NODROP_DRAIN_SETTLE_SCHEMA,
+            "status": "settled",
+            "collector_pid": int(state["collector_pid"]),
+            "collector_start_ticks": int(state["collector_start_ticks"]),
+            "run_id": state["run_id"],
+            "stop_attempt": 1,
+            "drain_evidence": drain_path.relative_to(result).as_posix(),
+            "collector_log": "collector.log",
+            "phase_timeouts_sec": {
+                "armed_pairing": 180.0,
+                "stop_and_receipt": 180.0,
+            },
+            "phase_elapsed_ms": {
+                "armed_pairing": 400,
+                "stop_and_receipt": 800,
+            },
+            "sys_exit_detached_line": marker_line,
+            "sys_exit_detached_prefix_bytes": len(marker_prefix),
+            "sys_exit_detached_prefix_sha256": hashlib.sha256(
+                marker_prefix
+            ).hexdigest(),
+            "timeout_phase": "",
+            "elapsed_ms": 1200,
+            "samples": [
+                {
+                    "phase": "armed_pairing",
+                    "elapsed_ms": 0,
+                    "phase_elapsed_ms": 0,
+                    "collector_state": "D",
+                    "receipt_ready": False,
+                    "sys_exit_detached": False,
+                },
+                {
+                    "phase": "armed_pairing",
+                    "elapsed_ms": 400,
+                    "phase_elapsed_ms": 400,
+                    "collector_state": "D",
+                    "receipt_ready": False,
+                    "sys_exit_detached": True,
+                },
+                {
+                    "phase": "stop_and_receipt",
+                    "elapsed_ms": 400,
+                    "phase_elapsed_ms": 0,
+                    "collector_state": "D",
+                    "receipt_ready": False,
+                    "sys_exit_detached": True,
+                },
+                {
+                    "phase": "stop_and_receipt",
+                    "elapsed_ms": 1200,
+                    "phase_elapsed_ms": 800,
+                    "collector_state": "gone",
+                    "receipt_ready": True,
+                    "sys_exit_detached": True,
+                },
+            ],
+        },
+    )
+    append_sysdig_fixture_artifact(
+        result, settle_path, "nodrop-drain-settle"
+    )
+    return settle_path
+
+
+def install_sysdig_passive_drain_fixture(
+    result: Path, case: Path, *, passive_pending: bool = False
+) -> Path:
+    stop_stderr = case / "collector.stop.01.stderr.log"
+    stop_stderr.write_text(
+        "nodrop_bpf_ctl stop pending: fixture passive drain\n",
+        encoding="utf-8",
+    )
+    refresh_sysdig_fixture_artifact(result, stop_stderr)
+    (case / "collector.stop.02.stdout.log").write_text("", encoding="utf-8")
+    final_stderr = case / "collector.stop.02.stderr.log"
+    final_stderr.write_text("", encoding="utf-8")
+    append_sysdig_fixture_artifact(
+        result, final_stderr, "nodrop-stop-stderr"
+    )
+
+    stop_path = case / "nodrop.stop-liveness.json"
+    stop = json.loads(stop_path.read_text(encoding="utf-8"))
+    stop["stop_attempts"] = 2
+    stop["outer_stop_pending_logs"] = [stop_stderr.name]
+    if passive_pending:
+        collector = case / "collector.log"
+        with collector.open("a", encoding="utf-8") as stream:
+            stream.write("nodrop-bpf-drain=stop-pending\n")
+        refresh_sysdig_fixture_artifact(result, collector)
+        stop["collector_log_lines"] += 1
+        stop["stop_pending_lines"] += 1
+    write_json(stop_path, stop)
+    refresh_sysdig_fixture_artifact(result, stop_path)
+
+    def snapshot(tids: list[int]) -> dict[str, object]:
+        return {
+            "map_id": 101,
+            "btf_id": 202,
+            "armed_count": len(tids),
+            "armed_tids": tids,
+            "armed_tids_sha256": hashlib.sha256(
+                ",".join(str(tid) for tid in tids).encode("ascii")
+            ).hexdigest(),
+            "owner_proof": "bpftool-pids",
+        }
+
+    initial_tids = [1, 365]
+    one_tid = [365]
+    if passive_pending:
+        passive_poll = [
+            {
+                "sample": sample,
+                "elapsed_ms": sample * 150,
+                "armed_count": 2,
+                "armed_tids": initial_tids,
+                "armed_tids_sha256": hashlib.sha256(b"1,365").hexdigest(),
+            }
+            for sample in range(1, 20)
+        ]
+        passive_final = {
+            **snapshot(initial_tids),
+            "task_candidates": [{"tid": tid} for tid in initial_tids],
+        }
+        natural_tids: list[int] = []
+    else:
+        passive_poll = [
+            {
+                "sample": 1,
+                "elapsed_ms": 100,
+                "armed_count": 1,
+                "armed_tids": one_tid,
+                "armed_tids_sha256": hashlib.sha256(b"365").hexdigest(),
+                "task_candidates": [{"tid": 365}],
+            },
+            {
+                "sample": 2,
+                "elapsed_ms": 200,
+                "armed_count": 0,
+                "armed_tids": [],
+                "armed_tids_sha256": hashlib.sha256(b"").hexdigest(),
+                "task_candidates": [],
+            },
+        ]
+        passive_final = {**snapshot([]), "task_candidates": []}
+        natural_tids = initial_tids
+    drain = {
+        "schema": validator.SYSDIG_NODROP_DRAIN_SCHEMA,
+        "stop_attempt": 1,
+        "status": "passive-pending" if passive_pending else "natural",
+        "adapter": "journald-native-empty-dgram/v1",
+        "wake_bytes": 0,
+        "wake_sequence": [],
+        "initial": snapshot(initial_tids),
+        "initial_task_candidates": [{"tid": tid} for tid in initial_tids],
+        "passive": snapshot(initial_tids),
+        "passive_task_candidates": [{"tid": tid} for tid in initial_tids],
+        "passive_policy": {
+            "timeout_sec": 3.0,
+            "poll_interval_sec": 0.1,
+            "max_samples": 30,
+        },
+        "passive_poll": passive_poll,
+        "passive_final": passive_final,
+        "natural_tids": natural_tids,
+    }
+    if passive_pending:
+        drain["pending_reason"] = (
+            "armed-map has 2 unresolved tasks; continuing authenticated "
+            "natural drain without broad wake"
+        )
+    drain_path = case / "nodrop-drain-01.json"
+    write_json(drain_path, drain)
+    append_sysdig_fixture_artifact(result, drain_path, "nodrop-drain")
+    state = {}
+    for line in (case / "state.before-stop.env").read_text(
+        encoding="utf-8"
+    ).splitlines():
+        key, value = line.split("=", 1)
+        state[key] = value
+    install_sysdig_drain_settle_fixture(result, case, drain_path, state)
+    return drain_path
+
+
+def sysdig_fixture_stop_queue_proof(
+    collector_log: bytes,
+    *,
+    collector_pid: int,
+    collector_start_ticks: int,
+    stop_attempt: int,
+    baseline_lines: int,
+    sys_exit_detached_line: int,
+    stop_pending_line: int,
+) -> dict[str, object]:
+    chunks = collector_log.splitlines(keepends=True)
+    baseline = b"".join(chunks[:baseline_lines])
+    prefix = b"".join(chunks[:stop_pending_line])
+    return {
+        "schema": validator.SYSDIG_NODROP_STOP_QUEUE_PROOF_SCHEMA,
+        "collector_pid": collector_pid,
+        "collector_start_ticks": collector_start_ticks,
+        "stop_attempt": stop_attempt,
+        "collector_log": "collector.log",
+        "baseline_lines": baseline_lines,
+        "baseline_bytes": len(baseline),
+        "baseline_sha256": hashlib.sha256(baseline).hexdigest(),
+        "sys_exit_detached_line": sys_exit_detached_line,
+        "stop_pending_line": stop_pending_line,
+        "prefix_lines": stop_pending_line,
+        "prefix_bytes": len(prefix),
+        "prefix_sha256": hashlib.sha256(prefix).hexdigest(),
+        "proof": validator.SYSDIG_NODROP_STOP_QUEUE_PROOF,
+    }
+
+
+def install_sysdig_phase2_drain_fixture(result: Path, case: Path) -> Path:
+    stop_stderr = case / "collector.stop.01.stderr.log"
+    stop_stderr.write_text(
+        "nodrop_bpf_ctl stop pending: fixture phase-2 drain\n",
+        encoding="utf-8",
+    )
+    refresh_sysdig_fixture_artifact(result, stop_stderr)
+    (case / "collector.stop.02.stdout.log").write_text("", encoding="utf-8")
+    final_stderr = case / "collector.stop.02.stderr.log"
+    final_stderr.write_text("", encoding="utf-8")
+    append_sysdig_fixture_artifact(result, final_stderr, "nodrop-stop-stderr")
+
+    collector = case / "collector.log"
+    collector_lines = [
+        "nodrop-bpf-drain=admission-closed",
+        "nodrop-bpf-drain=sys-enter-detached",
+        "nodrop-bpf-drain=sys-exit-detached",
+        "nodrop-bpf-drain=stop-pending",
+        "nodrop-bpf-drain=kernel-stop-complete",
+        "nodrop-bpf-drain=runtime-disabled",
+    ]
+    collector.write_text("\n".join(collector_lines) + "\n", encoding="utf-8")
+    refresh_sysdig_fixture_artifact(result, collector)
+
+    stop_path = case / "nodrop.stop-liveness.json"
+    stop = json.loads(stop_path.read_text(encoding="utf-8"))
+    stop.update(
+        {
+            "stop_attempts": 2,
+            "outer_stop_pending_logs": [stop_stderr.name],
+            "stop_pending_lines": 1,
+            "collector_log_lines": len(collector_lines),
+        }
+    )
+    write_json(stop_path, stop)
+    refresh_sysdig_fixture_artifact(result, stop_path)
+
+    state: dict[str, str] = {}
+    for line in (case / "state.before-stop.env").read_text(
+        encoding="utf-8"
+    ).splitlines():
+        key, value = line.split("=", 1)
+        state[key] = value
+    collector_pid = int(state["collector_pid"])
+    collector_start_ticks = int(state["collector_start_ticks"])
+
+    def snapshot(tids: list[int]) -> dict[str, object]:
+        return {
+            "map_id": 101,
+            "btf_id": 202,
+            "armed_count": len(tids),
+            "armed_tids": tids,
+            "armed_tids_sha256": hashlib.sha256(
+                ",".join(str(tid) for tid in tids).encode("ascii")
+            ).hexdigest(),
+            "owner_proof": "bpftool-pids",
+        }
+
+    journald = {
+        "tid": 365,
+        "tgid": 365,
+        "start_ticks": 276,
+        "comm": "systemd-journal",
+        "exe_dev": 64769,
+        "exe_ino": 4922,
+        "cgroup": "0::/system.slice/systemd-journald.service",
+        "task_state": "S",
+        "syscall_nr": 232,
+        "syscall_name": "epoll_wait",
+        "epoll_fd": 7,
+        "wchan": "ep_poll",
+        "journal_target_fd": 3,
+        "journal_socket_inode": 2044,
+        "adapter": "journald-native-empty-dgram/v1",
+    }
+    stop_wait = {
+        "pid": collector_pid,
+        "start_ticks": collector_start_ticks,
+        "task_state": "D",
+        "exe_dev": 64769,
+        "exe_ino": 560800,
+        "syscall_nr": 16,
+        "control_fd": 20,
+        "request": (ord("n") << 8) | 5,
+        "control_path": "/proc/nodrop_bpf",
+        "wchan": "__synchronize_srcu",
+        "proof": "x86-64-stop-recording-ioctl-wait/v1",
+    }
+    stop_wait_recheck = {
+        **stop_wait,
+        "wchan": "threadlet_stop_recording_poll",
+    }
+    drain = {
+        "schema": validator.SYSDIG_NODROP_DRAIN_SCHEMA,
+        "stop_attempt": 1,
+        "status": "two-stage-woken",
+        "adapter": "journald-native-empty-dgram/v1",
+        "wake_bytes": 0,
+        "wake_sequence": [
+            {"phase": "armed-marker", "send_rc": 0},
+            {"phase": "post-stop-task-work", "send_rc": 0},
+        ],
+        "initial": snapshot([365]),
+        "initial_task_candidates": [{"tid": 365}],
+        "passive": snapshot([365]),
+        "passive_task_candidates": [{"tid": 365}],
+        "natural_tids": [],
+        "task": journald,
+        "pre_send": snapshot([365]),
+        "task_phase1_fresh_pre_send": journald,
+        "wake_send_rc": 0,
+        "poll": [
+            {
+                "armed_count": 0,
+                "armed_tids_sha256": hashlib.sha256(b"").hexdigest(),
+            }
+        ],
+        "target_identity_unchanged": True,
+        "post_stop_wait": stop_wait,
+        "post_stop_wait_recheck": stop_wait_recheck,
+        "post_stop_wait_changed_fields": ["wchan"],
+        "post_stop_queue_proof": sysdig_fixture_stop_queue_proof(
+            collector.read_bytes(),
+            collector_pid=collector_pid,
+            collector_start_ticks=collector_start_ticks,
+            stop_attempt=1,
+            baseline_lines=3,
+            sys_exit_detached_line=3,
+            stop_pending_line=4,
+        ),
+        "task_revalidated": journald,
+        "pre_second_nudge_armed": snapshot([]),
+        "task_fresh_pre_send": journald,
+        "second_wake_send_rc": 0,
+        "post_stop_target_identity_unchanged": True,
+    }
+    drain_path = case / "nodrop-drain-01.json"
+    write_json(drain_path, drain)
+    append_sysdig_fixture_artifact(result, drain_path, "nodrop-drain")
+
+    install_sysdig_drain_settle_fixture(result, case, drain_path, state)
+    return drain_path
+
+
 def source_provenance_evidence(*, dirty: bool = False) -> dict[str, object]:
     repositories = [
         {
@@ -981,6 +1401,1235 @@ def rewrite_collected_raw_row(result: Path, **updates: str) -> None:
         )
         writer.writeheader()
         writer.writerows(rows)
+
+
+def sysdig_formal_environment() -> dict[str, object]:
+    environment = copy.deepcopy(formal_environment())
+    environment["vm"] = "nodrop-compare-68"
+    shield = environment["host_cpu_shield"]
+    assert isinstance(shield, dict)
+    plan = shield["plan"]
+    assert isinstance(plan, dict)
+    plan["vm_name"] = "nodrop-compare-68"
+    return environment
+
+
+def sysdig_guest_noise_evidence() -> dict[str, object]:
+    noise = copy.deepcopy(guest_noise_evidence())
+    unit = "systemd-timesyncd.service"
+    before_state = {
+        "name": unit,
+        "present": True,
+        "load_state": "loaded",
+        "active_state": "active",
+        "sub_state": "running",
+        "unit_file_state": "enabled",
+        "fragment_path": f"/usr/lib/systemd/system/{unit}",
+        "triggers": [],
+        "kill_mode": "control-group",
+        "job": "",
+        "job_type": "",
+        "need_daemon_reload": "no",
+        "active_enter_timestamp_monotonic": "3",
+        "inactive_enter_timestamp_monotonic": "2",
+        "last_trigger_usec": "",
+        "next_elapse_usec_realtime": "",
+        "runtime_mask": {"exists": False, "target": "", "mode": ""},
+    }
+    noise["policy"] = {"quiesce_service_units": [unit]}
+    noise["before"] = {"quiesce_service_units": [before_state]}
+    noise["handoff_contract"]["vm"] = "nodrop-compare-68"
+    handoff = noise["handoff"]
+    handoff["vm"] = "nodrop-compare-68"
+    selected = handoff["selected_units"]
+    selected["quiesce_services"] = [unit]
+    selected["all"] = sorted(set(selected["all"]) | {unit})
+    handoff["created_runtime_masks"] = sorted(
+        set(handoff["created_runtime_masks"]) | {unit}
+    )
+    projection = handoff["quiesced_full_projection"]
+    projection[unit] = {
+        **before_state,
+        "load_state": "masked",
+        "active_state": "inactive",
+        "sub_state": "dead",
+        "unit_file_state": "masked-runtime",
+        "inactive_enter_timestamp_monotonic": "4",
+        "runtime_mask": {
+            "exists": True,
+            "target": "/dev/null",
+            "mode": 41471,
+        },
+    }
+    handoff["quiesced_full_projection"] = {
+        name: projection[name] for name in sorted(projection)
+    }
+    handoff["quiesced_full_projection_sha256"] = validator.canonical_sha256(
+        handoff["quiesced_full_projection"]
+    )
+    handoff.pop("seal_sha256", None)
+    handoff["seal_sha256"] = validator.canonical_sha256(handoff)
+    return noise
+
+
+def sysdig_noise_summary(noise: dict[str, object]) -> dict[str, object]:
+    handoff = noise["handoff"]
+    return {
+        "evidence": "guest-noise-control.json",
+        "sha256": json_sha256(noise),
+        "status": "handoff-ready",
+        "mode": "deferred-clean-snapshot",
+        "timer_template_units": [],
+        "restore_exact": False,
+        "handoff_ready": True,
+        "handoff": {
+            "status": "sealed",
+            "sealed": True,
+            "seal_valid": True,
+            "identity_valid": True,
+            "selected_units_valid": True,
+            "created_runtime_masks_valid": True,
+            "projection_valid": True,
+            "projection_gates_valid": True,
+            "package_activity_valid": True,
+            "gates_valid": True,
+            "sealed_at_valid": True,
+            "seal_sha256": handoff["seal_sha256"],
+            "run_id": handoff["run_id"],
+            "owner": handoff["owner"],
+            "vm": handoff["vm"],
+            "snapshot": handoff["snapshot"],
+            "guest_marker": handoff["guest_marker"],
+            "sealed_at": handoff["sealed_at"],
+            "selected_units": handoff["selected_units"],
+            "created_runtime_masks": handoff["created_runtime_masks"],
+            "quiesced_full_projection_sha256": handoff[
+                "quiesced_full_projection_sha256"
+            ],
+            "gates": {
+                name: gate["passed"] for name, gate in handoff["gates"].items()
+            },
+        },
+    }
+
+
+def sysdig_guest_restoration(noise: dict[str, object]) -> dict[str, object]:
+    noise_sha = json_sha256(noise)
+    restoration = guest_restoration_evidence(noise_sha)
+    restoration["vm"]["name"] = "nodrop-compare-68"
+    handoff = noise["handoff"]
+    verification = restoration["handoff"]["pre_revert_state"]
+    verification.update(
+        {
+            "vm": "nodrop-compare-68",
+            "guest_noise_control_sha256": noise_sha,
+            "handoff_seal_sha256": handoff["seal_sha256"],
+            "selected_units": handoff["selected_units"],
+            "created_runtime_masks": handoff["created_runtime_masks"],
+            "sealed_full_projection_sha256": handoff[
+                "quiesced_full_projection_sha256"
+            ],
+            "observed_full_projection_sha256": handoff[
+                "quiesced_full_projection_sha256"
+            ],
+            "observed_full_projection": handoff["quiesced_full_projection"],
+            "package_activity": handoff["package_activity"],
+            "gates": handoff["gates"],
+        }
+    )
+    return restoration
+
+
+def write_sysdig_provision_bundle(root: Path) -> Path:
+    files = {
+        "sysdig": b"#!/bin/sh\nexit 0\n",
+        "scap.ko": b"fixture-scap-module\n",
+        "workloads/nginx": b"#!/bin/sh\nexit 0\n",
+        "workloads/nginx-html/test.html": b"fixture\n",
+        "workloads/wrk": b"#!/bin/sh\nexit 0\n",
+        "workloads/redis-server": b"#!/bin/sh\nexit 0\n",
+        "workloads/redis-benchmark": b"#!/bin/sh\nexit 0\n",
+    }
+    executable = {
+        "sysdig",
+        "workloads/nginx",
+        "workloads/wrk",
+        "workloads/redis-server",
+        "workloads/redis-benchmark",
+    }
+    for relative, content in files.items():
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        if relative in executable:
+            path.chmod(0o755)
+
+    def artifact(relative: str, *, vermagic: bool = False) -> dict[str, object]:
+        path = root / relative
+        value: dict[str, object] = {
+            "path": relative,
+            "sha256": file_sha256(path),
+            "bytes": path.stat().st_size,
+        }
+        if vermagic:
+            value["vermagic"] = "6.8.0-124-generic SMP preempt mod_unload"
+            value["version"] = validator.SYSDIG_DRIVER_VERSION
+            value["api_version"] = validator.SYSDIG_DRIVER_API_VERSION
+            value["schema_version"] = validator.SYSDIG_DRIVER_SCHEMA_VERSION
+        return value
+
+    manifest = {
+        "schema": validator.SYSDIG_PROVISION_SCHEMA,
+        "version": validator.SYSDIG_VERSION,
+        "source_repository": "https://github.com/draios/sysdig.git",
+        "source_commit": validator.SYSDIG_COMMIT,
+        "modern_bpf_enabled": True,
+        "kernel_release": "6.8.0-124-generic",
+        "binary": artifact("sysdig"),
+        "kmod": artifact("scap.ko", vermagic=True),
+        "source_dependencies": json.loads(
+            json.dumps(validator.SYSDIG_SOURCE_DEPENDENCIES)
+        ),
+        "inputs": {
+            name: {"path": path, "sha256": digest, "bytes": 1}
+            for name, (path, digest) in validator.SYSDIG_PROVISION_INPUTS.items()
+        },
+        "workloads": {
+            "nginx": artifact("workloads/nginx"),
+            "nginx_html": artifact("workloads/nginx-html/test.html"),
+            "wrk": artifact("workloads/wrk"),
+            "redis_server": artifact("workloads/redis-server"),
+            "redis_benchmark": artifact("workloads/redis-benchmark"),
+        },
+        "dependencies": {
+            "cc": "cc fixture",
+            "clang": "clang fixture",
+            "cmake": "cmake fixture",
+            "make": "make fixture",
+            "libc": "libc fixture",
+        },
+    }
+    write_json(root / "manifest.json", manifest)
+    return root / "manifest.json"
+
+
+def write_sysdig_host_evidence(
+    root: Path,
+    environment: dict[str, object],
+    manifest: dict[str, object],
+    noise: dict[str, object],
+    egress: dict[str, object],
+) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    provenance_evidence = source_provenance_evidence(dirty=False)
+    write_json(root / "source-provenance.before.json", provenance_evidence)
+    write_json(root / "source-provenance.after.json", provenance_evidence)
+    write_json(root / "source-snapshot.json", source_snapshot_evidence(provenance_evidence))
+    write_json(root / "host-disk-budget.json", host_disk_evidence())
+    before = environment["governors_before"]
+    active = environment["governors_active"]
+    assert isinstance(before, dict) and isinstance(active, dict)
+    write_governor_evidence(root / "host-governors.before.tsv", before)
+    write_governor_evidence(root / "host-governors.active.tsv", active)
+    write_governor_evidence(root / "host-governors.pre-restore.tsv", active)
+    write_governor_evidence(root / "host-governors.after.tsv", before)
+    write_json(root / "host-cpu-shield.pre-restore.json", pre_restore_shield_state(environment))
+    shield = environment["host_cpu_shield"]
+    assert isinstance(shield, dict)
+    write_json(root / "host-cpu-shield.after.json", shield["before"])
+    write_json(root / "guest-restoration.json", sysdig_guest_restoration(noise))
+    write_json(
+        root / "guest-egress-isolation.pre-handoff.json",
+        {
+            "schema": sysdig_suite.EGRESS_ISOLATION_VERIFICATION_SCHEMA,
+            "status": "active",
+            "verified_at": "2026-07-15T00:59:59+00:00",
+            "owner_run_id": "20260715T000000Z-f0ff224",
+            "vm": "nodrop-compare-68",
+            "snapshot": "clean",
+            "evidence_sha256": json_sha256(egress),
+            "ruleset_stateless_sha256": egress["ruleset"][
+                "stateless_sha256"
+            ],
+            "ssh_management": {
+                key: egress["ssh"][key]
+                for key in (
+                    "peer_address",
+                    "peer_family",
+                    "local_address",
+                    "server_port",
+                )
+            },
+            "blocked_counter_packets": {
+                family: egress["blocked_probes"][family]["after_packets"]
+                for family in ("ipv4", "ipv6")
+            },
+        },
+    )
+
+
+def sysdig_egress_isolation_evidence() -> dict[str, object]:
+    run_id = "20260715T000000Z-f0ff224"
+    ssh = {
+        "peer_address": "192.0.2.1",
+        "peer_family": "ipv4",
+        "install_client_port": 54321,
+        "local_address": "192.0.2.2",
+        "server_port": 22,
+    }
+    table_comment = (
+        f"owner={run_id};schema={sysdig_suite.EGRESS_ISOLATION_SCHEMA}"
+    )
+    ruleset = {
+        "nftables": [
+            {"metainfo": {"json_schema_version": 1}},
+            {
+                "table": {
+                    "family": "inet",
+                    "name": sysdig_suite.EGRESS_TABLE_NAME,
+                    "comment": table_comment,
+                }
+            },
+            {
+                "counter": {
+                    "family": "inet",
+                    "table": sysdig_suite.EGRESS_TABLE_NAME,
+                    "name": "blocked_ipv4",
+                    "comment": "blocked ipv4 egress",
+                }
+            },
+            {
+                "counter": {
+                    "family": "inet",
+                    "table": sysdig_suite.EGRESS_TABLE_NAME,
+                    "name": "blocked_ipv6",
+                    "comment": "blocked ipv6 egress",
+                }
+            },
+            {
+                "chain": {
+                    "family": "inet",
+                    "table": sysdig_suite.EGRESS_TABLE_NAME,
+                    "name": "output",
+                    "type": "filter",
+                    "hook": "output",
+                    "prio": -150,
+                    "policy": "drop",
+                    "comment": "NoDrop formal benchmark fail-closed egress",
+                }
+            },
+            {
+                "rule": {
+                    "family": "inet",
+                    "table": sysdig_suite.EGRESS_TABLE_NAME,
+                    "chain": "output",
+                    "comment": "allow-loopback",
+                    "expr": [
+                        {
+                            "match": {
+                                "op": "==",
+                                "left": {"meta": {"key": "oifname"}},
+                                "right": "lo",
+                            }
+                        },
+                        {"counter": None},
+                        {"accept": None},
+                    ],
+                }
+            },
+            {
+                "rule": {
+                    "family": "inet",
+                    "table": sysdig_suite.EGRESS_TABLE_NAME,
+                    "chain": "output",
+                    "comment": "allow-ssh-peer-ipv4",
+                    "expr": [
+                        {"match": {"left": {"meta": {"key": "nfproto"}}, "right": "ipv4"}},
+                        {"match": {"left": {"payload": {"protocol": "ip", "field": "saddr"}}, "right": ssh["local_address"]}},
+                        {"match": {"left": {"payload": {"protocol": "ip", "field": "daddr"}}, "right": ssh["peer_address"]}},
+                        {"match": {"left": {"payload": {"protocol": "tcp", "field": "sport"}}, "right": 22}},
+                        {"match": {"left": {"ct": {"key": "state"}}, "right": {"set": ["established", "related"]}}},
+                        {"counter": None},
+                        {"accept": None},
+                    ],
+                }
+            },
+            {
+                "rule": {
+                    "family": "inet",
+                    "table": sysdig_suite.EGRESS_TABLE_NAME,
+                    "chain": "output",
+                    "comment": "reject-other-ipv4",
+                    "expr": [
+                        {"match": {"left": {"meta": {"key": "nfproto"}}, "right": "ipv4"}},
+                        {"counter": {"name": "blocked_ipv4"}},
+                        {"reject": {"type": "icmp", "expr": "admin-prohibited"}},
+                    ],
+                }
+            },
+            {
+                "rule": {
+                    "family": "inet",
+                    "table": sysdig_suite.EGRESS_TABLE_NAME,
+                    "chain": "output",
+                    "comment": "reject-other-ipv6",
+                    "expr": [
+                        {"match": {"left": {"meta": {"key": "nfproto"}}, "right": "ipv6"}},
+                        {"counter": {"name": "blocked_ipv6"}},
+                        {"reject": {"type": "icmpv6", "expr": "admin-prohibited"}},
+                    ],
+                }
+            },
+        ]
+    }
+    evidence: dict[str, object] = {
+        "schema": sysdig_suite.EGRESS_ISOLATION_SCHEMA,
+        "status": "active",
+        "required": True,
+        "owner_run_id": run_id,
+        "vm": "nodrop-compare-68",
+        "snapshot": "clean",
+        "installed_at": "2026-07-15T00:00:01+00:00",
+        "nft_version": "nftables v1.0.9 (fixture)",
+        "guest_marker": {
+            "path": "/run/nodrop-bpf-lab-guest",
+            "sha256": "e" * 64,
+            "uid": 0,
+            "mode": "0644",
+        },
+        "table": {
+            "family": "inet",
+            "name": sysdig_suite.EGRESS_TABLE_NAME,
+            "chain": "output",
+            "hook": "output",
+            "priority": -150,
+            "policy": "drop",
+            "owner_comment": table_comment,
+            "blocked_counters": {
+                "ipv4": "blocked_ipv4",
+                "ipv6": "blocked_ipv6",
+            },
+        },
+        "ssh": ssh,
+        "contract": {
+            "allowed": ["loopback", "authenticated-ssh-peer-established"],
+            "established_scope": "exact-ssh-peer-only",
+            "rejected": ["all-other-ipv4", "all-other-ipv6"],
+            "probe": "per-family-named-counter-delta/v1",
+            "restore": "host-clean-snapshot",
+            "removal": "clean-snapshot-revert-only",
+        },
+        "ruleset": {
+            "stateless_sha256": validator.canonical_sha256(ruleset),
+            "stateless": ruleset,
+        },
+        "blocked_probes": {
+            "ipv4": {
+                "status": "blocked-counter-confirmed",
+                "destination": "198.51.100.1",
+                "port": 9,
+                "interface_index": 0,
+                "counter": "blocked_ipv4",
+                "before_packets": 0,
+                "after_packets": 1,
+                "delta_packets": 1,
+                "send_result": "socket-error-1",
+            },
+            "ipv6": {
+                "status": "blocked-counter-confirmed",
+                "destination": "ff02::1",
+                "port": 9,
+                "interface_index": 2,
+                "counter": "blocked_ipv6",
+                "before_packets": 0,
+                "after_packets": 1,
+                "delta_packets": 1,
+                "send_result": "socket-error-1",
+            },
+        },
+    }
+    sysdig_suite.validate_guest_egress_isolation_evidence(evidence)
+    return evidence
+
+
+def write_sysdig_formal_fixture(
+    root: Path,
+) -> tuple[Path, Path, Path, dict[str, object]]:
+    result = root / "result"
+    result.mkdir()
+    (result / "cases").mkdir()
+    provision_path = write_sysdig_provision_bundle(root / "provision")
+    provision = json.loads(provision_path.read_text(encoding="utf-8"))
+    (result / "sysdig-provision.json").write_bytes(provision_path.read_bytes())
+    provision_sha = file_sha256(result / "sysdig-provision.json")
+    environment = sysdig_formal_environment()
+    noise = sysdig_guest_noise_evidence()
+    write_json(result / "guest-noise-control.json", noise)
+    settle = suite_filesystem_settle_evidence()
+    write_json(result / "suite-filesystem-settle.json", settle)
+    egress = sysdig_egress_isolation_evidence()
+    write_json(result / "guest-egress-isolation.json", egress)
+    orders = {
+        workload: sysdig_suite.balanced_mode_orders(
+            validator.SYSDIG_MODES,
+            validator.SYSDIG_REPEATS,
+            validator.SYSDIG_SEED,
+            salt=f"sysdig:{workload}",
+        )
+        for workload in validator.SYSDIG_WORKLOADS
+    }
+    configuration = {
+        "modes": list(validator.SYSDIG_MODES),
+        "workloads": list(validator.SYSDIG_WORKLOADS),
+        "repeats": validator.SYSDIG_REPEATS,
+        "seed": validator.SYSDIG_SEED,
+        "case_retries": 0,
+        "warmups_per_workload_mode": 1,
+        "snaplen": validator.SYSDIG_SNAPLEN,
+        "capture_scope": validator.SYSDIG_COMPARABILITY,
+        "native_capture_formats": {
+            "nodrop-global": "formatted-text-buf",
+            "sysdig-kmod": "binary-scap",
+            "sysdig-modern-bpf": "binary-scap",
+            "bytes_comparable_as_encoding_efficiency": False,
+        },
+        "mode_orders": orders,
+        "oracle_threads": 4,
+        "oracle_events_per_thread": 10_000,
+        "workload_sec": 6,
+        "pwrite_workers": 4,
+        "pwrite_block_size": 4096,
+        "pwrite_block_count": 1,
+        "nginx_wrk_threads": 4,
+        "nginx_wrk_connections": 200,
+        "nginx_worker_processes": 4,
+        "redis_clients": 100,
+        "redis_transport": "per-case-unix-socket",
+        "redis_requests_per_operation": 300_000,
+        "minimum_free_gib_requested": 14,
+        "minimum_free_gib_effective_pre_reserve": 14.0,
+        "raw_capacity_contract": {
+            "case_capture_gib": 8,
+            "case_auxiliary_gib": 1,
+            "cleanup_reserve_gib": 5,
+            "pre_reserve_free_gib": 14.0,
+            "active_free_gib": 9.0,
+        },
+        "guest_noise_control": {
+            "required": True,
+            "restore_mode": "host-clean-snapshot",
+            "runtime_mask": True,
+            "quiesce_service_units": ["systemd-timesyncd.service"],
+            "quiesce_service_states": {
+                "systemd-timesyncd.service": (
+                    validator.sysdig_noise_fingerprint_state(
+                        noise["before"]["quiesce_service_units"][0]
+                    )
+                )
+            },
+        },
+        "guest_egress_isolation": (
+            sysdig_suite.guest_egress_fingerprint_identity(egress)
+        ),
+        "benchmark_contract_sha256": "7" * 64,
+    }
+    guest_environment = {
+        "kernel": "6.8.0-124-generic",
+        "machine": "x86_64",
+        "cpu_model": "fixture",
+        "logical_cpus": 4,
+        "affinity_cpus": [0, 1, 2, 3],
+        "mem_total_kib": 8_000_000,
+        "governors": {"policy0": "performance"},
+        "storage": {"filesystems": [{"fstype": "ext4"}]},
+        "toolchain": {"cc": "cc", "cmake": "cmake", "python": "python"},
+        "vm": "nodrop-compare-68",
+        "host": environment,
+        "cgroup_v2": {"available": True},
+    }
+    fingerprint_payload = {
+        "schema": validator.SYSDIG_MANIFEST_SCHEMA,
+        "source_commit": "f" * 40,
+        "environment": guest_environment,
+        "configuration": configuration,
+        "sysdig_binary_sha256": provision["binary"]["sha256"],
+        "sysdig_kmod_sha256": provision["kmod"]["sha256"],
+        "sysdig_provision": validator.sysdig_provision_fingerprint_identity(
+            provision, provision_sha
+        ),
+    }
+    fingerprint = validator.canonical_sha256(fingerprint_payload)
+    rows: list[dict[str, object]] = []
+    oracle_rows: list[dict[str, object]] = []
+    artifacts: list[dict[str, object]] = []
+    raw_removals: list[dict[str, object]] = []
+
+    def record(path: Path, role: str, retained: str = "yes") -> dict[str, object]:
+        entry = {
+            "role": role,
+            "path": path.relative_to(result).as_posix(),
+            "bytes": path.stat().st_size,
+            "sha256": file_sha256(path),
+            "retained": retained,
+        }
+        artifacts.append(entry)
+        return entry
+
+    record(result / "sysdig-provision.json", "sysdig-provision")
+    record(result / "guest-egress-isolation.json", "guest-egress-isolation")
+    schedules = [("warmup", 0)] + [
+        ("measured", index) for index in range(1, validator.SYSDIG_REPEATS + 1)
+    ]
+    for workload in validator.SYSDIG_WORKLOADS:
+        for phase, run_idx in schedules:
+            order = orders[workload][0 if phase == "warmup" else run_idx - 1]
+            for position, mode in enumerate(order, start=1):
+                case_name = f"{phase}-{run_idx:02d}-{position:02d}-{workload}-{mode}"
+                case = result / "cases" / case_name
+                case.mkdir()
+                for name in (
+                    "workload.command.txt",
+                    "workload.stdout.log",
+                    "workload.stderr.log",
+                    "dmesg.delta.log",
+                ):
+                    (case / name).write_text("fixture\n", encoding="utf-8")
+                write_json(case / "bpf.before.json", {})
+                write_json(case / "bpf.after.json", {})
+                case_settle = copy.deepcopy(settle)
+                case_settle["schema"] = "nodrop.benchmark.filesystem-settle/v1"
+                case_settle["scope"] = "case"
+                case_settle["required_consecutive_samples"] = 2
+                case_settle["timeout_sec"] = 30.0
+                case_settle["final"]["consecutive_quiet_samples"] = 2
+                write_json(case / "filesystem-settle.json", case_settle)
+                record(case / "filesystem-settle.json", "filesystem-settle")
+                if workload == "nginx_wrk_6s":
+                    worker = {
+                        "user": "kmoddebug",
+                        "group": "kmoddebug",
+                        "uid": 1000,
+                        "gid": 1000,
+                        "authentication": (
+                            "sudo-caller-matches-repository-and-bundle-owner"
+                        ),
+                    }
+                    prefix = case / "nginx-prefix"
+                    runtime_directories = []
+                    for relative in validator.SYSDIG_NGINX_RUNTIME_DIRECTORIES:
+                        path = case / relative
+                        path.mkdir(parents=True, exist_ok=True)
+                        path.chmod(0o755)
+                        runtime_directories.append(
+                            {
+                                "path": relative,
+                                "mode": "0755",
+                                "uid": worker["uid"],
+                                "gid": worker["gid"],
+                            }
+                        )
+                    source_document = (
+                        provision_path.parent / "workloads/nginx-html/test.html"
+                    )
+                    document = prefix / "html/test.html"
+                    document.write_bytes(source_document.read_bytes())
+                    document.chmod(0o644)
+                    document_sha = file_sha256(document)
+                    config = case / "nginx.conf"
+                    config.write_text(
+                        f"user {worker['user']} {worker['group']};\n"
+                        "worker_processes 4;\n"
+                        f"pid {case / 'nginx.pid'};\n"
+                        f"error_log {case / 'nginx.error.log'} notice;\n"
+                        "events { worker_connections 1024; }\n"
+                        "http {\n"
+                        "  access_log off;\n"
+                        "  server {\n"
+                        "    listen 127.0.0.1:8089;\n"
+                        "    location / {\n"
+                        f"      root {prefix / 'html'};\n"
+                        "    }\n"
+                        "  }\n"
+                        "}\n",
+                        encoding="utf-8",
+                    )
+                    config.chmod(0o644)
+                    (case / "nginx.command.txt").write_text(
+                        "/guest/run/sysdig-artifacts/workloads/nginx "
+                        f"-p {prefix}/ -c {config} "
+                        "-g 'daemon off; master_process on;'\n",
+                        encoding="utf-8",
+                    )
+                    (case / "workload.command.txt").write_text(
+                        "/guest/run/sysdig-artifacts/workloads/wrk --latency "
+                        "-s /guest/source/scripts/tests/wrk_latency.lua "
+                        "-t 4 -c 200 -d 6s "
+                        "http://127.0.0.1:8089/test.html\n",
+                        encoding="utf-8",
+                    )
+                    (case / "workload.stdout.log").write_text(
+                        "Requests/sec: 1000.00\n"
+                        "Non-2xx or 3xx responses: 0\n"
+                        "Socket errors: connect 0, read 0, write 0, timeout 0\n"
+                        "nodrop_latency_p50_us=100.000\n"
+                        "nodrop_latency_p95_us=200.000\n"
+                        "nodrop_latency_p99_us=300.000\n",
+                        encoding="utf-8",
+                    )
+                    (case / "workload.stderr.log").write_text("", encoding="utf-8")
+                    proof = {
+                        "schema": validator.SYSDIG_NGINX_DOCUMENT_PROOF_SCHEMA,
+                        "status": "verified",
+                        "error": "",
+                        "source": {
+                            "path": "workloads/nginx-html/test.html",
+                            "bytes": provision["workloads"]["nginx_html"]["bytes"],
+                            "sha256": provision["workloads"]["nginx_html"]["sha256"],
+                        },
+                        "worker": worker,
+                        "runtime_directories": runtime_directories,
+                        "document_root": next(
+                            item
+                            for item in runtime_directories
+                            if item["path"] == "nginx-prefix/html"
+                        ),
+                        "document": {
+                            "path": "nginx-prefix/html/test.html",
+                            "mode": "0644",
+                            "uid": worker["uid"],
+                            "gid": worker["gid"],
+                            "bytes": document.stat().st_size,
+                            "sha256": document_sha,
+                        },
+                        "http_probe": {
+                            "url": "http://127.0.0.1:8089/test.html",
+                            "attempts": 1,
+                            "status_code": 200,
+                            "body_bytes": document.stat().st_size,
+                            "body_sha256": document_sha,
+                        },
+                    }
+                    write_json(case / "nginx.document-root.json", proof)
+                    record(document, "nginx-document-root")
+                    record(config, "nginx-config")
+                    record(case / "nginx.document-root.json", "nginx-document-proof")
+                    record(case / "workload.stdout.log", "nginx-wrk-stdout")
+                    record(case / "workload.stderr.log", "nginx-wrk-stderr")
+                row: dict[str, object] = {
+                    column: "" for column in validator.SYSDIG_RAW_COLUMNS
+                }
+                row.update(
+                    {
+                        "run_ts": "2026-07-15T00:00:00+00:00",
+                        "phase": phase,
+                        "suite": "sysdig-comparison",
+                        "workload": workload,
+                        "mode": mode,
+                        "run_idx": run_idx,
+                        "attempt": 1,
+                        "order_position": position,
+                        "status": "ok",
+                        "conclusion": "valid",
+                        "comparability": validator.SYSDIG_COMPARABILITY,
+                        "throughput_metric": "operations_per_sec",
+                        "throughput_value": 1000.0,
+                        "cgroup_status": "available",
+                        "dmesg_bad_count": 0,
+                        "cleanup_status": "ok",
+                        "module_loaded_after": 0,
+                        "case_dir": f"cases/{case_name}",
+                    }
+                )
+                if workload == "nginx_wrk_6s":
+                    row.update(
+                        {
+                            "throughput_metric": "requests_per_sec",
+                            "latency_method": "wrk-histogram-lua",
+                            "latency_p50_us": 100.0,
+                            "latency_p95_us": 200.0,
+                            "latency_p99_us": 300.0,
+                        }
+                    )
+                elif workload in ("redis_get_300k", "redis_set_300k"):
+                    row.update(
+                        {
+                            "latency_method": "fixture",
+                            "latency_p50_us": 100.0,
+                            "latency_p95_us": 200.0,
+                            "latency_p99_us": 300.0,
+                        }
+                    )
+                for metric in validator.SYSDIG_CGROUP_METRICS:
+                    row[metric] = 1
+                capture_entry: dict[str, object] | None = None
+                capture_sha = ""
+                if mode == "nodrop-global":
+                    (case / "raw").mkdir()
+                    capture = case / "raw" / "fixture.buf"
+                    capture.write_bytes(b"one\ntwo\nthree\n")
+                    capture_entry = record(
+                        capture, "nodrop-raw", "removed-after-case-verification"
+                    )
+                    command = (
+                        "/guest/source/build-vm/nodrop_bpf_ctl start "
+                        "--mode global --uid all --data-snaplen 80 "
+                        f"--ring-size-mb 8 --state-file {case / 'nodrop_bpf.state'} "
+                        f"--stats-file {case / 'nodrop_bpf.stats.env'} "
+                        f"--log-file {case / 'collector.log'} "
+                        "--output-dir /tmp/nodrop "
+                        "--nodrop-bin /guest/source/build-vm/nodrop\n"
+                    )
+                    (case / "collector.command.txt").write_text(command, encoding="utf-8")
+                    for name in (
+                        "insmod.stdout.log",
+                        "insmod.stderr.log",
+                        "collector.start.stdout.log",
+                        "collector.start.stderr.log",
+                        "collector.stop.stdout.log",
+                        "collector.stop.stderr.log",
+                        "collector.completion.env",
+                    ):
+                        (case / name).write_text("fixture\n", encoding="utf-8")
+                    (case / "collector.stop.01.stdout.log").write_text(
+                        "", encoding="utf-8"
+                    )
+                    (case / "collector.stop.01.stderr.log").write_text(
+                        "", encoding="utf-8"
+                    )
+                    record(
+                        case / "collector.stop.01.stderr.log",
+                        "nodrop-stop-stderr",
+                    )
+                    collector_lines = [*validator.SYSDIG_NODROP_DRAIN_PHASES]
+                    (case / "collector.log").write_text(
+                        "\n".join(collector_lines) + "\n", encoding="utf-8"
+                    )
+                    record(case / "collector.log", "nodrop-collector-log")
+                    run_id = hashlib.sha256(case_name.encode()).hexdigest()[:32]
+                    state_before_stop = {
+                        "collector_pid": 5000,
+                        "collector_start_ticks": 7000,
+                        "run_id": run_id,
+                        "mode": 2,
+                        "target_pid": 0,
+                        "target_uid": 2**32 - 1,
+                        "ring_size_mb": 8,
+                        "target_comm": "",
+                        "stats_file": case / "nodrop_bpf.stats.env",
+                        "log_file": case / "collector.log",
+                        "completion_receipt": (
+                            f"/tmp/nodrop_bpf/collector-{run_id}.completion.env"
+                        ),
+                        "bpffs_dir": "/sys/fs/bpf/nodrop_bpf",
+                        "nodrop_bin": "/guest/source/build-vm/nodrop",
+                        "output_dir": "/tmp/nodrop",
+                        "lua_path": "",
+                    }
+                    (case / "state.before-stop.env").write_text(
+                        "".join(
+                            f"{key}={value}\n"
+                            for key, value in state_before_stop.items()
+                        ),
+                        encoding="utf-8",
+                    )
+                    record(
+                        case / "state.before-stop.env",
+                        "nodrop-state-before-stop",
+                    )
+                    completion = {
+                        "schema": validator.SYSDIG_NODROP_COMPLETION_SCHEMA,
+                        "run_id": run_id,
+                        "status": "success",
+                        "ebpf_seen": 3,
+                        "ebpf_emitted": 3,
+                        "ebpf_dropped": 0,
+                        "ebpf_skipped": 0,
+                        "ebpf_filtered": 0,
+                        "ebpf_attach_fail": 0,
+                        "threadlet_seen": 3,
+                        "threadlet_emitted": 3,
+                        "threadlet_dropped": 0,
+                        "threadlet_skipped": 0,
+                        "threadlet_filtered": 0,
+                        "threadlet_flush_stop": 1,
+                        "threadlet_active_threads": 0,
+                        "threadlet_invariant_violation": 0,
+                        "enabled": 0,
+                        "runtime_state": 0,
+                        "nodrop_bpf_gate": 0,
+                        "active_threads": 0,
+                    }
+                    (case / "collector.completion.env").write_text(
+                        "".join(f"{key}={value}\n" for key, value in completion.items()),
+                        encoding="utf-8",
+                    )
+                    record(
+                        case / "collector.completion.env",
+                        "nodrop-completion-receipt",
+                    )
+                    stop_liveness = {
+                        "schema": validator.SYSDIG_NODROP_STOP_LIVENESS_SCHEMA,
+                        "status": "ok",
+                        "collector_log": "collector.log",
+                        "stop_attempts": 1,
+                        "outer_stop_pending_logs": [],
+                        "armed_wait_lines": 0,
+                        "stop_pending_lines": 0,
+                        "phase_markers": {
+                            marker: 1
+                            for marker in validator.SYSDIG_NODROP_DRAIN_PHASES
+                        },
+                        "stop_recording_retry_errors": [],
+                        "collector_log_lines": len(collector_lines),
+                    }
+                    write_json(case / "nodrop.stop-liveness.json", stop_liveness)
+                    record(
+                        case / "nodrop.stop-liveness.json",
+                        "nodrop-stop-liveness",
+                    )
+                    write_json(case / "status.ready.json", {})
+                    write_json(case / "status.before-stop.json", {})
+                    row.update(
+                        {
+                            "capture_seen": 3,
+                            "capture_success": 3,
+                            "capture_drops": 0,
+                            "capture_success_ratio": 1.0,
+                            "ebpf_seen": 3,
+                            "ebpf_emitted": 3,
+                            "ebpf_dropped": 0,
+                            "threadlet_seen": 3,
+                            "threadlet_emitted": 3,
+                            "threadlet_dropped": 0,
+                            "dropped_ring_full": 0,
+                            "dropped_not_ready": 0,
+                            "drop_build_fail": 0,
+                            "drop_submit_enospc": 0,
+                            "drop_submit_not_ready": 0,
+                            "drop_output_full": 0,
+                            "skipped": 0,
+                            "skip_tail_call_miss": 0,
+                            "skip_filler_internal": 0,
+                            "filtered": 0,
+                            "attach_fail": 0,
+                            "invariant_violation": 0,
+                            "capture_bytes": capture.stat().st_size,
+                            "capture_events": 3,
+                        }
+                    )
+                    verification = {
+                        "fsync": [
+                            {
+                                "path": capture.name,
+                                "capture": "fsync-ok",
+                                "parent": "fsync-ok",
+                            }
+                        ],
+                        "first": [
+                            {
+                                "path": capture.name,
+                                "bytes": capture.stat().st_size,
+                                "sha256": file_sha256(capture),
+                            }
+                        ],
+                        "second": [
+                            {
+                                "path": capture.name,
+                                "bytes": capture.stat().st_size,
+                                "sha256": file_sha256(capture),
+                            }
+                        ],
+                        "line_counts": [3],
+                    }
+                elif mode.startswith("sysdig-"):
+                    capture = case / "capture.scap"
+                    capture.write_bytes(b"fixture-scap\n")
+                    capture_entry = record(
+                        capture, "sysdig-scap", "removed-after-case-verification"
+                    )
+                    modern = "--modern-bpf " if mode == "sysdig-modern-bpf" else ""
+                    (case / "collector.command.txt").write_text(
+                        f"/guest/run/sysdig-artifacts/sysdig {modern}-v -s 80 -w {capture}\n",
+                        encoding="utf-8",
+                    )
+                    (case / "collector.stdout.log").write_text("Events captured: 3\n", encoding="utf-8")
+                    (case / "collector.stderr.log").write_text("Events dropped: 1\n", encoding="utf-8")
+                    if mode == "sysdig-kmod":
+                        (case / "sysdig.insmod.stdout.log").write_text("fixture\n", encoding="utf-8")
+                        (case / "sysdig.insmod.stderr.log").write_text("fixture\n", encoding="utf-8")
+                    row.update(
+                        {
+                            "capture_seen": 4,
+                            "capture_success": 3,
+                            "capture_drops": 1,
+                            "capture_success_ratio": "",
+                            "capture_bytes": capture.stat().st_size,
+                            "capture_events": 3,
+                        }
+                    )
+                    verification = {
+                        "fsync": [
+                            {
+                                "path": capture.name,
+                                "capture": "fsync-ok",
+                                "parent": "fsync-ok",
+                            }
+                        ],
+                        "first": [
+                            {
+                                "path": capture.name,
+                                "bytes": capture.stat().st_size,
+                                "sha256": file_sha256(capture),
+                            }
+                        ],
+                        "second": [
+                            {
+                                "path": capture.name,
+                                "bytes": capture.stat().st_size,
+                                "sha256": file_sha256(capture),
+                            }
+                        ],
+                        "offline_inspections": [
+                            {
+                                "pass": 1,
+                                "read_mode": "stream-count-full-eof",
+                                "returncode": 0,
+                                "stdout_bytes": 3,
+                                "stdout_sha256": "1" * 64,
+                                "stderr_sha256": "2" * 64,
+                                "event_count": 3,
+                            },
+                            {
+                                "pass": 2,
+                                "read_mode": "stream-count-full-eof",
+                                "returncode": 0,
+                                "stdout_bytes": 3,
+                                "stdout_sha256": "1" * 64,
+                                "stderr_sha256": "2" * 64,
+                                "event_count": 3,
+                            },
+                        ],
+                        "event_count": 3,
+                    }
+                else:
+                    verification = None
+                if verification is not None:
+                    write_json(case / "capture.verification.json", verification)
+                    record(case / "capture.verification.json", "capture-verification")
+                    assert capture_entry is not None
+                    capture_sha = hashlib.sha256(
+                        str(capture_entry["sha256"]).encode("ascii")
+                    ).hexdigest()
+                    verification_relative = (
+                        case / "capture.verification.json"
+                    ).relative_to(result).as_posix()
+                    raw_removals.append(
+                        {
+                            "path": capture_entry["path"],
+                            "bytes": capture_entry["bytes"],
+                            "sha256": capture_entry["sha256"],
+                            "status": "removed-after-case-verification",
+                            "verification": verification_relative,
+                        }
+                    )
+                    capture.unlink()
+                if workload == "common_event_oracle":
+                    oracle: dict[str, object] = {
+                        "phase": phase,
+                        "mode": mode,
+                        "run_idx": run_idx,
+                        "attempt": 1,
+                        "status": "ok",
+                        "error": "",
+                        "expected": validator.SYSDIG_ORACLE_EVENTS,
+                        "case_dir": f"cases/{case_name}",
+                        "canonical_sha256": hashlib.sha256(
+                            f"canonical-{phase}-{run_idx}-{mode}".encode()
+                        ).hexdigest(),
+                    }
+                    row["oracle_expected"] = validator.SYSDIG_ORACLE_EVENTS
+                    if mode == "baseline":
+                        oracle.update(
+                            {
+                                "observed": "",
+                                "matched": "",
+                                "duplicates": "",
+                                "missing": "",
+                                "unexpected": "",
+                                "success_ratio": "",
+                                "self_reported_drops": "",
+                                "capture_sha256": "",
+                            }
+                        )
+                    else:
+                        matched = (
+                            validator.SYSDIG_ORACLE_EVENTS
+                            if mode == "nodrop-global"
+                            else validator.SYSDIG_ORACLE_EVENTS - 1
+                        )
+                        missing = validator.SYSDIG_ORACLE_EVENTS - matched
+                        ratio = matched / validator.SYSDIG_ORACLE_EVENTS
+                        drops = 0 if mode == "nodrop-global" else 1
+                        oracle.update(
+                            {
+                                "observed": matched,
+                                "matched": matched,
+                                "duplicates": 0,
+                                "missing": missing,
+                                "unexpected": 0,
+                                "success_ratio": ratio,
+                                "self_reported_drops": drops,
+                                "capture_sha256": capture_sha,
+                            }
+                        )
+                        row.update(
+                            {
+                                "oracle_observed": matched,
+                                "oracle_matched": matched,
+                                "oracle_duplicates": 0,
+                                "oracle_missing": missing,
+                                "oracle_unexpected": 0,
+                                "oracle_success_ratio": ratio,
+                            }
+                        )
+                    oracle_rows.append(oracle)
+                rows.append(row)
+
+    row_by_key = {
+        (str(row["phase"]), int(row["run_idx"]), str(row["workload"]), str(row["mode"])): row
+        for row in rows
+    }
+    ordered_rows: list[dict[str, object]] = []
+    for workload in validator.SYSDIG_WORKLOADS:
+        for mode in orders[workload][0]:
+            ordered_rows.append(row_by_key[("warmup", 0, workload, mode)])
+    workload_orders = sysdig_suite.balanced_mode_orders(
+        validator.SYSDIG_WORKLOADS,
+        validator.SYSDIG_REPEATS,
+        validator.SYSDIG_SEED,
+        salt="workloads",
+    )
+    for run_idx, workload_order in enumerate(workload_orders, start=1):
+        for workload in workload_order:
+            for mode in orders[workload][run_idx - 1]:
+                ordered_rows.append(
+                    row_by_key[("measured", run_idx, workload, mode)]
+                )
+    rows = ordered_rows
+    summary = sysdig_suite.build_summary(rows, validator.SYSDIG_REPEATS, False)
+    comparisons = sysdig_suite.build_comparisons(summary)
+    sysdig_suite.write_tsv(result / "raw_runs.tsv", validator.SYSDIG_RAW_COLUMNS, rows)
+    sysdig_suite.write_tsv(
+        result / "summary.tsv", validator.SYSDIG_SUMMARY_COLUMNS, summary
+    )
+    sysdig_suite.write_tsv(
+        result / "comparisons.tsv", validator.SYSDIG_COMPARISON_COLUMNS, comparisons
+    )
+    sysdig_suite.write_tsv(
+        result / "invariant_violations.tsv", validator.SYSDIG_VIOLATION_COLUMNS, []
+    )
+    sysdig_suite.write_tsv(
+        result / "common_event_oracle.tsv", validator.SYSDIG_ORACLE_COLUMNS, oracle_rows
+    )
+    write_json(
+        result / "artifact_manifest.json",
+        {
+            "schema": validator.SYSDIG_ARTIFACT_MANIFEST_SCHEMA,
+            "suite": "sysdig-comparison",
+            "files": artifacts,
+            "raw_removals": raw_removals,
+        },
+    )
+    manifest = {
+        "schema": validator.SYSDIG_MANIFEST_SCHEMA,
+        "suite": "sysdig-comparison",
+        "status": "completed",
+        "conclusion": "conclusive",
+        "created_at": "2026-07-15T00:00:00+00:00",
+        "completed_at": "2026-07-15T01:00:00+00:00",
+        "source_commit": "f" * 40,
+        "source_dirty": False,
+        "source_clean": True,
+        "source_snapshot_sha256": "b" * 64,
+        "repository": {
+            "path": "/fixture",
+            "commit": "f" * 40,
+            "dirty": False,
+            "snapshot_sha256": "b" * 64,
+        },
+        "environment_fingerprint": fingerprint,
+        "environment_fingerprint_payload": fingerprint_payload,
+        "kernel": "6.8.0-124-generic",
+        "machine": "x86_64",
+        "vm_name": "nodrop-compare-68",
+        "smoke": False,
+        "repeats": validator.SYSDIG_REPEATS,
+        "seed": validator.SYSDIG_SEED,
+        "case_retries": 0,
+        "modes": list(validator.SYSDIG_MODES),
+        "workloads": list(validator.SYSDIG_WORKLOADS),
+        "orders": orders,
+        "snaplen": validator.SYSDIG_SNAPLEN,
+        "capture_scope": validator.SYSDIG_COMPARABILITY,
+        "sysdig_artifacts": provision,
+        "sysdig_provision": {
+            "evidence": "sysdig-provision.json",
+            "sha256": provision_sha,
+            "schema": validator.SYSDIG_PROVISION_SCHEMA,
+            "version": validator.SYSDIG_VERSION,
+            "source_commit": validator.SYSDIG_COMMIT,
+        },
+        "cgroup_v2": {"available": True},
+        "host_environment": environment,
+        "environment": guest_environment,
+        "configuration": configuration,
+        "guest_noise_control": sysdig_noise_summary(noise),
+        "guest_egress_isolation": {
+            "evidence": "guest-egress-isolation.json",
+            "sha256": json_sha256(egress),
+            "identity": sysdig_suite.guest_egress_fingerprint_identity(egress),
+        },
+        "suite_filesystem_settle": {
+            "evidence": "suite-filesystem-settle.json",
+            "sha256": json_sha256(settle),
+            "status": "settled",
+        },
+        "initial_module_loaded": False,
+        "initial_bpf_inventory": {},
+        "evidence_class": "formal",
+        "cleanup_errors": [],
+        "final_module_loaded": False,
+        "cleanup_reserve": {
+            "required": True,
+            "path": ".cleanup-reserve",
+            "bytes": 5 * 1024**3,
+            "active": False,
+            "events": [
+                {
+                    "action": "allocated",
+                    "status": "active",
+                    "bytes": 5 * 1024**3,
+                },
+                {
+                    "action": "released",
+                    "status": "removed",
+                    "bytes": 5 * 1024**3,
+                    "reason": "suite-finalization",
+                },
+            ],
+        },
+        "raw_capture_cleanup": {
+            "status": "removed-after-case-verification",
+            "files": len(raw_removals),
+            "bytes": sum(int(item["bytes"]) for item in raw_removals),
+        },
+        "runtime_evidence_disposition": "provisional-awaiting-host-revert",
+        "accepted_baseline_eligible": True,
+    }
+    write_json(result / "manifest.json", manifest)
+    evidence = root / "evidence"
+    write_sysdig_host_evidence(evidence, environment, manifest, noise, egress)
+    return result, provision_path, evidence, manifest
 
 
 class LuaBenchmarkVmRunnerTests(unittest.TestCase):
@@ -2841,6 +4490,11 @@ set -e
             source,
         )
         self.assertIn("start_virsh_console", source)
+        self.assertIn('VIRSH_CONSOLE_PTY_BIN="$(command -v script)"', source)
+        self.assertIn('env SHELL="${BASH}"', source)
+        self.assertIn('"${VIRSH_CONSOLE_PTY_BIN}" --quiet --return --flush', source)
+        self.assertIn('--command "exec ${console_command}" /dev/null', source)
+        self.assertIn('2>>"${LOG_DIR}/serial-console-wrapper.log"', source)
         self.assertIn("virsh_phase=%q timeout_sec=%q result=%q command=", source)
 
         start = source.index("\nvalidate_virsh_timeout()\n") + 1
@@ -2870,6 +4524,108 @@ check_timeout 1.5 2
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_virsh_console_uses_pty_and_keeps_wrapper_output_out_of_serial_log(
+        self,
+    ) -> None:
+        source = (ROOT / "scripts/lab/run-vm.sh").read_text(encoding="utf-8")
+        validate_start = source.index("\nvalidate_virsh_timeout()\n") + 1
+        validate_end = source.index("\nlog_virsh_result()\n", validate_start)
+        log_start = validate_end + 1
+        log_end = source.index("\nrun_virsh_with_timeout()\n", log_start)
+        console_start = source.index("\nstart_virsh_console()\n") + 1
+        console_end = source.index("\nstop_managed_command()\n", console_start)
+        stop_start = source.index("\nstop_serial_console()\n") + 1
+        stop_end = source.index("\non_signal()\n", stop_start)
+        functions = "\n".join(
+            (
+                source[validate_start:validate_end],
+                source[log_start:log_end],
+                source[console_start:console_end],
+                source[stop_start:stop_end],
+            )
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log_dir = root / "logs"
+            tool_dir = root / "fake tools"
+            log_dir.mkdir()
+            tool_dir.mkdir()
+            fake_virsh = tool_dir / "virsh fixture"
+            fake_virsh.write_text(
+                """#!/usr/bin/env bash
+set -euo pipefail
+[[ "$#" -eq 3 ]]
+[[ "$1" == "console" ]]
+[[ "$2" == "fixture vm" ]]
+[[ "$3" == "--force" ]]
+if [[ ! -t 0 || ! -t 1 || ! -t 2 ]]; then
+    printf 'NO_CONTROLLING_TTY\\n' >&2
+    exit 41
+fi
+printf 'SERIAL_PTY_OK\\n'
+trap 'exit 0' HUP INT TERM
+while :; do
+    sleep 1
+done
+""",
+                encoding="utf-8",
+            )
+            fake_virsh.chmod(0o755)
+            environment = os.environ.copy()
+            environment.update(
+                {
+                    "HARNESS_FAKE_VIRSH": str(fake_virsh),
+                    "HARNESS_LOG_DIR": str(log_dir),
+                }
+            )
+            script = (
+                "set -uo pipefail\n"
+                + functions
+                + r'''
+LOG_DIR="${HARNESS_LOG_DIR}"
+VM="fixture vm"
+VM_TIMEOUT=2
+VIRSH_CONSOLE_TIMEOUT_MAX_SEC=86400
+VIRSH_BASE=("${HARNESS_FAKE_VIRSH}")
+VIRSH_CONSOLE_PTY_BIN="$(command -v script)"
+serial_pid=""
+serial_launching=0
+serial_virsh_phase=""
+serial_virsh_timeout=""
+serial_launching=1
+start_virsh_console </dev/null >"${LOG_DIR}/serial.log" 2>&1
+serial_launching=0
+for _ in {1..100}; do
+    if grep -Fq SERIAL_PTY_OK "${LOG_DIR}/serial.log"; then
+        break
+    fi
+    sleep 0.02
+done
+grep -Fxq $'SERIAL_PTY_OK\r' "${LOG_DIR}/serial.log"
+stop_serial_console
+[[ -z "${serial_pid}" ]]
+[[ "$(grep -c '^virsh_phase=console ' "${LOG_DIR}/runner.log")" -eq 2 ]]
+! grep -Fq 'Cannot run interactive console without a controlling TTY' \
+    "${LOG_DIR}/serial.log"
+! grep -Fq 'Session terminated' "${LOG_DIR}/serial.log"
+'''
+            )
+            proc = subprocess.run(
+                ["bash", "-c", script],
+                env=environment,
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(
+                (log_dir / "serial.log").read_bytes(), b"SERIAL_PTY_OK\r\n"
+            )
+            self.assertTrue((log_dir / "serial-console-wrapper.log").is_file())
 
     def test_cleanup_continues_after_virsh_timeout_fixture(self) -> None:
         source = (ROOT / "scripts/lab/run-vm.sh").read_text(encoding="utf-8")
@@ -3473,6 +5229,97 @@ cleanup_rc=$?
                 * 2,
             )
 
+    def test_sysdig_smoke_subset_validation_is_fail_closed(self) -> None:
+        source = (ROOT / "scripts/lab/run-vm.sh").read_text(encoding="utf-8")
+        start = source.index("\nvalidate_sysdig_smoke_selection()\n") + 1
+        end = source.index('\ncase "${ACTION}" in', start)
+        function = source[start:end]
+        script = function + r'''
+set -euo pipefail
+check_selection()
+{
+    local action="$1"
+    local modes="$2"
+    local workloads="$3"
+    local expected="$4"
+    local actual=0
+    set +e
+    validate_sysdig_smoke_selection "${action}" "${modes}" "${workloads}" \
+        >/dev/null 2>&1
+    actual=$?
+    set -e
+    [[ "${actual}" -eq "${expected}" ]]
+}
+check_selection sysdig-bench-smoke '' '' 0
+check_selection sysdig-bench-smoke sysdig-kmod io_pwrite_6s 0
+check_selection sysdig-bench-smoke \
+    sysdig-kmod,sysdig-modern-bpf \
+    io_pwrite_6s,common_event_oracle 0
+check_selection sysdig-bench-formal sysdig-kmod io_pwrite_6s 2
+check_selection sysdig-bench-provision sysdig-kmod '' 2
+check_selection sysdig-bench-smoke unknown io_pwrite_6s 2
+check_selection sysdig-bench-smoke sysdig-kmod, io_pwrite_6s 2
+check_selection sysdig-bench-smoke sysdig-kmod,sysdig-kmod io_pwrite_6s 2
+check_selection sysdig-bench-smoke 'sysdig-kmod, baseline' io_pwrite_6s 2
+check_selection sysdig-bench-smoke "sysdig-kmod'bad" io_pwrite_6s 2
+'''
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_sysdig_smoke_subset_is_wired_only_to_smoke(self) -> None:
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        source = (ROOT / "scripts/lab/run-vm.sh").read_text(encoding="utf-8")
+        self.assertIn("SYSDIG_BENCH_SMOKE_MODES ?=", makefile)
+        self.assertIn("SYSDIG_BENCH_SMOKE_WORKLOADS ?=", makefile)
+        export_line = next(
+            line for line in makefile.splitlines() if line.startswith("export TITLE ")
+        )
+        self.assertIn("SYSDIG_BENCH_SMOKE_MODES", export_line)
+        self.assertIn("SYSDIG_BENCH_SMOKE_WORKLOADS", export_line)
+
+        smoke_start = makefile.index("guest-sysdig-bench-smoke:")
+        formal_start = makefile.index("guest-sysdig-bench-formal:", smoke_start)
+        formal_end = makefile.index("guest-bench-smoke:", formal_start)
+        smoke_recipe = makefile[smoke_start:formal_start]
+        formal_recipe = makefile[formal_start:formal_end]
+        self.assertIn('--modes "$(SYSDIG_BENCH_SMOKE_MODES)"', smoke_recipe)
+        self.assertIn(
+            '--workloads "$(SYSDIG_BENCH_SMOKE_WORKLOADS)"', smoke_recipe
+        )
+        self.assertNotIn("SYSDIG_BENCH_SMOKE_MODES", formal_recipe)
+        self.assertNotIn("SYSDIG_BENCH_SMOKE_WORKLOADS", formal_recipe)
+
+        self.assertIn(
+            'SYSDIG_BENCH_SMOKE_MODES="${SYSDIG_BENCH_SMOKE_MODES:-}"',
+            source,
+        )
+        self.assertIn(
+            'SYSDIG_BENCH_SMOKE_WORKLOADS="${SYSDIG_BENCH_SMOKE_WORKLOADS:-}"',
+            source,
+        )
+        self.assertEqual(
+            source.count(
+                "SYSDIG_BENCH_SMOKE_MODES='${SYSDIG_BENCH_SMOKE_MODES}'"
+            ),
+            2,
+        )
+        self.assertEqual(
+            source.count(
+                "SYSDIG_BENCH_SMOKE_WORKLOADS='${SYSDIG_BENCH_SMOKE_WORKLOADS}'"
+            ),
+            2,
+        )
+        validation_at = source.index(
+            'validate_sysdig_smoke_selection "${ACTION}"'
+        )
+        self.assertLess(validation_at, source.index('mkdir -p "${LOCK_DIR}"'))
+
     def test_runner_static_ordering_contract(self) -> None:
         source = (ROOT / "scripts/lab/run-vm.sh").read_text(encoding="utf-8")
         self.assertIn('formal lua benchmark requires VM=nodrop-perf-68', source)
@@ -3671,6 +5518,10 @@ cleanup_rc=$?
         )
         promote_at = source.rindex("--promote")
         raw_cleanup_at = source.index("--housekeep-raw", promote_at)
+        sysdig_acceptance_at = source.index(
+            '"${formal_benchmark_suite}" == "sysdig-comparison"',
+            raw_cleanup_at,
+        )
         initial_disk_at = source.index("\tif ! record_host_disk_phase initial")
         guest_size_at = source.index("du -sb -- '${remote_result}'")
         pre_rsync_disk_at = source.index("\tif ! record_host_disk_phase pre-rsync")
@@ -3717,7 +5568,7 @@ cleanup_rc=$?
         self.assertIn(
             "formal_acceptance_committed=1", source[promote_at:raw_cleanup_at]
         )
-        self.assertNotIn("run_rc=", source[raw_cleanup_at:pass_at])
+        self.assertNotIn("run_rc=", source[raw_cleanup_at:sysdig_acceptance_at])
         self.assertLess(initial_disk_at, vm_start_at)
         self.assertLess(guest_size_at, pre_rsync_disk_at)
         self.assertLess(pre_rsync_disk_at, result_rsync_at)
@@ -3750,6 +5601,1025 @@ cleanup_rc=$?
         self.assertLess(run_source.index("control.activate()"), run_source.index("control.defer_restore()"))
         self.assertEqual(run_source.count("control.activate()"), 1)
         self.assertNotIn("control.restore()", run_source)
+
+    def test_sysdig_formal_attestation_cleanup_and_atomic_series(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result, provision, evidence, manifest = write_sysdig_formal_fixture(root)
+            fingerprint = manifest["environment_fingerprint"]
+            self.assertEqual(
+                validator.validate_sysdig_completed_result(
+                    result,
+                    expected_commit="f" * 40,
+                    expected_dirty=False,
+                )["environment_fingerprint"],
+                fingerprint,
+            )
+            completed_cli = subprocess.run(
+                [
+                    sys.executable,
+                    str(VALIDATOR_PATH),
+                    "--sysdig-completed",
+                    str(result),
+                    "f" * 40,
+                    "0",
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(completed_cli.returncode, 0, completed_cli.stderr)
+            self.assertEqual(completed_cli.stdout.strip(), fingerprint)
+            attestation = evidence / "runner-attestation.json"
+            run_id = "20260715T000000Z-f0ff224"
+            self.assertEqual(
+                validator.write_sysdig_runner_attestation(
+                    attestation,
+                    result,
+                    provision,
+                    evidence,
+                    run_id,
+                ),
+                fingerprint,
+            )
+            artifact = json.loads(
+                (result / "artifact_manifest.json").read_text(encoding="utf-8")
+            )
+            raw_entries = [
+                item
+                for item in artifact["files"]
+                if item["role"] in ("nodrop-raw", "sysdig-scap")
+            ]
+            self.assertTrue(raw_entries)
+            self.assertTrue(
+                all(
+                    item["retained"] == "removed-after-case-verification"
+                    for item in raw_entries
+                )
+            )
+            self.assertTrue(
+                all(not (result / item["path"]).exists() for item in raw_entries)
+            )
+            accepted = json.loads(attestation.read_text(encoding="utf-8"))
+            self.assertEqual(accepted["status"], "accepted")
+            self.assertEqual(accepted["environment_fingerprint"], fingerprint)
+            self.assertEqual(
+                accepted["artifact_manifest_sha256"],
+                file_sha256(result / "artifact_manifest.json"),
+            )
+            self.assertEqual(
+                accepted["sysdig_provision"]["source_dependencies"],
+                validator.SYSDIG_SOURCE_DEPENDENCIES,
+            )
+            self.assertEqual(
+                accepted["sysdig_provision"]["kmod_version"],
+                validator.SYSDIG_DRIVER_VERSION,
+            )
+            self.assertEqual(
+                accepted["sysdig_provision"]["kmod_api_version"],
+                validator.SYSDIG_DRIVER_API_VERSION,
+            )
+            self.assertEqual(
+                accepted["sysdig_provision"]["kmod_schema_version"],
+                validator.SYSDIG_DRIVER_SCHEMA_VERSION,
+            )
+            tampered = json.loads(json.dumps(accepted))
+            tampered["sysdig_provision"]["source_dependencies"]["driver"][
+                "archive_sha256"
+            ] = "0" * 64
+            write_json(attestation, tampered)
+            with self.assertRaisesRegex(
+                validator.ValidationError, "provision attestation is stale"
+            ):
+                validator.validate_sysdig_runner_attestation(
+                    attestation, result, provision
+                )
+            write_json(attestation, accepted)
+            attestation_cli = subprocess.run(
+                [
+                    sys.executable,
+                    str(VALIDATOR_PATH),
+                    "--sysdig-runner-attestation",
+                    str(attestation),
+                    str(result),
+                    str(provision),
+                ],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(attestation_cli.returncode, 0, attestation_cli.stderr)
+            self.assertEqual(attestation_cli.stdout.strip(), fingerprint)
+
+            target = root / "catalog" / "series" / str(fingerprint)
+            stage = target.parent / f".{fingerprint}.pending-fixture"
+            self.assertEqual(
+                validator.stage_sysdig_series(result, target, evidence, stage), stage
+            )
+            self.assertEqual(
+                validator.promote_staged_sysdig_series(stage, target, attestation),
+                fingerprint,
+            )
+            self.assertEqual(
+                validator.accepted_sysdig_series_fingerprint(target), fingerprint
+            )
+            accepted_stop = next(
+                (target / "cases").glob("*-nodrop-global/nodrop.stop-liveness.json")
+            )
+            stop_bytes = accepted_stop.read_bytes()
+            artifact_path = target / "artifact_manifest.json"
+            artifact_bytes = artifact_path.read_bytes()
+            stop_value = json.loads(stop_bytes)
+            stop_value["armed_wait_lines"] = int(stop_value["armed_wait_lines"]) + 1
+            write_json(accepted_stop, stop_value)
+            with self.assertRaises(validator.ValidationError):
+                validator.accepted_sysdig_series_fingerprint(target)
+            accepted_stop.write_bytes(stop_bytes)
+            stop_value = json.loads(stop_bytes)
+            stop_value["armed_wait_lines"] = int(stop_value["armed_wait_lines"]) + 1
+            write_json(accepted_stop, stop_value)
+            refresh_sysdig_fixture_artifact(target, accepted_stop)
+            with self.assertRaises(validator.ValidationError):
+                validator.accepted_sysdig_series_fingerprint(target)
+            accepted_stop.write_bytes(stop_bytes)
+            artifact_path.write_bytes(artifact_bytes)
+            self.assertEqual(
+                validator.accepted_sysdig_series_fingerprint(target), fingerprint
+            )
+            with self.assertRaisesRegex(validator.ValidationError, "already exists"):
+                validator.stage_sysdig_series(result, target, evidence)
+
+    def test_sysdig_formal_validator_rejects_scope_drop_oracle_and_case_tamper(self) -> None:
+        mutations = (
+            "uid",
+            "drop",
+            "oracle",
+            "case-log",
+            "timesyncd-before",
+            "fingerprint",
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                result, _provision, _evidence, _manifest = write_sysdig_formal_fixture(root)
+                if mutation == "uid":
+                    command = next(
+                        path
+                        for path in (result / "cases").glob(
+                            "*-nodrop-global/collector.command.txt"
+                        )
+                    )
+                    command.write_text(
+                        command.read_text(encoding="utf-8").replace(
+                            "--uid all", "--uid 1000"
+                        ),
+                        encoding="utf-8",
+                    )
+                elif mutation == "drop":
+                    path = result / "raw_runs.tsv"
+                    with path.open("r", encoding="utf-8", newline="") as stream:
+                        reader = csv.DictReader(stream, delimiter="\t")
+                        rows = list(reader)
+                        fields = list(reader.fieldnames or ())
+                    row = next(item for item in rows if item["mode"] == "nodrop-global")
+                    row["capture_drops"] = "1"
+                    with path.open("w", encoding="utf-8", newline="") as stream:
+                        writer = csv.DictWriter(
+                            stream, fieldnames=fields, delimiter="\t", lineterminator="\n"
+                        )
+                        writer.writeheader()
+                        writer.writerows(rows)
+                elif mutation == "oracle":
+                    path = result / "common_event_oracle.tsv"
+                    with path.open("r", encoding="utf-8", newline="") as stream:
+                        reader = csv.DictReader(stream, delimiter="\t")
+                        rows = list(reader)
+                        fields = list(reader.fieldnames or ())
+                    row = next(item for item in rows if item["mode"] == "nodrop-global")
+                    row["missing"] = "1"
+                    with path.open("w", encoding="utf-8", newline="") as stream:
+                        writer = csv.DictWriter(
+                            stream, fieldnames=fields, delimiter="\t", lineterminator="\n"
+                        )
+                        writer.writeheader()
+                        writer.writerows(rows)
+                elif mutation == "case-log":
+                    next(
+                        (result / "cases").glob("*-sysdig-modern-bpf/collector.stderr.log")
+                    ).unlink()
+                elif mutation == "timesyncd-before":
+                    path = result / "guest-noise-control.json"
+                    value = json.loads(path.read_text(encoding="utf-8"))
+                    value["before"]["quiesce_service_units"][0][
+                        "active_state"
+                    ] = "inactive"
+                    write_json(path, value)
+                else:
+                    value = json.loads((result / "manifest.json").read_text(encoding="utf-8"))
+                    value["environment_fingerprint_payload"]["sysdig_provision"][
+                        "modern_bpf_enabled"
+                    ] = False
+                    write_json(result / "manifest.json", value)
+                with self.assertRaises(validator.ValidationError):
+                    validator.validate_sysdig_completed_result(result)
+
+    def test_sysdig_validator_binds_nodrop_stop_and_raw_conservation_evidence(
+        self,
+    ) -> None:
+        mutations = (
+            "missing-stop-liveness",
+            "stop-liveness-role",
+            "collector-log-role",
+            "stop-stderr-role",
+            "state-role",
+            "state-run-id",
+            "hidden-internal-retry",
+            "missing-stop-pending-field",
+            "stop-pending-count",
+            "stop-pending-type",
+            "hidden-stop-pending",
+            "receipt-threadlet",
+            "receipt-role",
+            "verification-lines",
+            "verification-role",
+            "stop-attempt-without-drain",
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                result, _provision, _evidence, _manifest = write_sysdig_formal_fixture(root)
+                case = next((result / "cases").glob("*-nodrop-global"))
+                artifact_path = result / "artifact_manifest.json"
+                if mutation == "missing-stop-liveness":
+                    (case / "nodrop.stop-liveness.json").unlink()
+                elif mutation == "stop-liveness-role":
+                    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+                    relative = (case / "nodrop.stop-liveness.json").relative_to(
+                        result
+                    ).as_posix()
+                    entry = next(
+                        item for item in artifact["files"] if item["path"] == relative
+                    )
+                    entry["role"] = "generic-json"
+                    write_json(artifact_path, artifact)
+                elif mutation in {
+                    "collector-log-role",
+                    "stop-stderr-role",
+                    "state-role",
+                    "receipt-role",
+                }:
+                    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+                    basename = {
+                        "collector-log-role": "collector.log",
+                        "stop-stderr-role": "collector.stop.01.stderr.log",
+                        "state-role": "state.before-stop.env",
+                        "receipt-role": "collector.completion.env",
+                    }[mutation]
+                    relative = (case / basename).relative_to(result).as_posix()
+                    entry = next(
+                        item for item in artifact["files"] if item["path"] == relative
+                    )
+                    entry["role"] = "generic-log"
+                    write_json(artifact_path, artifact)
+                elif mutation == "state-run-id":
+                    state = case / "state.before-stop.env"
+                    state.write_text(
+                        state.read_text(encoding="utf-8").replace(
+                            "run_id=", "run_id=0", 1
+                        ),
+                        encoding="utf-8",
+                    )
+                    refresh_sysdig_fixture_artifact(result, state)
+                elif mutation == "hidden-internal-retry":
+                    collector = case / "collector.log"
+                    with collector.open("a", encoding="utf-8") as stream:
+                        stream.write(
+                            "nodrop-bpf-teardown phase=stop-recording retry error=-110\n"
+                        )
+                    refresh_sysdig_fixture_artifact(result, collector)
+                    stop_path = case / "nodrop.stop-liveness.json"
+                    stop = json.loads(stop_path.read_text(encoding="utf-8"))
+                    stop["collector_log_lines"] += 1
+                    write_json(stop_path, stop)
+                    refresh_sysdig_fixture_artifact(result, stop_path)
+                elif mutation in {
+                    "missing-stop-pending-field",
+                    "stop-pending-count",
+                    "stop-pending-type",
+                }:
+                    stop_path = case / "nodrop.stop-liveness.json"
+                    stop = json.loads(stop_path.read_text(encoding="utf-8"))
+                    if mutation == "missing-stop-pending-field":
+                        stop.pop("stop_pending_lines")
+                    else:
+                        stop["stop_pending_lines"] = (
+                            1 if mutation == "stop-pending-count" else True
+                        )
+                    write_json(stop_path, stop)
+                    refresh_sysdig_fixture_artifact(result, stop_path)
+                elif mutation == "hidden-stop-pending":
+                    collector = case / "collector.log"
+                    with collector.open("a", encoding="utf-8") as stream:
+                        stream.write("nodrop-bpf-drain=stop-pending\n")
+                    refresh_sysdig_fixture_artifact(result, collector)
+                    stop_path = case / "nodrop.stop-liveness.json"
+                    stop = json.loads(stop_path.read_text(encoding="utf-8"))
+                    stop["collector_log_lines"] += 1
+                    write_json(stop_path, stop)
+                    refresh_sysdig_fixture_artifact(result, stop_path)
+                elif mutation == "receipt-threadlet":
+                    receipt = case / "collector.completion.env"
+                    receipt.write_text(
+                        receipt.read_text(encoding="utf-8").replace(
+                            "threadlet_emitted=3\n", "threadlet_emitted=2\n"
+                        ),
+                        encoding="utf-8",
+                    )
+                    refresh_sysdig_fixture_artifact(result, receipt)
+                elif mutation == "verification-lines":
+                    verification = case / "capture.verification.json"
+                    value = json.loads(verification.read_text(encoding="utf-8"))
+                    value["line_counts"] = [2]
+                    write_json(verification, value)
+                    refresh_sysdig_fixture_artifact(result, verification)
+                elif mutation == "verification-role":
+                    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+                    relative = (case / "capture.verification.json").relative_to(
+                        result
+                    ).as_posix()
+                    entry = next(
+                        item for item in artifact["files"] if item["path"] == relative
+                    )
+                    entry["role"] = "generic-json"
+                    write_json(artifact_path, artifact)
+                else:
+                    drain = install_sysdig_passive_drain_fixture(result, case)
+                    drain.unlink()
+                    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+                    relative = drain.relative_to(result).as_posix()
+                    artifact["files"] = [
+                        item for item in artifact["files"] if item["path"] != relative
+                    ]
+                    write_json(artifact_path, artifact)
+                with self.assertRaises(validator.ValidationError):
+                    validator.validate_sysdig_completed_result(result)
+
+    def test_sysdig_validator_accepts_bound_passive_drain_and_rejects_tamper(
+        self,
+    ) -> None:
+        mutations = (
+            "none",
+            "policy",
+            "growth",
+            "broad-wake",
+            "pending-reason",
+            "pending-reason-early-return",
+            "artifact-role",
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                result, _provision, _evidence, _manifest = write_sysdig_formal_fixture(root)
+                case = next((result / "cases").glob("*-nodrop-global"))
+                drain_path = install_sysdig_passive_drain_fixture(result, case)
+                if mutation == "policy":
+                    drain = json.loads(drain_path.read_text(encoding="utf-8"))
+                    drain["passive_policy"]["timeout_sec"] = 4.0
+                    write_json(drain_path, drain)
+                    refresh_sysdig_fixture_artifact(result, drain_path)
+                elif mutation == "growth":
+                    drain = json.loads(drain_path.read_text(encoding="utf-8"))
+                    row = drain["passive_poll"][1]
+                    row.update(
+                        {
+                            "armed_count": 2,
+                            "armed_tids": [1, 365],
+                            "armed_tids_sha256": hashlib.sha256(b"1,365").hexdigest(),
+                            "task_candidates": [{"tid": 1}, {"tid": 365}],
+                        }
+                    )
+                    write_json(drain_path, drain)
+                    refresh_sysdig_fixture_artifact(result, drain_path)
+                elif mutation == "broad-wake":
+                    drain = json.loads(drain_path.read_text(encoding="utf-8"))
+                    drain["wake_sequence"] = [{"phase": "broad", "send_rc": 0}]
+                    write_json(drain_path, drain)
+                    refresh_sysdig_fixture_artifact(result, drain_path)
+                elif mutation in {
+                    "pending-reason",
+                    "pending-reason-early-return",
+                }:
+                    drain = json.loads(drain_path.read_text(encoding="utf-8"))
+                    if mutation == "pending-reason-early-return":
+                        for field in (
+                            "passive",
+                            "passive_task_candidates",
+                            "passive_policy",
+                            "passive_poll",
+                            "passive_final",
+                        ):
+                            drain.pop(field)
+                        drain["collector_exited"] = True
+                    drain["pending_reason"] = (
+                        "armed-map has 2 unresolved tasks; continuing authenticated "
+                        "natural drain without broad wake"
+                    )
+                    write_json(drain_path, drain)
+                    refresh_sysdig_fixture_artifact(result, drain_path)
+                elif mutation == "artifact-role":
+                    artifact_path = result / "artifact_manifest.json"
+                    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+                    relative = drain_path.relative_to(result).as_posix()
+                    entry = next(
+                        item for item in artifact["files"] if item["path"] == relative
+                    )
+                    entry["role"] = "generic-json"
+                    write_json(artifact_path, artifact)
+                if mutation == "none":
+                    validator.validate_sysdig_completed_result(result)
+                else:
+                    with self.assertRaises(validator.ValidationError):
+                        validator.validate_sysdig_completed_result(result)
+
+    def test_sysdig_validator_authenticates_phase2_stop_queue_proof(self) -> None:
+        mutations = (
+            "none",
+            "missing-queue-proof",
+            "baseline-hash",
+            "prefix-line",
+            "marker-order",
+            "stable-drift",
+            "changed-fields",
+            "missing-recheck",
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                result, _provision, _evidence, _manifest = write_sysdig_formal_fixture(root)
+                case = next((result / "cases").glob("*-nodrop-global"))
+                drain_path = install_sysdig_phase2_drain_fixture(result, case)
+                drain = json.loads(drain_path.read_text(encoding="utf-8"))
+                if mutation == "missing-queue-proof":
+                    drain.pop("post_stop_queue_proof")
+                elif mutation == "baseline-hash":
+                    drain["post_stop_queue_proof"]["baseline_sha256"] = "0" * 64
+                elif mutation == "prefix-line":
+                    drain["post_stop_queue_proof"]["prefix_lines"] += 1
+                elif mutation == "marker-order":
+                    collector = case / "collector.log"
+                    collector.write_text(
+                        "nodrop-bpf-drain=admission-closed\n"
+                        "nodrop-bpf-drain=sys-enter-detached\n"
+                        "nodrop-bpf-drain=sys-exit-detached\n"
+                        "nodrop-bpf-drain=kernel-stop-complete\n"
+                        "nodrop-bpf-drain=stop-pending\n"
+                        "nodrop-bpf-drain=runtime-disabled\n",
+                        encoding="utf-8",
+                    )
+                    refresh_sysdig_fixture_artifact(result, collector)
+                    queue = drain["post_stop_queue_proof"]
+                    drain["post_stop_queue_proof"] = (
+                        sysdig_fixture_stop_queue_proof(
+                            collector.read_bytes(),
+                            collector_pid=queue["collector_pid"],
+                            collector_start_ticks=queue[
+                                "collector_start_ticks"
+                            ],
+                            stop_attempt=1,
+                            baseline_lines=3,
+                            sys_exit_detached_line=3,
+                            stop_pending_line=5,
+                        )
+                    )
+                elif mutation == "stable-drift":
+                    drain["post_stop_wait_recheck"]["control_fd"] += 1
+                    drain["post_stop_wait_changed_fields"] = [
+                        "control_fd",
+                        "wchan",
+                    ]
+                elif mutation == "changed-fields":
+                    drain["post_stop_wait_changed_fields"] = []
+                elif mutation == "missing-recheck":
+                    drain.pop("post_stop_wait_recheck")
+                write_json(drain_path, drain)
+                refresh_sysdig_fixture_artifact(result, drain_path)
+                if mutation == "none":
+                    validator.validate_sysdig_completed_result(result)
+                else:
+                    with self.assertRaises(validator.ValidationError):
+                        validator.validate_sysdig_completed_result(result)
+
+    def test_sysdig_validator_requires_authenticated_passive_pending_settle(
+        self,
+    ) -> None:
+        mutations = (
+            "none",
+            "wake",
+            "growth",
+            "missing-pending-reason",
+            "pending-reason-count",
+            "missing-settle",
+            "settle-role",
+            "settle-pid",
+            "settle-run-id",
+            "settle-drain-path",
+            "settle-status-timeout",
+            "settle-timeout-phase",
+            "settle-armed-timeout",
+            "settle-stop-timeout",
+            "settle-marker-line",
+            "settle-marker-prefix",
+            "settle-phase-order",
+            "settle-marker-transition",
+            "settle-phase-origin",
+            "settle-derived-elapsed",
+            "settle-pre-marker-exit",
+            "settle-live",
+            "settle-receipt",
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                result, _provision, _evidence, _manifest = write_sysdig_formal_fixture(root)
+                case = next((result / "cases").glob("*-nodrop-global"))
+                drain_path = install_sysdig_passive_drain_fixture(
+                    result, case, passive_pending=True
+                )
+                settle_path = case / "collector.drain-settle.json"
+                if mutation == "wake":
+                    drain = json.loads(drain_path.read_text(encoding="utf-8"))
+                    drain["wake_sequence"] = [
+                        {"phase": "armed-marker", "send_rc": 0}
+                    ]
+                    drain["wake_send_rc"] = 0
+                    write_json(drain_path, drain)
+                    refresh_sysdig_fixture_artifact(result, drain_path)
+                elif mutation == "growth":
+                    drain = json.loads(drain_path.read_text(encoding="utf-8"))
+                    row = drain["passive_poll"][0]
+                    row.update(
+                        {
+                            "armed_count": 3,
+                            "armed_tids": [1, 365, 999],
+                            "armed_tids_sha256": hashlib.sha256(
+                                b"1,365,999"
+                            ).hexdigest(),
+                        }
+                    )
+                    write_json(drain_path, drain)
+                    refresh_sysdig_fixture_artifact(result, drain_path)
+                elif mutation in {
+                    "missing-pending-reason",
+                    "pending-reason-count",
+                }:
+                    drain = json.loads(drain_path.read_text(encoding="utf-8"))
+                    if mutation == "missing-pending-reason":
+                        drain.pop("pending_reason")
+                    else:
+                        drain["pending_reason"] = (
+                            "armed-map has 3 unresolved tasks; continuing "
+                            "authenticated natural drain without broad wake"
+                        )
+                    write_json(drain_path, drain)
+                    refresh_sysdig_fixture_artifact(result, drain_path)
+                elif mutation == "missing-settle":
+                    settle_path.unlink()
+                elif mutation == "settle-role":
+                    artifact_path = result / "artifact_manifest.json"
+                    artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+                    relative = settle_path.relative_to(result).as_posix()
+                    entry = next(
+                        item for item in artifact["files"] if item["path"] == relative
+                    )
+                    entry["role"] = "generic-json"
+                    write_json(artifact_path, artifact)
+                elif mutation.startswith("settle-"):
+                    settle = json.loads(settle_path.read_text(encoding="utf-8"))
+                    if mutation == "settle-pid":
+                        settle["collector_pid"] += 1
+                    elif mutation == "settle-run-id":
+                        settle["run_id"] = "0" * 32
+                    elif mutation == "settle-drain-path":
+                        settle["drain_evidence"] = (
+                            case / "nodrop-drain-02.json"
+                        ).relative_to(result).as_posix()
+                    elif mutation == "settle-status-timeout":
+                        settle["status"] = "timeout"
+                        settle["timeout_phase"] = "stop_and_receipt"
+                    elif mutation == "settle-timeout-phase":
+                        settle["timeout_phase"] = "armed_pairing"
+                    elif mutation == "settle-armed-timeout":
+                        settle["phase_elapsed_ms"]["armed_pairing"] = 180_000
+                        settle["samples"][1]["elapsed_ms"] = 180_000
+                        settle["samples"][1]["phase_elapsed_ms"] = 180_000
+                        settle["samples"][2]["elapsed_ms"] = 180_000
+                        settle["samples"][3]["elapsed_ms"] = 180_800
+                        settle["elapsed_ms"] = 180_800
+                    elif mutation == "settle-stop-timeout":
+                        settle["phase_elapsed_ms"]["stop_and_receipt"] = 180_000
+                        settle["samples"][3]["elapsed_ms"] = 180_400
+                        settle["samples"][3]["phase_elapsed_ms"] = 180_000
+                        settle["elapsed_ms"] = 180_400
+                    elif mutation == "settle-marker-line":
+                        settle["sys_exit_detached_line"] += 1
+                    elif mutation == "settle-marker-prefix":
+                        settle["sys_exit_detached_prefix_sha256"] = "0" * 64
+                    elif mutation == "settle-phase-order":
+                        settle["samples"][1], settle["samples"][2] = (
+                            settle["samples"][2],
+                            settle["samples"][1],
+                        )
+                    elif mutation == "settle-marker-transition":
+                        settle["samples"][1]["sys_exit_detached"] = False
+                    elif mutation == "settle-phase-origin":
+                        settle["samples"][2]["elapsed_ms"] = 410
+                    elif mutation == "settle-derived-elapsed":
+                        settle["phase_elapsed_ms"]["armed_pairing"] += 1
+                    elif mutation == "settle-pre-marker-exit":
+                        for sample in settle["samples"]:
+                            sample["collector_state"] = "gone"
+                    elif mutation == "settle-live":
+                        settle["samples"][-1]["collector_state"] = "D"
+                    else:
+                        settle["samples"][-1]["receipt_ready"] = False
+                    write_json(settle_path, settle)
+                    refresh_sysdig_fixture_artifact(result, settle_path)
+                if mutation == "none":
+                    validator.validate_sysdig_completed_result(result)
+                else:
+                    with self.assertRaises(validator.ValidationError):
+                        validator.validate_sysdig_completed_result(result)
+
+    def test_sysdig_drain_settle_rejects_boolean_integer_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            result = Path(directory)
+            case_relative = Path("cases/fixture-nodrop-global")
+            case = result / case_relative
+            case.mkdir(parents=True)
+            collector_log = b"nodrop-bpf-drain=sys-exit-detached\n"
+            marker_digest = hashlib.sha256(collector_log).hexdigest()
+            state: dict[str, int | str] = {
+                "collector_pid": 1,
+                "collector_start_ticks": 1,
+                "run_id": "a" * 32,
+            }
+            settle = {
+                "schema": validator.SYSDIG_NODROP_DRAIN_SETTLE_SCHEMA,
+                "status": "settled",
+                **state,
+                "stop_attempt": 1,
+                "drain_evidence": (
+                    case_relative / "nodrop-drain-01.json"
+                ).as_posix(),
+                "collector_log": "collector.log",
+                "phase_timeouts_sec": {
+                    "armed_pairing": 180.0,
+                    "stop_and_receipt": 180.0,
+                },
+                "phase_elapsed_ms": {
+                    "armed_pairing": 1,
+                    "stop_and_receipt": 1,
+                },
+                "sys_exit_detached_line": 1,
+                "sys_exit_detached_prefix_bytes": len(collector_log),
+                "sys_exit_detached_prefix_sha256": marker_digest,
+                "timeout_phase": "",
+                "elapsed_ms": 2,
+                "samples": [
+                    {
+                        "phase": "armed_pairing",
+                        "elapsed_ms": 1,
+                        "phase_elapsed_ms": 1,
+                        "collector_state": "D",
+                        "receipt_ready": False,
+                        "sys_exit_detached": True,
+                    },
+                    {
+                        "phase": "stop_and_receipt",
+                        "elapsed_ms": 2,
+                        "phase_elapsed_ms": 1,
+                        "collector_state": "gone",
+                        "receipt_ready": True,
+                        "sys_exit_detached": True,
+                    },
+                ],
+            }
+            settle_path = case / "collector.drain-settle.json"
+            artifact_by_path = {
+                (case_relative / "collector.drain-settle.json").as_posix(): {
+                    "role": "nodrop-drain-settle",
+                    "retained": "yes",
+                }
+            }
+            write_json(settle_path, settle)
+            validator.validate_sysdig_nodrop_drain_settle(
+                result,
+                case_relative,
+                artifact_by_path,
+                state,
+                stop_attempt=1,
+                collector_log=collector_log,
+            )
+            for field in (
+                "collector_pid",
+                "collector_start_ticks",
+                "stop_attempt",
+                "sys_exit_detached_line",
+                "sys_exit_detached_prefix_bytes",
+            ):
+                with self.subTest(field=field):
+                    changed = copy.deepcopy(settle)
+                    changed[field] = True
+                    write_json(settle_path, changed)
+                    with self.assertRaises(validator.ValidationError):
+                        validator.validate_sysdig_nodrop_drain_settle(
+                            result,
+                            case_relative,
+                            artifact_by_path,
+                            state,
+                            stop_attempt=1,
+                            collector_log=collector_log,
+                        )
+
+    def test_sysdig_formal_validator_rejects_nginx_evidence_tamper(self) -> None:
+        mutations = (
+            "missing-proof",
+            "artifact-role",
+            "shared-config-root",
+            "document-mode",
+            "ownership",
+            "document-hash",
+            "http-status",
+            "wrk-non-success",
+            "wrk-socket-error",
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                result, _provision, _evidence, _manifest = write_sysdig_formal_fixture(root)
+                case = next(
+                    (result / "cases").glob(
+                        "*-nginx_wrk_6s-baseline"
+                    )
+                )
+                proof_path = case / "nginx.document-root.json"
+                document_path = case / "nginx-prefix/html/test.html"
+                config_path = case / "nginx.conf"
+                stdout_path = case / "workload.stdout.log"
+                if mutation == "missing-proof":
+                    proof_path.unlink()
+                elif mutation == "artifact-role":
+                    manifest_path = result / "artifact_manifest.json"
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    relative = proof_path.relative_to(result).as_posix()
+                    entry = next(
+                        item for item in manifest["files"] if item["path"] == relative
+                    )
+                    entry["role"] = "generic-json"
+                    write_json(manifest_path, manifest)
+                elif mutation == "shared-config-root":
+                    config_path.write_text(
+                        re.sub(
+                            r"(?m)^\s*root\s+[^;]+;\s*$",
+                            "      root /guest/run/sysdig-artifacts/"
+                            "workloads/nginx-html;",
+                            config_path.read_text(encoding="utf-8"),
+                            count=1,
+                        ),
+                        encoding="utf-8",
+                    )
+                    refresh_sysdig_fixture_artifact(result, config_path)
+                elif mutation == "document-mode":
+                    document_path.chmod(0o600)
+                elif mutation == "ownership":
+                    proof = json.loads(proof_path.read_text(encoding="utf-8"))
+                    proof["worker"]["uid"] = 1001
+                    write_json(proof_path, proof)
+                    refresh_sysdig_fixture_artifact(result, proof_path)
+                elif mutation == "document-hash":
+                    document_path.write_bytes(b"tampered document\n")
+                    refresh_sysdig_fixture_artifact(result, document_path)
+                elif mutation == "http-status":
+                    proof = json.loads(proof_path.read_text(encoding="utf-8"))
+                    proof["http_probe"]["status_code"] = 403
+                    write_json(proof_path, proof)
+                    refresh_sysdig_fixture_artifact(result, proof_path)
+                elif mutation == "wrk-non-success":
+                    with stdout_path.open("a", encoding="utf-8") as stream:
+                        stream.write("Non-2xx or 3xx responses: 1\n")
+                    refresh_sysdig_fixture_artifact(result, stdout_path)
+                else:
+                    with stdout_path.open("a", encoding="utf-8") as stream:
+                        stream.write(
+                            "Socket errors: connect 0, read 1, write 0, timeout 0\n"
+                        )
+                    refresh_sysdig_fixture_artifact(result, stdout_path)
+                with self.assertRaises(validator.ValidationError):
+                    validator.validate_sysdig_completed_result(result)
+
+    def test_sysdig_failed_case_preserves_capture_and_runner_uses_separate_path(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result, _provision, _evidence, _manifest = write_sysdig_formal_fixture(root)
+            raw_path = result / "raw_runs.tsv"
+            with raw_path.open("r", encoding="utf-8", newline="") as stream:
+                reader = csv.DictReader(stream, delimiter="\t")
+                rows = list(reader)
+                fields = list(reader.fieldnames or ())
+            failed = next(item for item in rows if item["mode"] == "sysdig-kmod")
+            failed["status"] = "failed"
+            failed["conclusion"] = "failed"
+            failed["error"] = "fixture startup failure"
+            with raw_path.open("w", encoding="utf-8", newline="") as stream:
+                writer = csv.DictWriter(
+                    stream, fieldnames=fields, delimiter="\t", lineterminator="\n"
+                )
+                writer.writeheader()
+                writer.writerows(rows)
+            capture = result / failed["case_dir"] / "capture.scap"
+            capture.write_bytes(b"failed-capture\n")
+            self.assertTrue(capture.is_file())
+            with self.assertRaises(validator.ValidationError):
+                validator.validate_sysdig_completed_result(result)
+            self.assertTrue(capture.is_file())
+
+        source = (ROOT / "scripts/lab/run-vm.sh").read_text(encoding="utf-8")
+        self.assertIn(
+            "baselines/nodrop_bpf/${VM}/sysdig-comparison", source
+        )
+        self.assertIn("--write-sysdig-attestation", source)
+        self.assertNotIn("--sysdig-raw-finalize", source)
+        self.assertIn("--sysdig-series-stage", source)
+        self.assertIn("--sysdig-series-publish", source)
+        sysdig_block = source[source.index("sysdig_runner_attestation=accepted") :]
+        self.assertNotIn("--housekeep-raw", sysdig_block)
+        cleanup_start = source.index("\ncleanup()\n")
+        cleanup_end = source.index("\ndiscard_pending_baseline()\n", cleanup_start)
+        self.assertIn('${benchmark_action:-0}', source[cleanup_start:cleanup_end])
+
+    def test_collector_command_argv_grammar_is_exact_and_fail_closed(self) -> None:
+        case = Path("/guest/results/cases/measured-01-01-io_pwrite_6s-sysdig-kmod")
+        nodrop_case = Path(
+            "/guest/results/cases/measured-01-01-io_pwrite_6s-nodrop-global"
+        )
+        nodrop = [
+            "/guest/source/build-vm/nodrop_bpf_ctl",
+            "start",
+            "--mode",
+            "global",
+            "--uid",
+            "all",
+            "--data-snaplen",
+            "80",
+            "--ring-size-mb",
+            "8",
+            "--state-file",
+            str(nodrop_case / "nodrop_bpf.state"),
+            "--stats-file",
+            str(nodrop_case / "nodrop_bpf.stats.env"),
+            "--log-file",
+            str(nodrop_case / "collector.log"),
+            "--output-dir",
+            "/tmp/nodrop",
+            "--nodrop-bin",
+            "/guest/source/build-vm/nodrop",
+        ]
+        validator.validate_nodrop_global_collector_command(nodrop, nodrop_case)
+        missing_ring = nodrop[:8] + nodrop[10:]
+        missing_output = nodrop[:16] + nodrop[18:]
+        missing_nodrop_bin = nodrop[:18]
+        reordered = [*nodrop]
+        reordered[2:6] = nodrop[4:6] + nodrop[2:4]
+        nodrop_mutations = (
+            nodrop + ["--uid", "all"],
+            nodrop + ["--pid", "123"],
+            [value if value != "global" else "targeted" for value in nodrop],
+            nodrop + ["evt.type=open"],
+            [*nodrop[:1], "start", "start", *nodrop[2:]],
+            missing_ring,
+            missing_output,
+            missing_nodrop_bin,
+            reordered,
+            ["/guest/bin/nodrop_bpf_ctl", *nodrop[1:]],
+            [*nodrop[:11], "/guest/results/cases/other/nodrop_bpf.state", *nodrop[12:]],
+        )
+        for command in nodrop_mutations:
+            with self.subTest(command=command), self.assertRaises(
+                validator.ValidationError
+            ):
+                validator.validate_nodrop_global_collector_command(
+                    command, nodrop_case
+                )
+
+        kmod = [
+            "/guest/run/sysdig-artifacts/sysdig",
+            "-v",
+            "-s",
+            "80",
+            "-w",
+            str(case / "capture.scap"),
+        ]
+        modern_case = Path(
+            "/guest/results/cases/measured-01-02-io_pwrite_6s-sysdig-modern-bpf"
+        )
+        modern = [
+            "/guest/run/sysdig-artifacts/sysdig",
+            "--modern-bpf",
+            "-v",
+            "-s",
+            "80",
+            "-w",
+            str(modern_case / "capture.scap"),
+        ]
+        validator.validate_sysdig_collector_command(kmod, "sysdig-kmod", case)
+        validator.validate_sysdig_collector_command(
+            modern, "sysdig-modern-bpf", modern_case
+        )
+        sysdig_mutations = (
+            (kmod + ["evt.type=open"], "sysdig-kmod", case),
+            (kmod[:2] + ["-z"] + kmod[2:], "sysdig-kmod", case),
+            (kmod[:2] + ["--bpf"] + kmod[2:], "sysdig-kmod", case),
+            (kmod[:3] + ["80", "-s", "80"] + kmod[4:], "sysdig-kmod", case),
+            (
+                [*kmod[:-1], "/guest/results/cases/other/capture.scap"],
+                "sysdig-kmod",
+                case,
+            ),
+            (
+                modern[:2] + ["--modern-bpf"] + modern[2:],
+                "sysdig-modern-bpf",
+                modern_case,
+            ),
+            (["/usr/bin/sysdig", *kmod[1:]], "sysdig-kmod", case),
+        )
+        for command, mode, command_case in sysdig_mutations:
+            with self.subTest(command=command), self.assertRaises(
+                validator.ValidationError
+            ):
+                validator.validate_sysdig_collector_command(
+                    command, mode, command_case
+                )
+
+    def test_sysdig_egress_evidence_and_handoff_are_hash_bound(self) -> None:
+        evidence = sysdig_egress_isolation_evidence()
+        identity = sysdig_suite.guest_egress_fingerprint_identity(evidence)
+        self.assertTrue(identity["required"])
+        self.assertEqual(identity["table"]["policy"], "drop")
+        self.assertEqual(
+            identity["contract"]["established_scope"], "exact-ssh-peer-only"
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            evidence_path = root / "guest-egress-isolation.json"
+            write_json(evidence_path, evidence)
+            verification = {
+                "schema": sysdig_suite.EGRESS_ISOLATION_VERIFICATION_SCHEMA,
+                "status": "active",
+                "verified_at": "2026-07-15T00:59:59+00:00",
+                "owner_run_id": "20260715T000000Z-f0ff224",
+                "vm": "nodrop-compare-68",
+                "snapshot": "clean",
+                "evidence_sha256": file_sha256(evidence_path),
+                "ruleset_stateless_sha256": evidence["ruleset"][
+                    "stateless_sha256"
+                ],
+                "ssh_management": {
+                    key: evidence["ssh"][key]
+                    for key in (
+                        "peer_address",
+                        "peer_family",
+                        "local_address",
+                        "server_port",
+                    )
+                },
+                "blocked_counter_packets": {"ipv4": 1, "ipv6": 1},
+            }
+            verification_path = root / "guest-egress-isolation.pre-handoff.json"
+            write_json(verification_path, verification)
+            validator.validate_sysdig_egress_pre_handoff(
+                verification_path,
+                evidence_path,
+                expected_run_id="20260715T000000Z-f0ff224",
+            )
+            mutations = (
+                ("owner", lambda value: value.__setitem__("owner_run_id", "20260715T000000Z-aaaaaaa")),
+                ("probe", lambda value: value["blocked_probes"]["ipv4"].__setitem__("delta_packets", 0)),
+                ("ssh", lambda value: value["ssh"].__setitem__("peer_address", "192.0.2.9")),
+                ("rule", lambda value: value["ruleset"]["stateless"]["nftables"].append({"rule": {"comment": "hidden-allow"}})),
+            )
+            for label, mutate in mutations:
+                with self.subTest(label=label):
+                    changed = copy.deepcopy(evidence)
+                    mutate(changed)
+                    changed["ruleset"]["stateless_sha256"] = validator.canonical_sha256(
+                        changed["ruleset"]["stateless"]
+                    )
+                    with self.assertRaises(RuntimeError):
+                        sysdig_suite.validate_guest_egress_isolation_evidence(
+                            changed
+                        )
 
 
 if __name__ == "__main__":

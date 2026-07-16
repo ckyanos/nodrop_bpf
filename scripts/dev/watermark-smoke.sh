@@ -16,6 +16,7 @@ TARGET_UID="${TARGET_UID:-1000}"
 TIMEOUT_SEC="${WATERMARK_TIMEOUT_SEC:-90}"
 READY_TIMEOUT_SEC="${WATERMARK_READY_TIMEOUT_SEC:-20}"
 NODROP_BPF_ALLOW_MODULE_RELOAD="${NODROP_BPF_ALLOW_MODULE_RELOAD:-0}"
+EXPECT_LUA="${WATERMARK_EXPECT_LUA:-0}"
 DMESG_BAD_RE="${DMESG_BAD_RE:-Oops|BUG:|WARNING:|invalid opcode|segfault|Segmentation fault|RCU stall|verifier|invalid access|monitor output handoff was not acknowledged}"
 MONITOR_BAD_RE="${MONITOR_BAD_RE:-Cannot open log file|Cannot create log stream|Cannot persist log file|invalid event length in monitor|segfault|Segmentation fault|core dumped}"
 
@@ -381,6 +382,7 @@ run_case()
 	local liveness_phase1="${case_dir}/liveness.phase1.tsv"
 	local liveness_phase2="${case_dir}/liveness.phase2.tsv"
 	local verification_proof="${case_dir}/verification.json"
+	local -a checker_args=()
 
 	mkdir -p "${case_dir}"
 	current_marker="$(mktemp "/tmp/nodrop-watermark-${threads}.XXXXXX")"
@@ -471,7 +473,10 @@ run_case()
 		fail "threads=${threads} logs contain a monitor output failure"
 	fi
 
-	python3 "${CHECKER}" \
+	if [[ "${EXPECT_LUA}" == "1" ]]; then
+		checker_args+=(--expect-lua)
+	fi
+	python3 "${CHECKER}" "${checker_args[@]}" \
 		--target-log "${target_log}" \
 		--status-ready "${status_ready}" \
 		--status-phase1 "${status_phase1}" \
@@ -505,6 +510,8 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 require_positive_integer WATERMARK_TIMEOUT_SEC "${TIMEOUT_SEC}"
 require_positive_integer WATERMARK_READY_TIMEOUT_SEC "${READY_TIMEOUT_SEC}"
+[[ "${EXPECT_LUA}" == "0" || "${EXPECT_LUA}" == "1" ]] ||
+	fail "WATERMARK_EXPECT_LUA must be 0 or 1"
 getent passwd "${TARGET_UID}" >/dev/null || fail "target uid ${TARGET_UID} does not exist"
 [[ -x "${NODROP_BIN}" ]] || fail "missing nodrop binary: ${NODROP_BIN}"
 [[ -x "${CTL_BIN}" ]] || fail "missing nodrop_bpf_ctl binary: ${CTL_BIN}"

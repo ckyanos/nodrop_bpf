@@ -4,6 +4,8 @@ English | [简体中文](architecture.zh-CN.md)
 
 NoDrop BPF separates event semantics, per-thread transport, and optional analysis so each layer has a clear responsibility.
 
+![NoDrop BPF architecture](../assets/nodrop-bpf-architecture.svg)
+
 ## Data Path
 
 ```text
@@ -12,14 +14,20 @@ tracepoint workload
   -> typed kfunc begin / append / commit
   -> nodrop_bpf.ko per-thread state and buffer
   -> same-thread monitor invocation
-  -> /tmp/nodrop/*.buf
-       + optional Lua callbacks and analysis JSONL
-       + optional non-blocking Falco FIFO emission
+       +-> /tmp/nodrop/*.buf
+       +-> optional Lua callbacks and analysis JSONL
+       +-> optional non-blocking Falco FIFO emission
   -> host thread context restoration
 
 per-thread analysis JSONL
-  -> read-only userspace aggregator
-  -> atomic snapshot + bounded Prometheus metrics
+  -> read-only userspace aggregator :9109
+  -> atomic snapshot + bounded analysis metrics
+
+capture status and counters
+  -> read-only capture exporter :9108
+
+capture exporter + analysis sidecar
+  -> Prometheus
   -> Grafana analysis dashboard
 ```
 
@@ -28,21 +36,47 @@ per-thread analysis JSONL
 | Layer | Responsibility |
 | --- | --- |
 | eBPF | Select events, define event type and parameter order, and capture payloads |
-| Typed kfunc interface | Transfer a complete event into the kernel-module data plane |
-| `nodrop_bpf.ko` | Apply runtime filters, own per-thread state, buffer events, schedule flushes, and manage lifecycle |
+| Typed kfunc interface | Transfer a structured event synchronously while `current` is still the producer thread |
+| `nodrop_bpf.ko` | Own per-thread state, buffer events, schedule threadlet flushes, restore context, and manage lifecycle |
 | Same-thread monitor | Parse records, write `.buf` output, and optionally execute Lua callbacks |
 | Userspace control plane | Load and attach programs, configure targets, start or stop collection, and report status |
 | Analysis sidecar | Read completed Lua result lines and derive bounded thread, process, and global views |
+| Capture exporter | Read core status and counters without changing the capture gate |
 
 The kernel module does not reinterpret syscall semantics. This keeps the event ABI defined in one place from schema generation through monitor parsing.
 
 Lossless capture is the data-path contract for events admitted by the active capture policy. Filtering is intentional; any nonzero drop or invariant failure is an explicit contract violation.
+
+## Modern Kernel Evolution
+
+The repository began with a kprobe-based prototype. Its mature Ubuntu 18.04 / Linux 4.15.0-171 baseline used `sys_exit` for ordinary syscall observation and `sys_call_table` interposition for `exit`, `exit_group`, and monitor-memory protection paths. Compatibility branches later covered the Linux 4.17 syscall-wrapper signature, the Linux 5.3+ CR0.WP write path, and Linux 5.7+ symbol lookup.
+
+The current Linux 6.8 baseline moves ordinary event selection and construction to `tp_btf/sys_enter` and `tp_btf/sys_exit`. Typed kfuncs provide the synchronous handoff, but the module still owns register, FS/GS, safety-state, and monitor-context restoration. The `exit/exit_group` control-flow adaptation uses ftrace/IPMODIFY; a separate `do_exit` recovery hook protects monitor-failure cleanup. This history is an architecture transition, not a claim that every kernel between 4.15 and 6.8 is supported.
 
 ## Per-Thread Ownership
 
 Each traced thread owns its own runtime state and event buffer. The primary path does not aggregate events into a shared central ring, so unrelated traced threads do not compete for a single consumer position.
 
 The monitor also runs in the traced thread context. After it completes, the kernel restores the original thread context. Pending records are handled during normal event processing, process exit, runtime stop, or a buffer-watermark flush.
+
+The outer assembly boundary saves enabled XCR0 user state before entering C and restores it immediately before the context-return ioctl. This includes the enabled floating-point/vector components and PKRU. It does not cover supervisor `CET_USER`; targets using a CET shadow stack are outside the current validated context-restoration set.
+
+Per-thread ownership does not create a separate address space. Monitor image, separated-stack, and XSTATE mappings remain in the traced process's shared `mm`, so the project does not claim in-process isolation from a malicious or actively remapping sibling thread. The validated workload set also leaves CPUID enabled and default protection key 0 accessible at monitor entry. Within this validated target set, every event admitted by policy remains subject to the lossless contract.
+
+## Trusted Output Handoff
+
+At module initialization, the kernel module opens the fixed, root-owned
+`/tmp/nodrop` store in the control namespace. For every monitor invocation it
+creates the raw file with the captured root credential and installs exact
+file references into the traced thread's descriptor table. The bootstrap
+passes the raw-output descriptor and a store-directory descriptor to the
+monitor; Lua opens its bounded JSONL result relative to that directory.
+
+This preserves same-thread execution without asking the monitor to resolve a
+path inside the target's mount namespace. Exit and restore paths remove only
+the exact installed file objects and release their owned references, including
+when file-descriptor tables are shared. A service `PrivateTmp` therefore cannot
+redirect capture output or retain a procfs inode across namespace teardown.
 
 ## Lossless Shutdown Protocol
 
@@ -87,4 +121,4 @@ Aggregator failure, stale input, or invalid analysis data changes analysis healt
 6. Stop and unload release task work, hooks, mappings, buffers, and RCU-owned state.
 7. Downstream analysis failure never changes the core lossless capture state.
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

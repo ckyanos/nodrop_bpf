@@ -37,7 +37,7 @@ make demo-check
 Use the bundled showcase policy when thread, process, and global views are required:
 
 ```bash
-sudo nodrop_bpf start --mode global \
+sudo nodrop_bpf start --mode global --uid all \
   --script /usr/lib/nodrop_bpf/lua/showcase.lua
 ```
 
@@ -119,4 +119,4 @@ make demo-down
 
 Stopping the observability containers does not change NoDrop's kernel data path. Stop capture separately with `sudo nodrop_bpf stop` when it is no longer required.
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

@@ -17,6 +17,7 @@
 
 #include "config.h"
 #include "events.h"
+#include "nodrop_xstate_sentinel.h"
 
 #define NODROP_WATERMARK_PHASES 2U
 #define NODROP_WATERMARK_WRITE_MARGIN 4096ULL
@@ -43,10 +44,12 @@ struct phase_control {
 
 struct worker_args {
 	struct phase_control *control;
+	struct nodrop_xstate_capabilities capabilities;
 	unsigned int index;
 	int sink_fd;
 	uint64_t writes_per_phase;
 	uint64_t writes_completed[NODROP_WATERMARK_PHASES];
+	struct nodrop_xstate_case xstate[NODROP_WATERMARK_PHASES];
 	pid_t tid;
 };
 
@@ -84,16 +87,6 @@ static void control_fail(struct phase_control *control)
 	(void)pthread_mutex_unlock(&control->mutex);
 }
 
-static ssize_t retry_write(int fd, const void *buffer, size_t size)
-{
-	ssize_t written;
-
-	do {
-		written = write(fd, buffer, size);
-	} while(written < 0 && errno == EINTR);
-	return written;
-}
-
 static void *worker_main(void *opaque)
 {
 	struct worker_args *args = opaque;
@@ -127,19 +120,28 @@ static void *worker_main(void *opaque)
 	}
 
 	for(unsigned int phase = 0; phase < NODROP_WATERMARK_PHASES; ++phase) {
-		for(uint64_t write_index = 0;
-		    write_index < args->writes_per_phase; ++write_index) {
-			if(retry_write(args->sink_fd, payload, sizeof(payload)) !=
-			   (ssize_t)sizeof(payload)) {
-				fprintf(stderr,
-					"worker=%u phase=%u write=%" PRIu64
-					" failed: %s\n",
-					args->index, phase + 1U, write_index,
-					strerror(errno));
-				control_fail(control);
-				return (void *)(uintptr_t)1;
-			}
-			args->writes_completed[phase]++;
+		char phase_name[32];
+		struct nodrop_xstate_case *test_case = &args->xstate[phase];
+
+		nodrop_xstate_case_prepare(test_case, SYS_write, args->sink_fd,
+					   payload, sizeof(payload),
+					   args->writes_per_phase, args->index,
+					   &args->capabilities);
+		(void)nodrop_xstate_syscall_case(test_case);
+		args->writes_completed[phase] = test_case->calls_completed;
+		(void)snprintf(phase_name, sizeof(phase_name), "watermark-%u",
+			       phase + 1U);
+		nodrop_xstate_report(stdout, phase_name, args->index, args->tid,
+				     test_case);
+		if(!nodrop_xstate_case_valid(test_case)) {
+			fprintf(stderr,
+				"worker=%u phase=%u xstate sentinel failed: "
+				"result=%" PRId64 " completed=%" PRIu64
+				" expected=%" PRIu64 "\n",
+				args->index, phase + 1U, test_case->last_result,
+				test_case->calls_completed, args->writes_per_phase);
+			control_fail(control);
+			return (void *)(uintptr_t)1;
 		}
 
 		rc = pthread_mutex_lock(&control->mutex);
@@ -230,6 +232,7 @@ int main(int argc, char **argv)
 	uint64_t writes_per_phase;
 	uint64_t total_writes;
 	struct phase_control control;
+	struct nodrop_xstate_capabilities capabilities;
 	struct worker_args args[2] = {};
 	pthread_t workers[2] = {};
 	unsigned int threads = 0;
@@ -243,6 +246,12 @@ int main(int argc, char **argv)
 		usage(argv[0]);
 		return 2;
 	}
+	if(nodrop_xstate_detect(&capabilities) != 0 || !capabilities.fxsave) {
+		fprintf(stderr, "xstate sentinel requires x86-64 FXSAVE support\n");
+		return 1;
+	}
+	printf("xstate-capability fxsave=supported avx=%s\n",
+	       capabilities.avx ? "supported" : "unsupported");
 	if(buffer_size == 0 || write_event_bytes == 0 ||
 	   buffer_size > UINT64_MAX -
 		NODROP_WATERMARK_WRITE_MARGIN * write_event_bytes) {
@@ -282,6 +291,7 @@ int main(int argc, char **argv)
 	}
 	for(unsigned int index = 0; index < threads; ++index) {
 		args[index].control = &control;
+		args[index].capabilities = capabilities;
 		args[index].index = index;
 		args[index].sink_fd = sink_fd;
 		args[index].writes_per_phase = writes_per_phase;

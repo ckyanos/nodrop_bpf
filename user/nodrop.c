@@ -88,9 +88,14 @@ static void log_teardown_retry(struct nod_teardown_state *state, int rc)
 	if(!due) {
 		return;
 	}
-	fprintf(stderr, "nodrop-bpf-teardown phase=%s retry error=%d (%s)\n",
-		teardown_phase_label(state->phase), rc,
-		strerror(rc < 0 ? -rc : rc));
+	if(state->phase == NOD_TEARDOWN_STOP_RECORDING && rc == -EINPROGRESS) {
+		fprintf(stderr, "nodrop-bpf-drain=stop-pending\n");
+	} else {
+		fprintf(stderr, "nodrop-bpf-teardown phase=%s retry error=%d (%s)\n",
+			teardown_phase_label(state->phase), rc,
+			strerror(rc < 0 ? -rc : rc));
+	}
+	(void)fflush(stderr);
 	if(clock_gettime(CLOCK_MONOTONIC, &now) == 0) {
 		state->next_log = now;
 		state->next_log.tv_sec++;
@@ -258,13 +263,31 @@ static int parse_cli_u32(const char *flag, const char *value, uint32_t *out)
 
 	errno = 0;
 	parsed = strtoul(value, &endptr, 10);
-	if(errno != 0 || endptr == value || *endptr != '\0') {
+	if(errno != 0 || endptr == value || *endptr != '\0' || parsed > UINT32_MAX) {
 		fprintf(stderr, "invalid value for %s: %s\n", flag, value);
 		return -1;
 	}
 
 	*out = (uint32_t)parsed;
 	return 0;
+}
+
+static int parse_cli_uid(const char *value, uint32_t *out)
+{
+	if(value && strcmp(value, "all") == 0) {
+		*out = NOD_BPF_BOOTSTRAP_UID_UNSET;
+		return 0;
+	}
+	return parse_cli_u32("--uid", value, out);
+}
+
+static const char *format_uid_scope(uint32_t uid, char *buf, size_t buf_sz)
+{
+	if(uid == NOD_BPF_BOOTSTRAP_UID_UNSET) {
+		return "all";
+	}
+	(void)snprintf(buf, buf_sz, "%u", uid);
+	return buf;
 }
 
 static int is_power_of_two_u32(uint32_t v)
@@ -360,13 +383,13 @@ static int stats_interval_reached(uint32_t interval_sec,
 static void print_usage(const char *prog)
 {
 	fprintf(stderr,
-		"Usage: %s --live [--self] [--pid N] [--comm NAME] [--tid N] [--uid N] [--script PATH] [--data-snaplen N] [--nodrop-bpf-ioctl PATH] [--thread-ring-size-mb N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH]\n"
+		"Usage: %s --live [--self] [--pid N] [--comm NAME] [--tid N] [--uid all|N] [--script PATH] [--data-snaplen N] [--nodrop-bpf-ioctl PATH] [--thread-ring-size-mb N] [--duration-sec N] [--stats-interval-sec N] [--stats-file PATH]\n"
 		"  --live             load/attach eBPF and use kfunc -> nodrop_bpf data plane\n"
 		"  --self             trace only this nodrop process\n"
 		"  --pid N            trace only target pid\n"
 		"  --comm NAME        trace processes whose task comm matches NAME\n"
 		"  --tid N            trace only target tid\n"
-		"  --uid N            trace only target uid (default 1000, matching nodrop-kmod NOD_TEST)\n"
+		"  --uid all|N        trace all uids or one target uid (omitted: legacy selector semantics)\n"
 		"  --script PATH      execute an optional Lua policy in the same-thread monitor\n"
 		"  --lua PATH         compatibility alias for --script\n"
 		"  --data-snaplen N   max bytes captured for data params (0..80)\n"
@@ -388,6 +411,7 @@ int main(int argc, char **argv)
 	struct timespec started_at = {};
 	struct timespec last_stats_at = {};
 	char lua_path[PATH_MAX] = {};
+	char uid_scope[32] = {};
 	bool runtime_enabled = false;
 	int err = 0;
 
@@ -443,7 +467,7 @@ int main(int argc, char **argv)
 			}
 			runtime.tid_set = true;
 		} else if(strcmp(argv[i], "--uid") == 0) {
-			if(i + 1 >= argc || parse_cli_u32("--uid", argv[++i], &runtime.uid) != 0) {
+			if(i + 1 >= argc || parse_cli_uid(argv[++i], &runtime.uid) != 0) {
 				return 2;
 			}
 			runtime.uid_set = true;
@@ -606,11 +630,11 @@ int main(int argc, char **argv)
 
 	(void)clock_gettime(CLOCK_MONOTONIC, &started_at);
 	last_stats_at = started_at;
-	printf("nodrop eBPF framework running, pid filter=%u comm filter=%s tid filter=%u uid filter=%u snaplen=%u thread-ring-mb=%u\n",
+	printf("nodrop eBPF framework running, pid filter=%u comm filter=%s tid filter=%u uid filter=%s snaplen=%u thread-ring-mb=%u\n",
 	       filter.pid,
 	       filter.comm[0] ? filter.comm : "<none>",
 	       filter.tid,
-	       filter.uid,
+	       format_uid_scope(filter.uid, uid_scope, sizeof(uid_scope)),
 	       runtime.data_snaplen,
 	       runtime.thread_ring_size_mb);
 	fprintf(stderr, "nodrop-bpf-threadlet=1\n");

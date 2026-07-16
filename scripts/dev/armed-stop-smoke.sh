@@ -16,6 +16,7 @@ TARGET_UID="${TARGET_UID:-1000}"
 PROBE_CALLS="${ARMED_STOP_PROBE_CALLS:-256}"
 READY_TIMEOUT_SEC="${ARMED_STOP_READY_TIMEOUT_SEC:-15}"
 STOP_TIMEOUT_SEC="${ARMED_STOP_TIMEOUT_SEC:-12}"
+EXPECT_LUA="${ARMED_STOP_EXPECT_LUA:-0}"
 
 STATE_FILE="${EVIDENCE_DIR}/ctl.state"
 STATS_FILE="${EVIDENCE_DIR}/collector.stats.env"
@@ -35,6 +36,8 @@ BUF_LIST="${EVIDENCE_DIR}/buf.list"
 MARKER_FILE="${EVIDENCE_DIR}/output.marker"
 STATE_ACTIVE_COPY="${EVIDENCE_DIR}/state.active.env"
 RECEIPT_COPY="${EVIDENCE_DIR}/collector.completion.env"
+STATUS_POST_MONITOR="${EVIDENCE_DIR}/status.post-monitor.json"
+ARMED_POST_MONITOR="${EVIDENCE_DIR}/armed.post-monitor.json"
 
 fail()
 {
@@ -185,13 +188,21 @@ PY
 dump_armed_exact()
 {
 	local output="$1"
-	local tid="$2"
+	shift
+	local tids=("$@")
 	local attempts=$((READY_TIMEOUT_SEC * 50))
+	local checker_args=()
+	local tid
+
+	((${#tids[@]} > 0)) || return 1
+	for tid in "${tids[@]}"; do
+		checker_args+=(--expect-tid "${tid}")
+	done
 
 	for ((attempt = 0; attempt < attempts; ++attempt)); do
 		if bpftool -j map dump id "${armed_map_id}" >"${output}.candidate" 2>/dev/null; then
 			if python3 "${CHECKER}" --map-only --map-file "${output}.candidate" \
-				--expect-tid "${tid}" >"${output}.check.candidate.log" 2>&1; then
+				"${checker_args[@]}" >"${output}.check.candidate.log" 2>&1; then
 				mv "${output}.candidate" "${output}"
 				rm -f "${output}.last" "${output}.check.log" \
 					"${output}.check.candidate.log"
@@ -204,6 +215,15 @@ dump_armed_exact()
 	done
 	rm -f "${output}.candidate" "${output}.check.candidate.log"
 	return 1
+}
+
+capture_lua_post_monitor_status()
+{
+	local output="$1"
+
+	"${CTL_BIN}" status --state-file "${STATE_FILE}" --json >"${output}"
+	python3 "${CHECKER}" --lua-post-status-only --status-file "${output}" \
+		--expected-comm "${target_comm}" >/dev/null
 }
 
 make_dmesg_delta()
@@ -260,6 +280,7 @@ cleanup()
 			kill -USR1 "${target_pid}" 2>/dev/null
 			kill -USR2 "${target_pid}" 2>/dev/null
 			kill -HUP "${target_pid}" 2>/dev/null
+			kill -WINCH "${target_pid}" 2>/dev/null
 			sleep 0.1
 			kill -TERM "${target_pid}" 2>/dev/null
 		fi
@@ -292,6 +313,8 @@ fi
 require_positive_integer ARMED_STOP_PROBE_CALLS "${PROBE_CALLS}"
 require_positive_integer ARMED_STOP_READY_TIMEOUT_SEC "${READY_TIMEOUT_SEC}"
 require_positive_integer ARMED_STOP_TIMEOUT_SEC "${STOP_TIMEOUT_SEC}"
+[[ "${EXPECT_LUA}" == "0" || "${EXPECT_LUA}" == "1" ]] ||
+	fail "ARMED_STOP_EXPECT_LUA must be 0 or 1"
 getent passwd "${TARGET_UID}" >/dev/null || fail "target uid ${TARGET_UID} does not exist"
 [[ -x "${NODROP_BIN}" ]] || fail "missing nodrop binary: ${NODROP_BIN}"
 [[ -x "${CTL_BIN}" ]] || fail "missing nodrop_bpf_ctl binary: ${CTL_BIN}"
@@ -313,8 +336,12 @@ insmod "${NODROP_BPF_KO}"
 module_owned=1
 [[ -e /proc/nodrop_bpf ]] || fail "/proc/nodrop_bpf is missing after module load"
 
+target_args=(--probe-calls "${PROBE_CALLS}")
+if [[ "${EXPECT_LUA}" == "1" ]]; then
+	target_args+=(--post-monitor-guard)
+fi
 setpriv --reuid "${TARGET_UID}" --regid "${TARGET_UID}" --init-groups \
-	"${TARGET_BIN}" --probe-calls "${PROBE_CALLS}" >"${TARGET_LOG}" 2>&1 &
+	"${TARGET_BIN}" "${target_args[@]}" >"${TARGET_LOG}" 2>&1 &
 target_pid=$!
 wait_log_pattern "${TARGET_LOG}" '^ready pid=' || {
 	cat "${TARGET_LOG}" >&2 || true
@@ -343,12 +370,41 @@ PY
 )
 [[ "${reported_pid}" == "${target_pid}" ]] || fail "target PID marker mismatch"
 [[ "${target_probe_calls}" == "${PROBE_CALLS}" ]] || fail "target probe count mismatch"
+guard_tid=""
+guard_gate_fd=""
+guard_release_fd=""
+if [[ "${EXPECT_LUA}" == "1" ]]; then
+	read -r guard_tid guard_gate_fd guard_release_fd < <(
+		python3 - "${TARGET_LOG}" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
+match = re.search(
+    r"^lua-guard-ready tid=(\d+) gate_fd=(\d+) release_fd=(\d+)$",
+    text,
+    re.MULTILINE,
+)
+if match is None:
+    raise SystemExit(1)
+print(*match.groups())
+PY
+	)
+	[[ -n "${guard_tid}" && "${guard_tid}" != "${blocker_tid}" &&
+	   "${guard_tid}" != "${probe_tid}" ]] || fail "invalid Lua guard identity"
+fi
 wait_tid_read "${target_pid}" "${blocker_tid}" "${read_syscall}" \
 	"${blocker_gate_fd}" "${EVIDENCE_DIR}/blocker.preattach.syscall" ||
 	fail "blocker gate read was not entered before capture"
 wait_tid_read "${target_pid}" "${probe_tid}" "${read_syscall}" \
 	"${probe_gate_fd}" "${EVIDENCE_DIR}/probe.preattach.syscall" ||
 	fail "probe gate read was not entered before capture"
+if [[ "${EXPECT_LUA}" == "1" ]]; then
+	wait_tid_read "${target_pid}" "${guard_tid}" "${read_syscall}" \
+		"${guard_gate_fd}" "${EVIDENCE_DIR}/guard.preattach.syscall" ||
+		fail "Lua guard gate read was not entered before capture"
+fi
 
 "${CTL_BIN}" start --name "${target_comm}" --state-file "${STATE_FILE}" \
 	--stats-file "${STATS_FILE}" --log-file "${COLLECTOR_LOG}" \
@@ -380,11 +436,22 @@ printf '%s\n' "${armed_map_id}" >"${EVIDENCE_DIR}/armed-map-id.txt"
 kill -USR1 "${target_pid}"
 wait_log_pattern "${TARGET_LOG}" "^blocker-started tid=${blocker_tid}$" ||
 	fail "blocker did not enter the captured phase"
+if [[ "${EXPECT_LUA}" == "1" ]]; then
+	wait_log_pattern "${TARGET_LOG}" "^lua-guard-started tid=${guard_tid}$" ||
+		fail "Lua guard did not enter the captured phase"
+fi
 wait_tid_read "${target_pid}" "${blocker_tid}" "${read_syscall}" \
 	"${blocker_release_fd}" "${EVIDENCE_DIR}/blocker.armed.syscall" ||
 	fail "blocker did not enter the release read"
-dump_armed_exact "${EVIDENCE_DIR}/armed.before-stop.json" "${blocker_tid}" ||
-	fail "blocker TID did not become the sole armed entry"
+armed_tids=("${blocker_tid}")
+if [[ "${EXPECT_LUA}" == "1" ]]; then
+	wait_tid_read "${target_pid}" "${guard_tid}" "${read_syscall}" \
+		"${guard_release_fd}" "${EVIDENCE_DIR}/guard.armed.syscall" ||
+		fail "Lua guard did not enter the release read"
+	armed_tids+=("${guard_tid}")
+fi
+dump_armed_exact "${EVIDENCE_DIR}/armed.before-stop.json" "${armed_tids[@]}" ||
+	fail "captured blocker set did not match the armed entries"
 capture_status "${EVIDENCE_DIR}/status.armed.json" ||
 	fail "core gate was not healthy with the blocker armed"
 
@@ -397,14 +464,21 @@ wait_log_pattern "${COLLECTOR_LOG}" '^nodrop-bpf-drain=enter-critical-zero$' ||
 	fail "collector did not drain sys_enter critical sections"
 wait_log_pattern "${COLLECTOR_LOG}" '^nodrop-bpf-drain=sys-enter-detached$' ||
 	fail "collector did not detach sys_enter"
-wait_log_pattern "${COLLECTOR_LOG}" "^nodrop-bpf-drain=armed-wait tid=${blocker_tid}$" ||
-	fail "collector did not wait for the armed blocker"
+if [[ "${EXPECT_LUA}" == "1" ]]; then
+	wait_log_pattern "${COLLECTOR_LOG}" \
+		"^nodrop-bpf-drain=armed-wait tid=(${blocker_tid}|${guard_tid})$" ||
+		fail "collector did not wait for the armed Lua blocker set"
+else
+	wait_log_pattern "${COLLECTOR_LOG}" \
+		"^nodrop-bpf-drain=armed-wait tid=${blocker_tid}$" ||
+		fail "collector did not wait for the armed blocker"
+fi
 pid_running "${stop_pid}" || fail "control stop completed while blocker was armed"
 stop_alive_pending=1
 pid_running "${collector_pid}" || fail "collector exited while blocker was armed"
 collector_alive_pending=1
-dump_armed_exact "${EVIDENCE_DIR}/armed.pending.json" "${blocker_tid}" ||
-	fail "armed blocker disappeared before release"
+dump_armed_exact "${EVIDENCE_DIR}/armed.pending.json" "${armed_tids[@]}" ||
+	fail "armed blocker set changed before release"
 capture_status "${EVIDENCE_DIR}/status.pending.json" ||
 	fail "kernel core gate closed before the armed exit drained"
 
@@ -421,7 +495,7 @@ wait_log_pattern "${TARGET_LOG}" "^probe-complete tid=${probe_tid} calls=${PROBE
 sleep 0.1
 pid_running "${collector_pid}" || fail "collector exited before blocker release"
 collector_alive_after_probe=1
-dump_armed_exact "${EVIDENCE_DIR}/armed.after-probe.json" "${blocker_tid}" ||
+dump_armed_exact "${EVIDENCE_DIR}/armed.after-probe.json" "${armed_tids[@]}" ||
 	fail "post-detach probe changed the armed set"
 capture_status "${EVIDENCE_DIR}/status.after-probe.json" ||
 	fail "post-detach probe changed core capture health or counters"
@@ -443,6 +517,30 @@ pid_running "${collector_pid}" || fail "collector exited after pending stop befo
 collector_alive_after_first_stop=1
 
 kill -HUP "${target_pid}"
+if [[ "${EXPECT_LUA}" == "1" ]]; then
+	wait_log_pattern "${TARGET_LOG}" \
+		"^blocker-complete tid=${blocker_tid} read_rc=1 byte=R$" ||
+		fail "XSTATE blocker did not complete before the Lua status snapshot"
+	wait_tid_read "${target_pid}" "${guard_tid}" "${read_syscall}" \
+		"${guard_release_fd}" "${EVIDENCE_DIR}/guard.post-monitor.syscall" ||
+		fail "Lua guard did not remain blocked after the XSTATE monitor"
+	dump_armed_exact "${ARMED_POST_MONITOR}" "${guard_tid}" ||
+		fail "Lua guard was not the sole armed entry after blocker handoff"
+	post_monitor_ready=0
+	for ((attempt = 0; attempt < READY_TIMEOUT_SEC * 10; ++attempt)); do
+		if capture_lua_post_monitor_status \
+			"${STATUS_POST_MONITOR}.candidate" 2>/dev/null; then
+			mv "${STATUS_POST_MONITOR}.candidate" "${STATUS_POST_MONITOR}"
+			post_monitor_ready=1
+			break
+		fi
+		sleep 0.1
+	done
+	rm -f "${STATUS_POST_MONITOR}.candidate"
+	[[ "${post_monitor_ready}" == "1" ]] ||
+		fail "Lua did not reach a healthy post-monitor state while the guard was armed"
+	kill -WINCH "${target_pid}"
+fi
 wait_pid_exit "${target_pid}" "${STOP_TIMEOUT_SEC}" || fail "target did not exit after read release"
 set +e
 wait "${target_pid}"
@@ -530,7 +628,7 @@ state_file_present_final=${state_file_present_final}
 rmmod_rc=${rmmod_rc}
 EOF
 
-python3 "${CHECKER}" \
+checker_args=(
 	--target-log "${TARGET_LOG}" \
 	--collector-log "${COLLECTOR_LOG}" \
 	--first-stop-stdout "${FIRST_STOP_STDOUT}" \
@@ -550,6 +648,15 @@ python3 "${CHECKER}" \
 	--buf-files-from "${BUF_LIST}" \
 	--lifecycle "${LIFECYCLE_FILE}" \
 	--dmesg-delta "${DMESG_DELTA}"
+)
+if [[ "${EXPECT_LUA}" == "1" ]]; then
+	checker_args+=(
+		--expect-lua
+		--status-post-monitor "${STATUS_POST_MONITOR}"
+		--armed-post-monitor "${ARMED_POST_MONITOR}"
+	)
+fi
+python3 "${CHECKER}" "${checker_args[@]}"
 
 completed=1
 echo "PASS: armed syscall stop/drain VM regression verified"

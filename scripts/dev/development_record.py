@@ -20,6 +20,14 @@ TEMPLATE = ROOT / "docs" / "development-record-template.md"
 INVENTORY = RECORD_DIR / "archive-inventory.json"
 CUTOFF_DEFAULT = "2f4c9abbd92b588ad15b97a637628c05a1b29eae"
 EXTRA_HISTORICAL_COMMITS = {"1773fa08d86b00021dadfb89e2516da3e71525ff"}
+INVENTORY_ONLY_PUBLIC_DOCUMENTS = frozenset(
+    {
+        "README.md",
+        "README.zh-CN.md",
+        "results/linux-6.8-x86_64/README.md",
+        "results/linux-6.8-x86_64/README.zh-CN.md",
+    }
+)
 
 VALID_STATUSES = {
     "in_progress",
@@ -87,6 +95,9 @@ REQUIRED_SECTIONS = (
     "Completion",
 )
 RECORD_ID_RE = re.compile(r"^DR-\d{8}-\d{3}-[a-z0-9]+(?:-[a-z0-9]+)*$")
+RECORD_ID_TOKEN_RE = re.compile(
+    r"\bDR-\d{8}-\d{3}-[a-z0-9]+(?:-[a-z0-9]+)*\b"
+)
 ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 
@@ -947,6 +958,10 @@ def canonical_documents() -> set[str]:
         if relative.startswith("docs/development-records/"):
             continue
         paths.add(relative)
+    results_root = ROOT / "results"
+    if results_root.is_dir():
+        for path in results_root.rglob("*.md"):
+            paths.add(str(path.relative_to(ROOT)))
     for path in ROOT.rglob("AGENTS.md"):
         if ".git" not in path.parts:
             paths.add(str(path.relative_to(ROOT)))
@@ -1127,7 +1142,14 @@ def cmd_history_audit(args: argparse.Namespace) -> int:
         path = ROOT / entry["path"]
         if not path.is_file():
             raise WorkflowError(f"mapped document is missing: {entry['path']}")
-        if record_id not in path.read_text(encoding="utf-8", errors="replace"):
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if entry["path"] in INVENTORY_ONLY_PUBLIC_DOCUMENTS:
+            if RECORD_ID_TOKEN_RE.search(text):
+                raise WorkflowError(
+                    "inventory-only public document names a development record: "
+                    f"{entry['path']}"
+                )
+        elif record_id not in text:
             raise WorkflowError(
                 f"mapped document does not name its development record: {entry['path']}"
             )

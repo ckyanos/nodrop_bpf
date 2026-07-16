@@ -35,11 +35,14 @@
 
 struct nod_stack_info {
 	int ioctl_fd;
+	int raw_output_fd;
+	int store_dir_fd;
 	int pkey;
 	int nr;
 	long code;
 	unsigned long fsbase;
 	unsigned long hash;
+	uint64_t output_start_us;
 	uint64_t stack_start;
 	uint64_t stack_end;
 	uint64_t stack_addr;
@@ -56,7 +59,9 @@ __attribute__((unused))
 static unsigned long 
 nod_calc_hash(struct nod_stack_info *stack)
 {
-	return stack->fsbase ^ (stack->ioctl_fd + 42) ^ (stack->pkey - 42) ^ 
+	return stack->fsbase ^ (stack->ioctl_fd + 42) ^
+		(stack->raw_output_fd + 84) ^ (stack->store_dir_fd + 126) ^
+		(stack->pkey - 42) ^ (unsigned long)stack->output_start_us ^
 		(unsigned long)stack->buffer ^ (unsigned long)stack->buffer_info ^
 		(unsigned long)stack->stack_start ^ (unsigned long)stack->stack_end ^
 		(unsigned long)stack->stack_addr ^ (unsigned long)stack->stack_info_addr;

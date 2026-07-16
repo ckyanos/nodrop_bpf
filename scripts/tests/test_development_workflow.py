@@ -154,6 +154,32 @@ def record_text(
 
 
 class DevelopmentWorkflowTest(unittest.TestCase):
+    def test_public_result_readmes_are_canonical_documents(self) -> None:
+        from scripts.dev import development_record
+
+        documents = development_record.canonical_documents()
+        self.assertIn("results/linux-6.8-x86_64/README.md", documents)
+        self.assertIn("results/linux-6.8-x86_64/README.zh-CN.md", documents)
+
+    def test_public_entry_readmes_use_inventory_only_provenance(self) -> None:
+        from scripts.dev import development_record
+
+        expected = {
+            "README.md",
+            "README.zh-CN.md",
+            "results/linux-6.8-x86_64/README.md",
+            "results/linux-6.8-x86_64/README.zh-CN.md",
+        }
+        self.assertEqual(
+            set(development_record.INVENTORY_ONLY_PUBLIC_DOCUMENTS), expected
+        )
+        for relative in sorted(expected):
+            with self.subTest(path=relative):
+                text = (SOURCE_ROOT / relative).read_text(encoding="utf-8")
+                self.assertIsNone(
+                    development_record.RECORD_ID_TOKEN_RE.search(text)
+                )
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.seed_tmp = tempfile.TemporaryDirectory(prefix="nodrop-workflow-seed-")

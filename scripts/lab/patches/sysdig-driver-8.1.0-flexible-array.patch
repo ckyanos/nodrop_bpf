@@ -1,0 +1,28 @@
+From eb2c1a3146edd68cac9df7939196594b6c4abb5e Mon Sep 17 00:00:00 2001
+From: irozzo-1A <iacopo@sysdig.com>
+Date: Tue, 16 Dec 2025 09:20:13 +0100
+Subject: [PATCH] fix(driver): use correct syntax for flexible array member
+
+UBSAN performs compile-time and runtime checks based on declared array
+bounds. The flexible array member must use the C99 [] syntax rather than
+the legacy zero-length [0] extension.
+
+Upstream-Commit: eb2c1a3146edd68cac9df7939196594b6c4abb5e
+---
+ driver/ppm_events_public.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/driver/ppm_events_public.h b/driver/ppm_events_public.h
+--- a/driver/ppm_events_public.h
++++ b/driver/ppm_events_public.h
+@@ -2298,7 +2298,7 @@ struct ppm_proc_info {
+ struct ppm_proclist_info {
+ 	int64_t n_entries;
+ 	int64_t max_entries;
+-	struct ppm_proc_info entries[0];
++	struct ppm_proc_info entries[];
+ };
+ 
+ enum syscall_flags {
+-- 
+2.43.0

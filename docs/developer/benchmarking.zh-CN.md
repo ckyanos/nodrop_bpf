@@ -18,28 +18,7 @@ eBPF 事件构建器
 
 ## 运行入口
 
-在临时 Guest 中执行短时、仅 NoDrop 的 I/O 用例：
-
-```bash
-make bench-smoke VM=kmod-noble-68
-```
-
-在准备好的专用性能 VM 中执行统一套件：
-
-```bash
-make bench VM=nodrop-perf-68
-```
-
-为每次运行选择唯一输出路径：
-
-```bash
-make bench VM=nodrop-perf-68 \
-  BENCH_OUT=/path/to/results/run-001
-```
-
-Guest 内短测目标接受 `BENCH_SMOKE_OUT`。VM runner 的常规日志目录仍是编排过程的持久化证据。
-
-在调试 Guest 中运行 Lua overhead 和 producer-isolation smoke：
+在调试 Guest 中运行内部开销 smoke：
 
 ```bash
 make lua-bench-smoke VM=kmod-noble-68
@@ -51,6 +30,24 @@ make lua-bench-smoke VM=kmod-noble-68
 make lua-bench VM=nodrop-perf-68 \
   BENCH_REPEATS=10 BENCH_SEED=20260713
 ```
+
+先准备一次对比工具链，再运行短 Sysdig smoke 和正式套件：
+
+```bash
+make sysdig-bench-provision VM=nodrop-compare-68
+make sysdig-bench-smoke VM=nodrop-compare-68
+make sysdig-bench VM=nodrop-compare-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+```
+
+两套 series 都 accepted 后，发布并复查脱敏结果包：
+
+```bash
+make results-publish INTERNAL_SERIES=... SYSDIG_SERIES=...
+make results-check
+```
+
+`make bench-smoke` 和 `make bench` 只保留一个版本作为兼容别名。新的自动化和文档必须使用套件专用入口。VM runner 的常规日志目录仍是持久编排证据；非正式调试可用 `BENCH_OUT` 选择唯一 Guest 结果目录。
 
 ## Lua Overhead 模式
 
@@ -99,6 +96,102 @@ Guest 还会根据完整的剩余 attempt 矩阵动态计算磁盘预算。估�
 
 Host 在启动 VM 前使用同一个 Guest 估算器。它按文件系统设备归并所有可写 qcow2 镜像、将来的结果副本和 pending baseline；当前单文件系统布局要求 44,946,082,816 bytes（41.86 GiB）。Rsync 前，runner 会用 Guest 的 `du -sb` 实际结果大小替换估算并再次检查。`guest-disk-plan.json`、`host-disk-budget.json` 以及 initial/pre-rsync/completion 日志会保留决策证据，同时 JSON 证据不记录敏感路径字符串。
 
+## Sysdig 对比
+
+主对比坚持系统级全局对系统级全局。全局路径失败时，不能改用 targeted NoDrop 代替。
+
+### 模式与采集合约
+
+| 模式 | 含义 |
+| --- | --- |
+| `baseline` | 只运行 workload；NoDrop 和 Sysdig 均未启用 |
+| `nodrop-global` | NoDrop 使用 `--uid all`，不设置 PID/TID/comm selector，snaplen 80，并完整写入 `.buf` |
+| `sysdig-kmod` | Sysdig 0.41.4 使用内核模块 driver、snaplen 80 和未压缩 `.scap` |
+| `sysdig-modern-bpf` | 同一 Sysdig build 使用 `--modern-bpf`、snaplen 80 和未压缩 `.scap` |
+
+Sysdig 固定到源码 commit `7f09646f010f257f3854bc7a6cfbf432c85897d3`。Provision 会记录源码、binary、kmod、已编译的 modern-BPF 能力、依赖版本、vermagic 和 SHA256 身份。同一个不可变 bundle 还包含 Nginx 1.21.1、wrk、Redis 6.0.9、`test.html`，并记录仓库归档和构建产物各自的 SHA256。正式运行离线执行，任何固定 artifact 变化都会使预检失败。
+
+离线是强制执行的运行时属性，不是基于 artifact 已预下载的假设。源码和不可变 bundle 传输完成后，正式 Host runner 会在 Guest 中安装专用、fail-closed 的 `inet` nftables output chain。它只放行 loopback，以及到精确 SSH 管理 peer 的 established/related 流量；其余 IPv4 和 IPv6 数据包都会经过命名 counter 后被拒绝。安装必须通过基于 counter 增量的阻断 probe；live ruleset 会在 handoff 前以及最后一个 Guest 命令中再次验证，并一直保留到 Host 还原 `clean` snapshot。`guest-egress-isolation.json` 与 `guest-egress-isolation.pre-handoff.json` 会进入 Sysdig fingerprint 和 attestation；smoke 只记录 `not-required-smoke`，不能宣称具备正式隔离。
+
+NoDrop `.buf` 和 Sysdig `.scap` 保持各自原生格式。原始文件字节和 cgroup 文件系统 I/O 是有效成本指标，但不能证明编码效率。NoDrop 与 Sysdig 的内部事件定义也不同，因此各自报告，不能合并成跨工具 success ratio。
+
+CPU 必须结合 workload 和 collector 总量解读。NoDrop monitor 在生产线程中执行，成本计入 workload cgroup；Sysdig 采集主要在 daemon 中执行，成本计入 collector cgroup。因此，只比较 collector CPU 不是公平的跨工具结论。
+
+### Workload 与顺序
+
+固定套件包含五个逻辑 workload row：
+
+1. `io_pwrite_6s`：4 个 worker、4-KiB `pwrite64`、6 秒吞吐窗口。
+2. `nginx_wrk_6s`：4 个 wrk thread、200 个 connection、6 秒，并启用 `--latency`。
+3. `redis_get_300k`：100 clients、300,000 个 GET 请求。
+4. `redis_set_300k`：100 clients、300,000 个 SET 请求。
+5. `common_event_oracle`：4 线程各执行 10,000 次带 marker 的 `pwrite64`；smoke 使用2线程各100次。
+
+每个 workload/mode pair 先执行一次 warm-up，再执行十次测量。Runner 根据 `BENCH_SEED` 生成平衡顺序，在执行前记录完整 schedule，并将正式 case retry 固定为零。失败 row 和证据会保留，不能用后续成功重试替换。
+
+### Nginx 文档与 HTTP 有效性
+
+每个 `nginx_wrk_6s` case 都从 `cases/<case>/nginx-prefix/html/test.html` 提供固定 `test.html` 的 case-owned 副本；Nginx 不得直接提供共享 provision bundle 中的文件。Case 目录和全部 Nginx runtime 目录必须是权限为 `0755` 的普通目录；runtime 目录和文档由经过认证的非 root Nginx worker 所有。文档和 `nginx.conf` 必须是权限为 `0644` 的普通文件。生成的配置只能有一个 `root` 指令，并且必须解析到该 case 自己的 `nginx-prefix/html` 目录。
+
+Wrk 启动前，runner 会请求 `http://127.0.0.1:8089/test.html`，要求返回 HTTP 200，并要求响应 body 的字节数和 SHA256 同时精确匹配不可变 provision manifest 与 case-owned 文件。`nginx.document-root.json` 使用 schema `nodrop.benchmark.nginx-document-root/v1`，记录 source identity、worker identity、目录与文档 metadata 以及 HTTP proof。
+
+固定 wrk 输出 parser 要求 non-2xx/3xx response 为零，并要求 connect、read、write、timeout socket error 全部为零；非零、重复或畸形的错误行都会使 row 失败。文档、配置、proof 与 wrk stdout/stderr 都会保留在 `artifact_manifest.json` 中。Accepted-series validator 会独立重验它们的路径、权限、身份、hash、精确 Nginx/wrk 命令、HTTP proof、解析后的 wrk 指标，以及与 `raw_runs.tsv` 的一致性。Nginx 证据缺失、过期或被修改都会使 series 无效。
+
+早期所有请求都返回 HTTP 403 的 Nginx row 没有执行预期 workload，因此属于无效性能证据，即使旧 runner 曾把 row 标记为 `ok` 也不例外。这些 row 不得汇总、发布，也不能因为后续运行成功而被追溯认定为通过。
+
+### Redis 生命周期与测量窗口
+
+两个 Redis row 在所有模式中使用同一生命周期。Server 在 workload cgroup 中启动，并且必须在 collector 启动前达到经过认证的 ready 状态。`redis.service.ready.json` 会证明 leader 的 TGID 等于 PID，绑定其 executable 与启动身份、精确 workload cgroup，并证明唯一的 case-owned Unix listener 由 root 所有且权限精确为 `0700`。随后 runner 会执行独立的 Redis-ready 文件系统 quiet-state 门禁。正式 case 必须达到 `settled`；smoke 会有意把该门禁记录为 `skipped-smoke`。
+
+门禁通过后才启动采集，所有 benchmark 业务请求都在采集区间内执行；采集仍处于活动状态时，runner 会重新认证并停止这一精确 Redis 实例。Redis leader 必须消失，case-owned socket 必须在停止 NoDrop 或 Sysdig 前移除。以下固定顺序属于对比合同：
+
+```text
+Redis ready and authenticated
+  -> Redis-ready filesystem quiet state
+  -> collector start
+  -> benchmark business requests
+  -> exact Redis stop and socket removal
+  -> collector stop
+```
+
+对于正式 Redis row，workload CPU total/user/system time 以及读写 I/O bytes 和 operations 使用 `redis-benchmark` 业务命令前后的 cgroup 差值。因此 Redis 启动、readiness 和精确 shutdown 不计入这些 row 值，尽管 shutdown 仍位于采集区间内。由于 cgroup `memory.peak` 不是可相减计数器，row 记录业务命令结束后立即读取的绝对值。`redis.business-cgroup.json` 会保存前后 sample 及这些语义。
+
+### NoDrop 全局停止活性合同
+
+NoDrop 将 enter/exit 配对与 STOP ioctl 排队的同线程 task work 视为两个独立 drain 判定条件。Armed map 为空只证明已接纳的 enter marker 已到达配对的 exit 处理；它不能证明所有 queued same-thread callback 都已恢复并完成。因此最终完成必须由 collector receipt 和 disabled runtime state 证明，不能仅根据 armed map 推断。
+
+当 armed snapshot 包含多个 TID 时，runner 只进行最长三秒、每 100 毫秒一次的只读采样。Map/BTF/owner 身份必须保持稳定，TID 集合只能单调不增。集合自然清空会完成这一诊断阶段；缩减为一个 TID 后进入现有精确 singleton 证明。若稳定的多 TID 集合仍未清空，则记录为 `passive-pending`，不发送 wake，也不据此判定成功。其确定性 `pending_reason` 为 `armed-map has <N> unresolved tasks; continuing authenticated natural drain without broad wake`，其中 `<N>` 必须等于最终未解决 TID 数量；其他 status 的证据不得携带该字段。身份漂移、集合增长或无法认证的 snapshot 都会 fail closed，绝不允许 broad wake。经过精确认证的 singleton journald adapter 仍限制为每个已证明阶段至多发送一个空 datagram，并在每次发送前立即重新认证 task 和 wait resource。
+
+Phase-2 journald nudge 不能仅凭观察到 collector 位于 STOP ioctl，或匹配某个 wait-channel 名称来授权。Journald 在经过认证的 epoll resource 上 rearm 后，runner 会建立一份完整的 `collector.log` baseline；其中必须已经包含且只包含一个 `nodrop-bpf-drain=sys-exit-detached` marker，并且没有 `retry error=` 行。随后 runner 等待 baseline 之后新追加一行 `nodrop-bpf-drain=stop-pending`。这次追加证明某个 STOP epoch 已经经过 `__proc_queue_stop_flush`。保留的 `post_stop_queue_proof` 会记录 baseline，以及截至新 marker 的已认证 prefix 行数、字节数和 SHA256。日志被替换、截断、prefix 改写、marker 缺失或顺序错误，以及任意 retry-error 行都会 fail closed。
+
+得到队列穿越证明后，runner 会重新认证同一 collector PID、start ticks、executable identity、control FD、request 和 control path 上的 STOP ioctl。采样到的 task state 和 `wchan` 只用于诊断；`wchan` 值不是授权条件，也不是 stable-identity 等值门禁。只有重新认证通过、再次证明同一 armed map 仍为空，并完成最终 journald identity/wait-resource 证明后，adapter 才能发送零字节 datagram。如果 collector 在任一检查点自然完成，runner 会记录该结果，不发送 phase-2 datagram。
+
+Collector completion 使用 `nodrop.collector.drain-settle/v2`，包含两个相互独立且绑定身份的绝对预算，默认每个阶段 180 秒。`armed_pairing` 阶段等待同一个 case-owned `collector.log` 中精确且完整的 `nodrop-bpf-drain=sys-exit-detached` 行。观察到该 marker 后，只允许单向进入 `stop_and_receipt`，并启动一份全新的预算；阶段不得回退，也不得重置任一预算。随后 `stop_and_receipt` 要求原 collector 退出、匹配的 completion receipt 报告 disabled state，且 live kernel state 一致。每次 sample 都必须绑定原 collector PID/start ticks 和 run ID。身份变化、任一阶段到期、receipt 缺失或最终状态仍活动都会使 case 失败。阶段 deadline 之后的完成只保留为 late diagnostic evidence，不能追认该失败 case 为 accepted。
+
+`collector.drain-settle.json` 会记录 `collector_log`、`phase_timeouts_sec`、`phase_elapsed_ms`、`sys_exit_detached_line`、`sys_exit_detached_prefix_bytes`、`sys_exit_detached_prefix_sha256`、`timeout_phase`、总 `elapsed_ms` 和本次尝试的 `drain_evidence` 路径。`collector_log` 必须指向最终经过 hash 绑定的 `collector.log`；accepted-series validator 会独立找到其中唯一且精确完整的 sys-exit-detached marker，并重新计算 marker 行号、截至该行换行符的 prefix 字节数及其 SHA256。每个 sample 记录 `phase`、总 elapsed 与阶段内 elapsed 毫秒数、collector state、receipt readiness，以及是否已观察到精确 marker。成功时两个阶段的 elapsed 值和三个 marker-binding 值都必须存在并与最终日志匹配；超时时由 `timeout_phase` 指明耗尽预算的阶段。该阶段拆分不改变 singleton phase-2 的 `post_stop_queue_proof`：其经过认证的 baseline、新追加的 `stop-pending` marker、prefix hash、STOP 重新认证和最终有界 journald nudge 仍是独立且保持不变的合同。
+
+STOP ioctl 仍保留有界的五秒 queued-work wait。该 wait 到期表示进度尚未完成，而不是失败：它返回 `EINPROGRESS`，输出 `nodrop-bpf-drain=stop-pending`，并且不得修改 `last_error`。Inflight-builder timeout 或其他真实错误仍然失败。Collector 日志中出现任何 `retry error=` 行时，即使后续证据看似完整也必须拒绝 case。保留证据必须包含 pending duration 和 progress count、每次尝试的 drain proof、`collector.drain-settle.json`、`nodrop.stop-liveness.json`、匹配的 receipt 与 disabled state，以及精确 raw-line/`threadlet_emitted` 守恒。该合同不承诺固定停机延迟。
+
+### 共同事件 oracle
+
+Oracle 在对比捕获前写入 expected JSONL，其 canonical key 为：
+
+```text
+TID + syscall + fd + size + offset + marker
+```
+
+TGID 只作为审计元数据，因为当前 NoDrop `pwrite` 原始记录不包含 TGID。NoDrop parser 读取 `.buf`；Sysdig parser 使用同一个固定 `sysdig` binary 读取 `.scap`，并选择已经完成的 `pwrite` 事件方向。每个 row 报告 expected、observed、matched、duplicate、missing、unexpected、success ratio、self-reported drops，以及封存后的 capture/canonical hashes。
+
+NoDrop 正式验收要求 oracle ratio 为 1.0，同时 raw line/threadlet 精确守恒，drop 和 invariant 类别全部为零。Sysdig missing event 或自报 drop 仍是有效对比结果，必须与性能同时展示；工具启动、解析、artifact 或清理失败仍会使 case 失败。
+
+### 结果与原始 artifact 合约
+
+Guest 生成 `manifest.json`、`raw_runs.tsv`、`summary.tsv`、`comparisons.tsv`、`invariant_violations.tsv`、`common_event_oracle.tsv`、`artifact_manifest.json` 和每 case 日志。成功的原生捕获会先对文件和父目录执行 fsync，完成两次 hash、两次完整 EOF 解析和 case invariant 检查，并且只有在 module/BPF/cgroup/dmesg 清理成功后才删除。`artifact_manifest.json` 保留原始身份和绑定 case verification 的删除回执。正式套件遇到第一个失败 case 时会保留该 raw capture 并立即停止。
+
+每个保留的 `collector.command.txt` 都会按模式使用精确 argv grammar 验证。NoDrop 必须使用固定的 `build-vm/nodrop_bpf_ctl start --mode global --uid all --data-snaplen 80 --ring-size-mb 8` 顺序以及经过认证的 case/output/binary 路径。Sysdig 必须使用固定 bundle 中的 `sysdig-artifacts/sysdig`、精确的 kmod 或 `--modern-bpf` flag 顺序、`-s 80` 和 case-owned `.scap` 路径。缺失、重排、重复、legacy、压缩、selector 或尾随 filter token 都会使 series 无效。
+
+正式对比容量按单个 case 上界而不是完整矩阵累计计算：当前固定为 8 GiB 活跃原生捕获、1 GiB case 证据和一个实际分配的 5 GiB cleanup reserve。因此 Guest 在分配 reserve 前要求 14 GiB，可用 reserve 激活期间要求 9 GiB。当前 Host 单文件系统布局为 qcow2 增长、一个失败结果副本、一个 accepted series 和 Host reserve 共预留 29 GiB。失败清理前会释放 reserve，accepted series 中不得残留该文件。
+
 ## Producer 隔离
 
 隔离 workload 将高频 producer 线程和 latency 线程固定到不同 Guest vCPU。正式运行中，latency 线程使用一毫秒 absolute sleep，并恰好记录 20,000 个唤醒延迟样本。每个模式都运行 producer-off 和 producer-on 两种 case，并报告 P50、P95、P99、最大值和 producer throughput。
@@ -107,9 +200,9 @@ Host 在启动 VM 前使用同一个 Guest 估算器。它按文件系统设备�
 
 ## 性能 Guest
 
-正式结果使用 `nodrop-perf-68` libvirt domain：Ubuntu 24.04.4、Linux 6.8.0-124、4 vCPU、8 GiB RAM、host-passthrough CPU、固定 vCPU 和内部 `clean` snapshot。2-vCPU/4-GiB 的 `kmod-noble-68` Guest 只用于功能 smoke。
+内部开销结果使用 `nodrop-perf-68`，Sysdig 对比结果使用 `nodrop-compare-68`。两个正式 domain 都使用 Ubuntu 24.04.4、Linux 6.8.0-124、4 vCPU、8 GiB RAM、host-passthrough CPU、静态且互不重叠的 vCPU pin、独立 emulator pin 和内部 `clean` snapshot。2-vCPU/4-GiB 的 `kmod-noble-68` Guest 只用于功能 smoke。
 
-克隆 Guest 时，应先提高 persistent maximum vCPU 数量，再设置 current vCPU 数量。首次网络 oracle 前还必须替换克隆的 netplan MAC match 并重置 machine identity。只有 hostname、DHCP、kernel、BTF、toolchain、taint、vCPU 数、内存和 pinning 全部验证后，才能创建 clean snapshot。
+克隆 Guest 时，应先提高 persistent maximum vCPU 数量，再设置 current vCPU 数量。首次网络 oracle 前还必须替换克隆的 netplan MAC match 并重置 machine identity。应把独立核验过的 Guest SSH host key 登记到 runner 的严格 `KNOWN_HOSTS` 文件中，不能为了新克隆关闭 host-key 检查。只有 hostname、DHCP、kernel、BTF、toolchain、taint、vCPU 数、内存、pinning 和严格 SSH 身份全部验证后，才能创建 clean snapshot。
 
 正式运行前，Host runner 会拒绝并发 VM，记录 Host topology 和 libvirt pinning，把所有可用 CPU governor control 切换为 `performance`，并在任意退出路径恢复原来的精确值。持久化的 before、active 和 after governor 文件必须证明恢复状态与初始状态逐字节一致。
 
@@ -117,9 +210,13 @@ Host 在启动 VM 前使用同一个 Guest 估算器。它按文件系统设备�
 
 正式 runner 把后台工作视为实验合同的一部分。在专用 Guest 内，它会发现全部 system-manager timer，先对 timer/scheduler 触发源应用 runtime mask，暂停 timer unit 和活动 cron scheduler，并在触碰其 trigger service 前证明这些触发源已经 inactive。已经运行的 trigger service 会保持未 mask，让 package service、lock 和真实 apt/dpkg/unattended-upgrade worker 自然结束；连续两个 quiet sample 后，guard 才会 runtime-mask trigger service，并执行最终的全 unit 验证。发现过程会合并 concrete timer unit file 和全部 loaded concrete timer instance，包括已实例化 template 及 transient/generated unit。未实例化的 `name@.timer` 定义会进入证据和环境 fingerprint，但不会被当作可运行 unit 查询。`systemctl mask` 或 `systemctl stop` 返回成功只属于动作证据：全部 timer 和 takeover 时处于 active 的 scheduler 都必须在 30 秒内，以 250 毫秒间隔连续两个 sample 保持 `ActiveState=inactive`、runtime mask 生效且没有 pending job。每次状态读取都必须成功返回完整的 common 及 unit-type-specific property 集；partial 输出、已选 unit 缺失、命令 timeout，或在 absolute deadline 到达时及之后才返回的结果，都会 fail-closed。Runtime mask 可能使 takeover 时 active 的 timer 进入 systemd 锁存的 `failed` 状态。在同一个 30 秒预算内，guard 可以对每个此类 timer 或原本 active 的 scheduler 执行一次 `reset-failed`；这只是修复动作，不是验收成功，后续 sample 仍必须证明该 unit 真正进入 inactive。Takeover 前已经 failed 的 unit 和任何 trigger service 都不会被 reset。后续 180 秒 package-quiescence 预算覆盖 trigger 状态、锁持有者和进程身份查询的完整链路。只有截断 comm、精确脱敏 argv 角色和 `unattended-upgrades.service` cgroup 全部匹配时，常驻的 `unattended-upgrade-shutdown --wait-for-signal` 才会被视为 benign；任何近似项和真实 worker 即使 `write_bytes=0` 也仍然阻塞。完整 argv 永远不会写入证据。Runner 绝不会 stop、kill 或 reset trigger service，也不会使用 `cgroup.kill` 制造空闲状态。`guest-noise-control.json` 会记录发现的 unit、锁持有者、脱敏进程角色、执行动作、有序 `activation_sequence`、`inactive_settle` sample，以及成功或失败时的完整 `active_attempt`。
 
-直接 Guest 执行和非正式 smoke 保留默认的 `live` 恢复路径。该路径以 500 毫秒间隔最多轮询 180 秒，并要求连续两个 sample 同时满足规范化 takeover 状态精确一致、没有 unit 级 pending `Job`、trigger service 已 inactive 且无需 daemon-reload。`JobType` 继续只作为可选诊断证据，因为它属于 job object 而不是 unit object。Late success 会被拒绝，`restore_settle` 会保存这次有界尝试。该 live 路径是直接 Guest 使用时的安全合同，不能生成正式性能证据。
+直接 Guest 执行和非正式 smoke 保留默认的 `live` 恢复路径。完整的原始 takeover projection 及其 SHA256 始终保留。恢复目标只允许在一种精确认证的情况下与原始 projection 不同：某个 present、loaded 且 active 的 `.timer` 在 takeover 时处于瞬态 `sub_state=running`，并且其列出的 trigger service 在同一份 takeover 状态中被独立认证为 present、loaded 且 `active` 或 `activating`，则在该 trigger 自然结束后，timer 的预期稳定状态是 `active/waiting`。`restore_target.normalizations` 及对应 restore 证据会记录 timer、原始与预期状态、已认证 trigger 状态、原因，以及原始/目标 projection hash。观测到的 restore sample 绝不会被规范化；重启后的 timer 必须真实报告 `active/waiting`。
+
+其他所有 projected field 和 unit 状态仍必须与 takeover 状态精确一致，包括 runtime mask。Trigger service 必须 inactive，unit 级 `Job` 必须为空，daemon-reload 状态必须干净。该路径以 500 毫秒间隔轮询，共享一个绝对 180 秒 deadline，并要求连续两个精确匹配的 sample。`JobType` 继续只作为可选诊断证据，因为它属于 job object 而不是 unit object。在 deadline 到达时或之后才返回的结果，即使其他内容匹配也会被拒绝。若 `snapd.snap-repair.service` 查询恰好成为跨过 deadline 的那次查询，它只是普通的 late 诊断证据，不是 snapd 特例，不允许延长预算，也不授权规范化其他状态。`restore_settle` 会保存这次有界尝试。该 live 路径是直接 Guest 使用时的安全合同，不能生成正式性能证据。
 
 只有正式 outer runner 可以请求 `host-clean-snapshot` 恢复。Guest 会保留全部 Runner 创建的 runtime mask，不会 unmask 或 restart maintenance unit，并封存 selected-unit inventory 和 quiet projection，最终进入 `handoff-ready`，restore 状态为 `awaiting-host-revert`。Guest manifest 会记录 `runtime_evidence_disposition=provisional-awaiting-host-revert`；它不能宣称已经恢复或验收。
+
+Manifest 会根据实际 noise-control 证据派生 `runtime_evidence_disposition`，而不是根据请求的 restore 路径：精确的 live restore 为 `restored`，有效且已封存的 deferred handoff 为 `provisional-awaiting-host-revert`，任何失败、不完整或不匹配的 restore 都为 `not-accepted`。因此，仅选择非 deferred 路径绝不允许 manifest 自行宣称 `restored`。该 disposition 只是证据分类，不是 baseline eligibility。`accepted_baseline_eligible` 仍是一组独立且严格的合取条件，包括 suite 状态为 completed、完整 formal contract、cgroup 与 filesystem-settle 门禁，以及可接受的 runtime 证据；deferred candidate 在晋升前仍必须通过 outer Host verifier、clean-snapshot reversion 和 runner attestation。
 
 收集 Guest 结果并记录 Host pre-restore 证据后，Host 会执行最后一次只读 SSH 验证。它重新计算已封存 projection，并证明全部 Runner 所属 mask 仍然有效、所有已选 timer/scheduler/trigger unit 都处于 inactive 且没有 job、daemon-reload 状态干净、package lock 和匹配的 maintenance process 为空，以及 live projection 与 Guest seal 一致。生成的 `guest-handoff.pre-revert.json` 状态为 `verified`。这是最后一个允许执行的 Guest 命令；之后禁止再次 SSH。随后 Host 使用有界 libvirt 操作，在需要时 destroy 正在运行的 domain，还原请求的 `clean` snapshot，验证 VM/snapshot 身份未变化且最终状态为 `shut off`，并写入状态为 `restored-by-clean-snapshot` 的 `guest-restoration.json`。Host 不会仅为再次检查 snapshot 而重新启动 Guest。
 
@@ -138,13 +235,13 @@ VM 仍活动时，Runner 会先记录稳定的 pre-restore 视图，完成最后
 1. 对同一 commit 通过确定性检查、构建和严格运行时 smoke。
 2. 使用稳定的 VM 定义、快照、vCPU/内存配置、存储、governor 和 workload 工具链。
 3. 确认生成的 Guest/Host 磁盘计划通过，并检查对比工具产物；不得用固定可用空间猜测替代动态门禁。
-4. 在查看结果前预先定义模式、workload、重复次数、warm-up、时长、过滤范围和验收阈值。
+4. 在查看结果前预先定义模式、workload、重复次数、warm-up、时长、过滤范围、snaplen、工具 artifact hashes 和验收阈值。
 5. 记录每个模式是 `global` 还是 `targeted`，以及属于 primary 还是 extended 对比。
 6. 使用唯一 marker 和输出目录，不得向旧运行追加含义不明的数据行。
 
 ## 可比性
 
-不得把全局 Sysdig 采集和定向 NoDrop 采集表述为等价。原始数据、汇总、表格和结论都必须保留 benchmark 的 comparability 标签。只有 workload、时长、CPU/内存、采集范围、输出位置、warm-up 和运行次数一致时，才可直接比较 workload throughput。
+不得把全局 Sysdig 采集和定向 NoDrop 采集表述为等价。正式对比使用带 `--uid all` 的 `nodrop-global`；global safety 失败会阻止套件，而不是改变 scope。原始数据、汇总、表格和结论都必须保留 comparability 标签。只有 workload、时长、CPU/内存、采集范围、snaplen、输出文件系统、warm-up 和运行次数一致时，才可直接比较 workload throughput。
 
 过滤更少事件可以是合法产品模式，但不能在不说明的情况下被当作相对全局采集的性能优势。同样，事件成功提交和实际写入字节数是不同指标；条件允许时应同时报告。
 
@@ -156,9 +253,11 @@ VM 仍活动时，Runner 会先记录稳定的 pre-restore 视图，完成最后
 - tool/mode、对比范围、filter、workload 命令和 throughput metric；
 - driver/event seen、用户态 success、drop 及其分类；
 - 适用时的 attach 成功/失败、skipped/filtered、timeout 和 active thread；
-- capture-success ratio 和输出字节数；
-- workload 和 collector cgroup CPU、`memory.peak` 及 I/O 统计；
+- NoDrop capture-success ratio、Sysdig 原生计数和输出字节数；
+- workload 和 collector cgroup CPU、`memory.peak` 及 I/O 统计；正式 Redis row 使用业务命令 CPU/I/O 差值和业务结束后的绝对 `memory.peak`；
 - 每 case 文件系统 writeback quiet-state 证据；
+- Redis ready/stop 身份证明、独立 pre-capture quiet-state 证据和业务窗口 cgroup 证据；
+- NoDrop armed-pairing/passive-drain 证明、pending duration 与 progress count、身份绑定的 `collector.drain-settle.json`、绑定 baseline/prefix 的 `post_stop_queue_proof` 和 `nodrop.stop-liveness.json`，其中 collector `retry error=` 行必须为零；
 - Guest timer/service 噪声控制、封存 handoff、最终 Host verifier、clean-snapshot 恢复和 suite 级文件系统 settle 证据；
 - Host logical-CPU shield 计划、全树 cpuset 门禁、before/active/pre-restore/after 证据、已记录的默认节点变化，以及严格的 controller/runtime-control 语义恢复；
 - Guest 剩余矩阵磁盘检查，以及 Host initial/pre-rsync/completion 容量证据；
@@ -167,13 +266,15 @@ VM 仍活动时，Runner 会先记录稳定的 pre-restore 视图，完成最后
 - stdout/stderr、状态、dmesg delta 和 invariant violation；
 - 清理结果和最终模块状态。
 
-Lua 套件会生成 `manifest.json`、`raw_runs.tsv`、`summary.tsv`、`comparisons.tsv`、`invariant_violations.tsv` 和每 case 日志。现有对比套件继续生成 primary/extended summary、iteration delta 和 merged CSV。派生图表应以原始表为事实来源。正式 deferred Guest 会把 raw capture 标记为 `retained-awaiting-host-attestation` 并继续保留；Host 收集后会重新验证行数、字节数和 SHA256，只有 runner attestation 与 baseline 晋升成功后才删除。Handoff、恢复、attestation 或晋升失败时必须保留 raw 证据。
+Lua 套件会生成 `manifest.json`、`raw_runs.tsv`、`summary.tsv`、`comparisons.tsv`、`invariant_violations.tsv` 和每 case 日志。Sysdig 套件增加 `common_event_oracle.tsv` 和 `artifact_manifest.json`。派生图表必须以 raw table 为事实来源。Lua v2 deferred Guest 仍保留 raw 文件，交由 Host 在 accepted 后清理。Sysdig 套件则在每个成功 case 完整验证后于 Guest 内删除 capture，并记录 `removed-after-case-verification`；Host 收集后认证这些删除回执。失败的 Sysdig case 最多保留首个失败 raw capture，且不得被认证或发布。
 
 ## Settled 采集证据
 
 每个非 baseline 的 Lua benchmark case 都必须等 workload 完整退出后，才能接受采集证据。在 collector 仍运行时，套件持续轮询一组 status JSON 和 collector stats，直到规范化后连续两组完整数据逐字节等价。完整数据要求 active workload thread 为零、计数字段齐全，并且 eBPF status 与 collector statistics 一致。
 
 只有第二组相同数据会写为 `status.settled.json` 和 `stats.settled.env`。随后停止 collector。Control stop 只有验证匹配的 completion receipt 和 live disabled kernel state 后才成功，其 `nodrop-final` statistics 还必须与 settled statistics 相同。所有新生成 raw `.buf` 文件中的换行分隔事件总数必须等于 `threadlet_emitted`；`artifacts.tsv` 保存每个文件的 byte count、line count 和 SHA256。计数未 settled、final stats 发生变化、receipt 或 raw 输出缺失、行数不匹配都会使 case 失败。
+
+对于 Redis `nodrop-global` 对比 case，“workload 完成”是指业务命令已经返回，并且经过认证的 Redis leader 及其 Unix socket 已在采集保持活动时移除。随后 NoDrop stop 验收还要求身份绑定的 drain/settle 证据和 `nodrop.stop-liveness.json` 报告成功。最终 receipt 不能覆盖 collector `retry error=` 行、collector/run 身份变化、settle timeout 或 raw-line/threadlet 不匹配。
 
 ## 运行纪律
 
@@ -191,7 +292,7 @@ Lua 套件会生成 `manifest.json`、`raw_runs.tsv`、`summary.tsv`、`comparis
 
 应报告多次重复的 P50/P95/P99 和 CV，而不是挑选最好的一次。Throughput CV 超过 5%、producer throughput CV 超过 5%或 latency-P99 CV 超过 10%时，对应结果为 inconclusive，必须完整重跑，不能选择性替换。
 
-只有来自 `nodrop-perf-68` 的完整正式运行才能提供可引用的性能数字或 accepted baseline。`kmod-noble-68`、smoke 模式、不完整的 mode/workload 矩阵或少于十次重复的结果，只能作为功能回归证据。
+只有来自 `nodrop-perf-68` 的完整正式运行才能提供内部开销数字，只有 `nodrop-compare-68` 能提供 NoDrop/Sysdig 对比数字。`kmod-noble-68`、smoke 模式、dirty source、不完整矩阵、少于十次重复或 inconclusive block 只能作为功能或诊断证据。
 
 ## Accepted Baseline 生命周期
 
@@ -203,4 +304,6 @@ Host runner 为正式运行创建唯一的源码 tar snapshot，并校验传输�
 
 Accepted 目录采用精确的 16 文件普通文件合同：`manifest.json`、`summary.tsv`、`guest-noise-control.json`、`suite-filesystem-settle.json`、`host-disk-budget.json`、`source-snapshot.json`、`source-provenance.before.json`、`source-provenance.after.json`、`host-governors.before.tsv`、`host-governors.active.tsv`、`host-governors.pre-restore.tsv`、`host-governors.after.tsv`、`host-cpu-shield.pre-restore.json`、`host-cpu-shield.after.json`、`guest-restoration.json` 和 `runner-attestation.json`。Attestation 会哈希绑定其 schema 要求保留的每个文件，并绑定源码传输身份、Guest 封存 handoff、clean-snapshot 恢复、Host shield/governor 生命周期及清理结果。只有固定 bundle 验证通过后，才通过原子 no-replace rename 晋升 pending 目录。信号、运行、清理、handoff、snapshot 恢复、attestation 或晋升任一步失败都会删除 Runner 所属的 pending 状态，且不得留下本次失败运行产生的 baseline。已有 accepted series 必须通过验证，并且永不覆盖。
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->
+Sysdig series 独立保存在 `/srv/kernel-module-lab/baselines/nodrop_bpf/nodrop-compare-68/sysdig-comparison/series/<fingerprint>/`。它使用 `nodrop.benchmark.sysdig-runner-attestation/v1`，哈希绑定七个 Guest 结果文件和同一套 Host/source/governor/shield/restoration 证据。Lua v2 的 16 文件合同保持逐字节兼容，两个 series 都不能覆盖已有 accepted fingerprint。
+
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

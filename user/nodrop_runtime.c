@@ -153,24 +153,6 @@ static int wait_armed_tids_empty(struct nodrop_bpf *skel)
 	}
 }
 
-static int stop_recording_with_resume(int fd)
-{
-	int attempt;
-
-	for(attempt = 0; attempt < 100; ++attempt) {
-		if(ioctl(fd, NOD_IOCTL_STOP_RECORDING) == 0) {
-			return 0;
-		}
-		if(errno != EINPROGRESS) {
-			return -errno;
-		}
-		/* In self/global capture the current control TID may need one
-		 * same-thread monitor task-work pass before STOP can finish. */
-		usleep(1000);
-	}
-	return -ETIMEDOUT;
-}
-
 int enable_nodrop_bpf_threadlet_runtime(const struct nod_runtime_config *runtime,
 					const struct nod_filter_config *filter)
 {
@@ -307,14 +289,11 @@ int quiesce_nodrop_bpf_ingress(struct nodrop_bpf *skel)
 
 int stop_nodrop_bpf_threadlet_recording(void)
 {
-	int rc;
-
 	if(g_nodrop_bpf_ctl_fd < 0) {
 		return -EBADF;
 	}
-	rc = stop_recording_with_resume(g_nodrop_bpf_ctl_fd);
-	if(rc != 0) {
-		return rc;
+	if(ioctl(g_nodrop_bpf_ctl_fd, NOD_IOCTL_STOP_RECORDING) != 0) {
+		return -errno;
 	}
 	fprintf(stderr, "nodrop-bpf-drain=kernel-stop-complete\n");
 	return 0;

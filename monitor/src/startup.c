@@ -16,8 +16,7 @@
 #include "mmheap.h"
 #include "pkeys.h"
 #include "dynlink.h"
-
-#define START "_start"
+#include "xstate.h"
 
 #define NOREACH __builtin_unreachable();
 #define ARCH_SET_FS        0x1002
@@ -38,8 +37,11 @@ static char mmheap_pool[NOD_MONITOR_MEM_SIZE];
 
 // declarations of processing logic
 int nod_monitor_main(char *buffer, struct nod_buffer_info *buffer_info,
-                     const struct nodrop_bpf_policy *policy, int is_last);
-weak void nod_monitor_init(int argc, char *argv[], char *env[]) {};
+                     const struct nodrop_bpf_policy *policy, int is_last,
+                     int raw_output_fd, int store_dir_fd,
+                     uint64_t output_start_us);
+weak void nod_monitor_init(int argc, char *argv[], char *env[],
+                           const struct nod_stack_info *stack) {};
 weak void nod_monitor_exit(long code) {};
 
 // declarations of startup
@@ -52,23 +54,6 @@ weak void init();
 weak void _fini();
 int __libc_start_main(int (*)(), int, char **,
                       void (*)(), void(*)(), void(*)());
-
-__asm__(
-        ".text \n"
-        ".global " START " \n"
-START ": \n"
-"	xor %rbp,%rbp \n"
-"	mov %rsp,%rdi \n"
-".weak _DYNAMIC \n"
-".hidden _DYNAMIC \n"
-"	lea _DYNAMIC(%rip),%rsi \n"
-"	andq $-16,%rsp \n"
-"	call " START "_c \n"
-"	mov $60,%rax \n"
-"	mov $-1,%rdi \n"
-"	syscall \n"
-"	hlt \n"
-);
 
 // uint64_t start, end, last_solved;
 // static uint64_t read_time(void) {
@@ -92,8 +77,8 @@ nod_restore_context(struct nod_stack_info *p) {
 	        // end = read_time();
 	        // printf("\n-%llu-%llu-\n", end - start, p->buffer_info->n_solved_evts - last_solved);
 	        // last_solved = p->buffer_info->n_solved_evts;
-	        ASSERT_EXIT(likely(ioctl(p->ioctl_fd, NOD_IOCTL_RESTORE_CONTEXT, p) != -1),
-	                    "restore context ioctl failed",);
+	        nod_xstate_restore_and_ioctl(p, p->ioctl_fd,
+				       NOD_IOCTL_RESTORE_CONTEXT);
 	    }
     NOREACH
 }
@@ -200,10 +185,11 @@ static void
 nod_start_main(int argc, char **argv, char **env) {
     struct nod_stack_info *p = (struct nod_stack_info *) argv[argc - 1];
     struct nodrop_bpf_policy policy = {};
+    int monitor_called = 0;
 
     if (unlikely(p->fsbase == 0)) {
         nod_initialize(p);
-        nod_monitor_init(argc, argv, env);
+        nod_monitor_init(argc, argv, env, p);
     } else {
         ASSERT_EXIT(likely(__info.fsbase != 0 &&
                            syscall(SYS_arch_prctl, ARCH_SET_FS,
@@ -255,10 +241,19 @@ nod_start_main(int argc, char **argv, char **env) {
 #endif
     }
 
+    monitor_called = 1;
     nod_monitor_main(p->buffer, p->buffer_info, &policy,
-                     unlikely(SYSCALL_EXIT_FAMILY(p->nr)));
+                     unlikely(SYSCALL_EXIT_FAMILY(p->nr)),
+                     p->raw_output_fd, p->store_dir_fd,
+                     p->output_start_us);
 
 out:
+    if(!monitor_called && p->raw_output_fd >= 0) {
+        (void)close(p->raw_output_fd);
+    }
+    if(p->store_dir_fd >= 0) {
+        (void)close(p->store_dir_fd);
+    }
     p->hash = nod_calc_hash(p);
     nod_restore_context(p);
 

@@ -8,7 +8,7 @@ The installed `nodrop_bpf` command coordinates the kernel module, control tool, 
 
 ```bash
 sudo nodrop_bpf load
-sudo nodrop_bpf start --mode global
+sudo nodrop_bpf start --mode global --uid all
 nodrop_bpf status --json
 sudo nodrop_bpf stop
 ```
@@ -17,35 +17,43 @@ sudo nodrop_bpf stop
 
 ## Capture Modes
 
-Capture all events allowed by the loader filters:
+Capture the system-global event set across all UIDs:
 
 ```bash
-sudo nodrop_bpf start --mode global
+sudo nodrop_bpf start --mode global --uid all
+```
+
+Capture the global event set for one UID:
+
+```bash
+sudo nodrop_bpf start --mode global --uid 1000
 ```
 
 Capture one numeric PID:
 
 ```bash
-sudo nodrop_bpf start --mode targeted --pid 1234
+sudo nodrop_bpf start --mode targeted --pid 1234 --uid 1000
 ```
 
 Capture tasks whose `task->comm` matches a process name:
 
 ```bash
-sudo nodrop_bpf start --mode targeted --name helloworld
+sudo nodrop_bpf start --mode targeted --name helloworld --uid all
 ```
 
 Process-name targeting remains active for matching tasks; it is not a one-time lookup that resolves the name to a single PID.
+
+`--uid all` maps to the disabled UID filter. Numeric UIDs preserve the existing filter behavior. Omitting `--uid` preserves the previous selector semantics: global/PID capture defaults to UID 1000, while a process-name selector without an explicit UID remains unfiltered by UID. Formal system-global runs always pass `--uid all` explicitly. A legacy control state file without `target_uid` is still read as UID 1000.
 
 ## Run a Lua Policy
 
 Pass an absolute, readable policy path with `--script`:
 
 ```bash
-sudo nodrop_bpf start --mode global \
+sudo nodrop_bpf start --mode global --uid all \
   --script /usr/lib/nodrop_bpf/lua/syscall_count.lua
 
-sudo nodrop_bpf start --mode global \
+sudo nodrop_bpf start --mode global --uid all \
   --script /usr/lib/nodrop_bpf/lua/showcase.lua
 ```
 
@@ -58,7 +66,7 @@ nodrop_bpf status --json
 nodrop_bpf doctor
 ```
 
-Status reports the enabled and runtime states, target, collector state, gate readiness, active threads, capture outcomes, attach results, flush reasons, invariant state, last error, and optional Lua health. Important counters include `seen`, `emitted`, `dropped`, `skipped`, and `filtered`. A nonzero `dropped` count is a lossless-contract violation and must be investigated, not treated as an acceptable steady-state outcome.
+Status reports the enabled and runtime states, PID/name target, `target_uid`, human-readable `uid_scope`, collector state, gate readiness, active threads, capture outcomes, attach results, flush reasons, invariant state, last error, and optional Lua health. `uid_scope` is `all`, a numeric UID, or `unknown` when no control state exists and the unchanged kernel ABI cannot supply it. Important counters include `seen`, `emitted`, `dropped`, `skipped`, and `filtered`. A nonzero `dropped` count is a lossless-contract violation and must be investigated, not treated as an acceptable steady-state outcome.
 
 ## Read Aggregated Analysis
 
@@ -72,6 +80,23 @@ curl http://localhost:9109/metrics
 ```
 
 The read-only sidecar scans completed JSONL lines and atomically updates `/tmp/nodrop_bpf/analysis.snapshot.json`. The snapshot contains bounded thread, process, and global views; Prometheus receives global data and at most 20 active processes, without TID labels. Sidecar failure cannot close the capture gate or stop `.buf` output.
+
+## Trusted Output Store
+
+Prepare the fixed store before loading the module:
+
+```bash
+sudo install -d -o root -g root -m 1777 /tmp/nodrop
+```
+
+At module initialization, NoDrop opens and validates this root-owned directory.
+For each monitor invocation it creates the raw file as root with mode `0600`
+and injects that file descriptor plus a trusted store-directory descriptor into
+the traced thread. Lua result files are opened relative to the injected
+directory descriptor. The monitor therefore never resolves `/tmp/nodrop`
+through the traced task's mount namespace, including a systemd `PrivateTmp`.
+Changing the directory after module load does not retarget an active module;
+stop capture and reload the module after deliberate store replacement.
 
 ## Runtime Paths
 
@@ -102,4 +127,4 @@ Stop first closes new syscall admission, drains in-flight entry sections, waits 
 
 Module replacement changes the active kernel path and should be treated as a maintenance operation. Preserve `status --json`, collector logs, and the relevant kernel log interval when diagnosing a failure.
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

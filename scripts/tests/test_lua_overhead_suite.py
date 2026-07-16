@@ -996,6 +996,26 @@ class GuestNoiseControlTests(unittest.TestCase):
                     control.activate()
                 systemctl.assert_not_called()
 
+    def test_deferred_contract_accepts_suite_specific_vm_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker = write_deferred_marker(root)
+            control = GuestNoiseControl(
+                root / "guest-noise-control.json",
+                required=True,
+                restore_mode=NOISE_RESTORE_MODE_HOST_CLEAN_SNAPSHOT,
+                deferred_vm_name="nodrop-compare-68",
+            )
+            environment = deferred_restore_env(
+                NODROP_BPF_VM_NAME="nodrop-compare-68",
+                NODROP_BPF_GUEST_MARKER=str(marker),
+            )
+            with mock.patch.dict(os.environ, environment, clear=True):
+                identity = control.validate_deferred_contract()
+
+            self.assertEqual(identity["vm"], "nodrop-compare-68")
+            self.assertEqual(identity["snapshot"], "clean")
+
     def test_unit_state_rejects_nonzero_systemctl_with_complete_stdout(self):
         with tempfile.TemporaryDirectory() as tmp:
             control = GuestNoiseControl(
@@ -1259,6 +1279,91 @@ class GuestNoiseControlTests(unittest.TestCase):
                 control.fingerprint_contract()["timer_selection"],
                 "all-system-manager-timers",
             )
+
+    def test_discovery_requires_and_fingerprints_quiesce_services(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            control = GuestNoiseControl(
+                Path(tmp) / "guest-noise-control.json",
+                required=True,
+                quiesce_service_units=("systemd-timesyncd.service",),
+            )
+            states = {
+                "custom.timer": noise_unit_state("custom.timer"),
+                "custom.service": noise_unit_state("custom.service"),
+                "cron.service": noise_unit_state(
+                    "cron.service", present=False
+                ),
+                "anacron.service": noise_unit_state(
+                    "anacron.service", present=False
+                ),
+                "systemd-timesyncd.service": noise_unit_state(
+                    "systemd-timesyncd.service",
+                    active_state="active",
+                    sub_state="running",
+                ),
+            }
+            with mock.patch.object(
+                control, "_list_timer_units", return_value=["custom.timer"]
+            ), mock.patch.object(
+                control,
+                "_unit_state",
+                side_effect=lambda unit, **kwargs: states[unit],
+            ):
+                control.discover()
+
+            self.assertEqual(
+                control.quiesce_service_units,
+                ["systemd-timesyncd.service"],
+            )
+            self.assertEqual(
+                control.before["systemd-timesyncd.service"]["active_state"],
+                "active",
+            )
+            self.assertEqual(
+                control.fingerprint_contract()["quiesce_service_units"],
+                ["systemd-timesyncd.service"],
+            )
+            fingerprint_state = control.fingerprint_contract()[
+                "quiesce_service_states"
+            ]["systemd-timesyncd.service"]
+            self.assertEqual(fingerprint_state["active_state"], "active")
+            self.assertNotIn(
+                "active_enter_timestamp_monotonic", fingerprint_state
+            )
+            self.assertEqual(
+                control.evidence["policy"]["quiesce_service_units"],
+                ["systemd-timesyncd.service"],
+            )
+
+    def test_quiesce_service_overlap_with_timer_trigger_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            control = GuestNoiseControl(
+                Path(tmp) / "guest-noise-control.json",
+                required=True,
+                quiesce_service_units=("custom.service",),
+            )
+            states = {
+                "custom.timer": noise_unit_state(
+                    "custom.timer", triggers=("custom.service",)
+                ),
+                "custom.service": noise_unit_state("custom.service"),
+                "cron.service": noise_unit_state(
+                    "cron.service", present=False
+                ),
+                "anacron.service": noise_unit_state(
+                    "anacron.service", present=False
+                ),
+            }
+            with mock.patch.object(
+                control, "_list_timer_units", return_value=["custom.timer"]
+            ), mock.patch.object(
+                control,
+                "_unit_state",
+                side_effect=lambda unit, **kwargs: states[unit],
+            ), self.assertRaisesRegex(RuntimeError, "overlaps"):
+                control.discover()
+
+            self.assertEqual(control.evidence["status"], "failed-discovery")
 
     def test_active_cron_with_unsafe_kill_mode_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2594,6 +2699,324 @@ class GuestNoiseControlTests(unittest.TestCase):
             self.assertFalse(
                 control.evidence["restore"]["host_revert_required"]
             )
+            self.assertEqual(
+                control.evidence["restore_target"]["normalizations"], []
+            )
+
+    def test_restore_normalizes_real_apt_timer_trigger_transient(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            control = GuestNoiseControl(
+                Path(tmp) / "guest-noise-control.json", required=True
+            )
+            timer = "apt-daily-upgrade.timer"
+            trigger = "apt-daily-upgrade.service"
+            control.timer_units = [timer]
+            control.trigger_service_units = [trigger]
+            takeover = {
+                timer: noise_unit_state(
+                    timer,
+                    active_state="active",
+                    sub_state="running",
+                    triggers=(trigger,),
+                ),
+                trigger: noise_unit_state(
+                    trigger,
+                    active_state="activating",
+                    sub_state="start",
+                    job="73 /org/freedesktop/systemd1/job/73",
+                    job_type="start",
+                ),
+            }
+            restored = {
+                timer: noise_unit_state(
+                    timer,
+                    active_state="active",
+                    sub_state="waiting",
+                    triggers=(trigger,),
+                ),
+                trigger: noise_unit_state(trigger),
+            }
+            control.before = takeover
+            control.activation_started = True
+            completed = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.object(
+                control, "_systemctl", return_value=completed
+            ) as systemctl, mock.patch.object(
+                control, "_capture_units", side_effect=[restored, restored]
+            ), mock.patch(
+                "lua_overhead_suite.time.sleep", return_value=None
+            ):
+                self.assertEqual(control.restore(), [])
+
+            self.assertEqual(control.before, takeover)
+            self.assertEqual(
+                [call.args for call in systemctl.call_args_list],
+                [("start", "--", timer)],
+            )
+            target = control.evidence["restore_target"]
+            self.assertEqual(
+                target["normalizations"],
+                [
+                    {
+                        "unit": timer,
+                        "original_state": {
+                            "active_state": "active",
+                            "sub_state": "running",
+                        },
+                        "expected_state": {
+                            "active_state": "active",
+                            "sub_state": "waiting",
+                        },
+                        "authenticated_triggers": [
+                            {
+                                "name": trigger,
+                                "present": True,
+                                "load_state": "loaded",
+                                "active_state": "activating",
+                                "sub_state": "start",
+                            }
+                        ],
+                        "reason": (
+                            "active-timer-running-with-active-or-activating-"
+                            "trigger-restores-to-active-waiting"
+                        ),
+                    }
+                ],
+            )
+            raw_projection = control._restore_projection(
+                takeover, activity_units=control.timer_units
+            )
+            self.assertEqual(
+                raw_projection[timer]["sub_state"], "running"
+            )
+            self.assertEqual(
+                target["raw_takeover_projection_sha256"],
+                control._projection_sha256(raw_projection),
+            )
+            self.assertNotEqual(
+                target["raw_takeover_projection_sha256"],
+                target["expected_projection_sha256"],
+            )
+            self.assertEqual(
+                [sample["status"] for sample in control.evidence[
+                    "restore_settle"
+                ]["samples"]],
+                ["exact", "exact"],
+            )
+            self.assertEqual(
+                control.evidence["restore"]["normalized_before_sha256"],
+                control.evidence["restore"]["normalized_after_sha256"],
+            )
+            self.assertTrue(control.evidence["restore"]["exact_match"])
+
+    def test_restore_target_normalization_rejects_other_states_and_units(self):
+        trigger = "custom.service"
+        cases = {
+            "missing-trigger": {
+                "states": {
+                    "custom.timer": noise_unit_state(
+                        "custom.timer",
+                        active_state="active",
+                        sub_state="running",
+                        triggers=(trigger,),
+                    )
+                },
+                "activity_units": ["custom.timer"],
+            },
+            "inactive-trigger": {
+                "states": {
+                    "custom.timer": noise_unit_state(
+                        "custom.timer",
+                        active_state="active",
+                        sub_state="running",
+                        triggers=(trigger,),
+                    ),
+                    trigger: noise_unit_state(trigger),
+                },
+                "activity_units": ["custom.timer"],
+            },
+            "non-timer": {
+                "states": {
+                    "custom.service": noise_unit_state(
+                        "custom.service",
+                        active_state="active",
+                        sub_state="running",
+                        triggers=(trigger,),
+                    ),
+                    trigger: noise_unit_state(
+                        trigger, active_state="active", sub_state="running"
+                    ),
+                },
+                "activity_units": ["custom.service"],
+            },
+            "other-substate": {
+                "states": {
+                    "custom.timer": noise_unit_state(
+                        "custom.timer",
+                        active_state="active",
+                        sub_state="elapsed",
+                        triggers=(trigger,),
+                    ),
+                    trigger: noise_unit_state(
+                        trigger, active_state="active", sub_state="running"
+                    ),
+                },
+                "activity_units": ["custom.timer"],
+            },
+            "other-active-state": {
+                "states": {
+                    "custom.timer": noise_unit_state(
+                        "custom.timer",
+                        active_state="activating",
+                        sub_state="running",
+                        triggers=(trigger,),
+                    ),
+                    trigger: noise_unit_state(
+                        trigger, active_state="active", sub_state="running"
+                    ),
+                },
+                "activity_units": ["custom.timer"],
+            },
+        }
+        for name, case in cases.items():
+            with self.subTest(name=name):
+                raw = GuestNoiseControl._restore_projection(
+                    case["states"], activity_units=case["activity_units"]
+                )
+                target, normalizations = (
+                    GuestNoiseControl._restore_target_projection(
+                        case["states"],
+                        activity_units=case["activity_units"],
+                    )
+                )
+                self.assertEqual(target, raw)
+                self.assertEqual(normalizations, [])
+
+    def test_restore_settle_rejects_mismatched_normalized_timer_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            control = GuestNoiseControl(
+                Path(tmp) / "guest-noise-control.json", required=True
+            )
+            timer = "apt-daily-upgrade.timer"
+            trigger = "apt-daily-upgrade.service"
+            control.timer_units = [timer]
+            control.trigger_service_units = [trigger]
+            takeover = {
+                timer: noise_unit_state(
+                    timer,
+                    active_state="active",
+                    sub_state="running",
+                    triggers=(trigger,),
+                ),
+                trigger: noise_unit_state(
+                    trigger, active_state="active", sub_state="running"
+                ),
+            }
+            expected, normalizations = control._restore_target_projection(
+                takeover, activity_units=control.timer_units
+            )
+            self.assertEqual(len(normalizations), 1)
+            mismatched = {
+                timer: noise_unit_state(
+                    timer,
+                    active_state="active",
+                    sub_state="running",
+                    triggers=(trigger,),
+                ),
+                trigger: noise_unit_state(trigger),
+            }
+            clock = FakeClock()
+            with mock.patch.object(
+                control, "_capture_units", return_value=mismatched
+            ), mock.patch(
+                "lua_overhead_suite.GUEST_RESTORE_SETTLE_TIMEOUT_SEC", 1.0
+            ), mock.patch(
+                "lua_overhead_suite.GUEST_RESTORE_SETTLE_POLL_INTERVAL_SEC", 0.5
+            ), mock.patch(
+                "lua_overhead_suite.time.monotonic", side_effect=clock.monotonic
+            ), mock.patch(
+                "lua_overhead_suite.time.sleep", side_effect=clock.sleep
+            ):
+                after, projection, error = control._wait_for_restore_settle(
+                    expected
+                )
+
+            self.assertEqual(after, mismatched)
+            self.assertNotEqual(projection, expected)
+            self.assertIn("absolute 1s deadline", error)
+            settle = control.evidence["restore_settle"]
+            self.assertEqual(settle["status"], "failed")
+            self.assertEqual(
+                [sample["status"] for sample in settle["samples"]],
+                ["waiting", "waiting"],
+            )
+            for sample in settle["samples"]:
+                self.assertFalse(sample["projection_exact"])
+                self.assertEqual(sample["pending_jobs"], [])
+                self.assertEqual(sample["noninactive_trigger_services"], [])
+                self.assertEqual(sample["reload_needed"], [])
+
+    def test_quiesce_service_is_stopped_before_capture_and_restored_live(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            control = GuestNoiseControl(
+                Path(tmp) / "guest-noise-control.json",
+                required=True,
+                quiesce_service_units=("systemd-timesyncd.service",),
+            )
+            before = noise_unit_state(
+                "systemd-timesyncd.service",
+                active_state="active",
+                sub_state="running",
+            )
+            masked = masked_noise_unit_state("systemd-timesyncd.service")
+            control.before = {"systemd-timesyncd.service": before}
+            completed = subprocess.CompletedProcess([], 0, "", "")
+            with mock.patch.object(
+                control, "_systemctl", return_value=completed
+            ) as systemctl, mock.patch.object(
+                control, "_wait_for_inactive_units", return_value=None
+            ), mock.patch.object(
+                control, "_wait_for_quiescence", return_value=None
+            ), mock.patch.object(
+                control,
+                "_capture_units",
+                side_effect=[
+                    {"systemd-timesyncd.service": masked},
+                    {"systemd-timesyncd.service": before},
+                    {"systemd-timesyncd.service": before},
+                ],
+            ), mock.patch(
+                "lua_overhead_suite.time.sleep", return_value=None
+            ):
+                control.activate()
+                self.assertEqual(control.restore(), [])
+
+            commands = [call.args for call in systemctl.call_args_list]
+            self.assertIn(
+                (
+                    "mask",
+                    "--runtime",
+                    "--",
+                    "systemd-timesyncd.service",
+                ),
+                commands,
+            )
+            self.assertIn(
+                ("stop", "--", "systemd-timesyncd.service"), commands
+            )
+            self.assertIn(
+                (
+                    "unmask",
+                    "--runtime",
+                    "--",
+                    "systemd-timesyncd.service",
+                ),
+                commands,
+            )
+            self.assertIn(
+                ("start", "--", "systemd-timesyncd.service"), commands
+            )
+            self.assertTrue(control.evidence["restore"]["exact_match"])
 
     def test_restore_waits_through_query_error_and_pending_job_until_exact(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2954,6 +3377,44 @@ class GuestNoiseControlTests(unittest.TestCase):
                 self.assertFalse(
                     control.evidence["handoff"]["gates"][failed_gate]["passed"]
                 )
+
+    def test_deferred_handoff_records_optional_quiesce_service_role(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            control, states, activity = self._ready_deferred_control(root)
+            control.quiesce_service_units = ["systemd-timesyncd.service"]
+            control.before["systemd-timesyncd.service"] = noise_unit_state(
+                "systemd-timesyncd.service",
+                active_state="active",
+                sub_state="running",
+            )
+            control.created_runtime_masks.append(
+                "systemd-timesyncd.service"
+            )
+            states["systemd-timesyncd.service"] = masked_noise_unit_state(
+                "systemd-timesyncd.service"
+            )
+            marker = write_deferred_marker(root)
+            with mock.patch.dict(
+                os.environ,
+                deferred_restore_env(NODROP_BPF_GUEST_MARKER=str(marker)),
+                clear=True,
+            ), mock.patch.object(
+                control, "_capture_units", return_value=states
+            ), mock.patch.object(
+                control, "_package_activity", return_value=activity
+            ):
+                self.assertEqual(control.defer_restore(), [])
+
+            selected = control.evidence["handoff"]["selected_units"]
+            self.assertEqual(
+                selected["quiesce_services"],
+                ["systemd-timesyncd.service"],
+            )
+            self.assertIn("systemd-timesyncd.service", selected["all"])
+            summary = control.manifest_summary()
+            self.assertTrue(summary["handoff"]["selected_units_valid"])
+            self.assertTrue(summary["handoff_ready"])
 
     def test_deferred_handoff_catches_baseexception_without_live_restore(self):
         with tempfile.TemporaryDirectory() as tmp:

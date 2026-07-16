@@ -32,6 +32,11 @@ bench/
 !CMakeLists.txt
 *.out*
 results*
+!/results/
+!/results/linux-6.8-x86_64/
+!/results/linux-6.8-x86_64/**
+*.buf
+*.scap
 postmark.pmrc
 compact_seen_compare.csv
 

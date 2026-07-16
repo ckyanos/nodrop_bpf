@@ -9,7 +9,7 @@ Lua policies add per-thread analysis without changing the default `.buf` capture
 Use the documented `--script` option with an absolute, readable file:
 
 ```bash
-sudo nodrop_bpf start --mode global \
+sudo nodrop_bpf start --mode global --uid all \
   --script /usr/lib/nodrop_bpf/lua/syscall_count.lua
 ```
 
@@ -93,4 +93,4 @@ Lua health moves through `disabled`, `pending`, `ready`, `degraded`, or `failed`
 
 A Lua failure changes Lua health only. Core capture, `.buf` output, and host context restoration continue through their normal paths.
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

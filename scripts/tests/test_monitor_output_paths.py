@@ -42,13 +42,20 @@ int main(int argc, char **argv)
 	struct nod_output_identity identity = {0};
 	char path[1024];
 	int fd;
+	int dir_fd;
 	int replacement_fd;
 
 	if(argc != 2) {
 		return 2;
 	}
+	dir_fd = open(NODROP_OUTPUT_STORE_PATH,
+		O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+	if(dir_fd < 0) {
+		return fail();
+	}
 	if(strcmp(argv[1], "create") == 0) {
-		fd = nod_output_open_regular("123-456.buf", 0, 1, &identity);
+		fd = nod_output_open_regular_at(dir_fd, "123-456.buf", 0, 1,
+					       &identity);
 		if(fd < 0) {
 			return fail();
 		}
@@ -58,18 +65,21 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if(strcmp(argv[1], "reopen") == 0) {
-		fd = nod_output_open_regular("123-456.buf", 1, 0, &identity);
+		fd = nod_output_open_regular_at(dir_fd, "123-456.buf", 1, 0,
+					       &identity);
 		if(fd < 0 || write(fd, "first", 5) != 5 || close(fd) != 0) {
 			return fail();
 		}
-		fd = nod_output_open_regular("123-456.buf", 1, 0, &identity);
+		fd = nod_output_open_regular_at(dir_fd, "123-456.buf", 1, 0,
+					       &identity);
 		if(fd < 0 || write(fd, "second", 6) != 6 || close(fd) != 0) {
 			return fail();
 		}
 		return 0;
 	}
 	if(strcmp(argv[1], "replace") == 0) {
-		fd = nod_output_open_regular("123-456.buf", 0, 1, &identity);
+		fd = nod_output_open_regular_at(dir_fd, "123-456.buf", 0, 1,
+					       &identity);
 		if(fd < 0) {
 			return fail();
 		}
@@ -86,7 +96,8 @@ int main(int argc, char **argv)
 		   close(replacement_fd) != 0 || close(fd) != 0) {
 			return fail();
 		}
-		fd = nod_output_open_regular("123-456.buf", 0, 1, &identity);
+		fd = nod_output_open_regular_at(dir_fd, "123-456.buf", 0, 1,
+					       &identity);
 		if(fd >= 0) {
 			close(fd);
 			return 3;
@@ -94,7 +105,8 @@ int main(int argc, char **argv)
 		return errno == ESTALE ? 0 : fail();
 	}
 	if(strcmp(argv[1], "unsafe-name") == 0) {
-		fd = nod_output_open_regular("../victim", 0, 1, &identity);
+		fd = nod_output_open_regular_at(dir_fd, "../victim", 0, 1,
+					       &identity);
 		if(fd >= 0) {
 			close(fd);
 			return 3;
@@ -270,10 +282,11 @@ class MonitorOutputIntegrationTests(unittest.TestCase):
 
         for marker in ("O_NOFOLLOW", "openat(", "fstat(", "S_ISREG", "S_ISFIFO"):
             self.assertIn(marker, header)
-        self.assertIn("nod_output_open_regular(path, 1, 0", main)
+        self.assertIn("nod_output_bind_regular(output_fd, 0", main)
         self.assertIn('fdopen(output_fd, "ab")', main)
+        self.assertNotIn("STORE_PATH", main)
         self.assertNotIn("fopen((const char *)path", main)
-        self.assertIn("nod_output_open_regular(g_result_name, 1, 0", lua_output)
+        self.assertIn("nod_output_open_regular_at(g_store_dir_fd", lua_output)
         self.assertIn("nod_output_open_falco_fifo()", lua_field)
         self.assertNotIn("open(NODROP_FALCO_FIFO_PATH", lua_field)
 

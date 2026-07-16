@@ -46,7 +46,21 @@ Check these boundaries in order:
 2. The selected PID, UID, TID, or `task->comm` filter matches the workload.
 3. The BPF programs attached and the kfunc/threadlet gates are ready.
 4. `seen` and `emitted` increase while `dropped`, `skipped`, and `filtered` explain other outcomes.
-5. `/tmp/nodrop` is writable and the collector log contains no output error.
+5. `/tmp/nodrop` is a root-owned directory, is not an unsafe writable
+   non-sticky directory, and the collector log contains no output-store error.
+
+Check and repair the trusted store before loading or reloading the module:
+
+```bash
+stat -c 'type=%F owner=%u:%g mode=%a path=%n' /tmp/nodrop
+sudo install -d -o root -g root -m 1777 /tmp/nodrop
+```
+
+If a systemd service with `PrivateTmp` produced no output, do not create a
+second store in the service namespace. The module must open the host-namespace
+store and inject its descriptors before the service is traced. Preserve the
+first output-handoff warning and dmesg interval; an unacknowledged handoff is a
+capture failure and must not be treated as an empty successful file.
 
 ## Lua Is Not Ready or Produces No Results
 
@@ -108,9 +122,16 @@ Exit status `75` means the collector has closed new admission but an already-arm
 make lua-bench-smoke VM=kmod-noble-68
 make lua-bench VM=nodrop-perf-68 \
   BENCH_REPEATS=10 BENCH_SEED=20260713
+
+make sysdig-bench-provision VM=nodrop-compare-68
+make sysdig-bench-smoke VM=nodrop-compare-68
+make sysdig-bench VM=nodrop-compare-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
 ```
 
-The debug Guest is only a functional regression environment. Formal conclusions require the dedicated pinned performance Guest and a matching manifest. The Host runner fixes and restores the CPU governor and stores immutable accepted series under `/srv/kernel-module-lab/baselines/nodrop_bpf/nodrop-perf-68/lua-overhead/series/`. Throughput CV above 5%, producer-throughput CV above 5%, or latency-P99 CV above 10% makes the relevant block inconclusive; rerun the complete seeded block after fixing environmental noise instead of replacing selected rows. Preserve failed attempts, dmesg evidence, and cleanup results.
+The debug Guest is only a functional regression environment. Internal conclusions require `nodrop-perf-68`; Sysdig comparison conclusions require `nodrop-compare-68`, the pinned offline tool manifest, and true `--uid all` NoDrop scope. Throughput CV above 5%, producer-throughput CV above 5%, or latency-P99 CV above 10% makes the relevant block inconclusive; rerun the complete seeded block after fixing environmental noise instead of replacing selected rows. Preserve failed attempts, dmesg evidence, raw failure artifacts, and cleanup results.
+
+For a common-event failure, inspect `common_event_oracle.tsv`, the case expected/canonical JSONL, and `artifact_manifest.json`. NoDrop requires expected=matched, zero missing/duplicate/unexpected, and a 1.0 ratio. Sysdig missing events or self-reported drops are valid comparison outcomes, but a missing `.scap`, parser failure, stale artifact hash, or incomplete cleanup is a failed case. Do not compare NoDrop and Sysdig internal event counters as an oracle substitute.
 
 For cgroup or storage-noise failures, inspect `manifest.json` for the mount → project → case controller chain, verify all 16 workload/collector fields are non-negative integers, and inspect each case's writeback quiet-state evidence. Missing or malformed controller files, a cleanup error, forced `cgroup.kill`, or an unsettled Dirty/Writeback boundary invalidates the formal run rather than becoming a zero-valued metric.
 
@@ -118,7 +139,7 @@ For background-noise failures, inspect `guest-noise-control.json` and `suite-fil
 
 For direct Guest execution or non-formal smoke, the default `live` path still uses `restore_settle`: restoration requires two consecutive exact normalized-state samples within 180 seconds, no pending job, inactive trigger services, and reload-clean state. A transient job may settle naturally, but a timeout or late success remains a failed run. This is not the formal benchmark restoration contract.
 
-For a formal run, expect `guest-noise-control.json` schema v2 to end at `handoff-ready` / `awaiting-host-revert`, with no units unmasked or restarted, and expect the manifest to record `runtime_evidence_disposition=provisional-awaiting-host-revert`. Check `guest-handoff.pre-revert.json` for `verified`; it must prove the same sealed projection and be the final SSH command. Next check `guest-restoration.json` for `restored-by-clean-snapshot`, exact VM/snapshot identity, final `shut off`, and successful bounded destroy/revert evidence. The Host must not boot or SSH to the Guest again after the verifier. Finally, an accepted baseline requires `nodrop.benchmark.runner-attestation/v2` with status `accepted` and the exact 16-file bundle. A missing stage, post-verifier Guest command, live-restore claim in a formal run, or maintenance unit unmask/restart invalidates the run.
+For a formal run, expect `guest-noise-control.json` schema v2 to end at `handoff-ready` / `awaiting-host-revert`, with no units unmasked or restarted, and expect the manifest to record `runtime_evidence_disposition=provisional-awaiting-host-revert`. Check `guest-handoff.pre-revert.json` for `verified`; it must prove the same sealed projection and be the final SSH command. Next check `guest-restoration.json` for `restored-by-clean-snapshot`, exact VM/snapshot identity, final `shut off`, and successful bounded destroy/revert evidence. The Host must not boot or SSH to the Guest again after the verifier. An internal accepted baseline requires `nodrop.benchmark.runner-attestation/v2` and its exact 16-file bundle; a comparison baseline requires `nodrop.benchmark.sysdig-runner-attestation/v1` and its suite-specific exact bundle. A missing stage, stale digest, post-verifier Guest command, live-restore claim in a formal run, or maintenance unit unmask/restart invalidates the run.
 
 On the Host, compare the CPU-shield before/active/pre-restore/after evidence and the virsh phase/result lines in `runner.log`. Only `system.slice`, `user.slice`, and `init.scope` may be constrained; the CPU-control state of `machine.slice` must remain unchanged. While the formal VM runs, exactly one libvirt scope matching plan-v2 `vm_name` is expected, and its complete inventory, `emulator`, and every `vcpuN` mask must match domain pinning. A wrong name, missing/extra child, default second scope, `iothread`, or unrelated mask is a real failure, not an allowed exception. Host systemctl calls have a five-second default hard timeout and virsh calls a ten-second default; a virsh timeout must not prevent later governor/shield restore attempts. After shutdown, inspect `host-cpu-shield.restore-ready.json` and its `.settle.json` sidecar: the runner waits up to 10 seconds at 100-millisecond intervals for the owned VM scope to disappear and rejects a result that completes after the deadline. `cpuset_nodes_checked` and `cpuset_node_paths_sha256` may differ when default-valued transient cgroups naturally appear or disappear; that churn is recorded and is not a failure by itself. Enabled-controller topology, interface completeness, machine/libvirt scope state, non-target non-default cpusets, target masks, systemd/runtime-control state, and effective CPU semantics must still match their phase contracts. A timeout remains a cleanup failure even though the runner continues its owned recovery attempt. Do not delete libvirt cgroups or try to repair a populated inherited cpuset by manually clearing `cpuset.cpus`: Linux 6.8 rejects that transition. Use the runner-owned restore path; it can resume from the owned sticky partial state where systemd cleared inherited `AllowedCPUs` but the live target cpuset still carries the shield mask, then performs the guarded controller recycle. An unowned partial state remains a failure. Logical shielding does not eliminate SMT, IRQ, or root-cgroup interference, so a remaining CV failure still requires a complete rerun after further isolation.
 
@@ -128,4 +149,4 @@ Capture the complete verifier or kernel log. Verify build, load, attach, workloa
 
 For cleanup failures, preserve module references, collector processes, active hooks, status output, and dmesg before retrying. Do not repeatedly unload a module when the previous teardown left an unexplained warning or reference.
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

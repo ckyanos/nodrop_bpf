@@ -41,7 +41,7 @@ falco -X falco_plugin/libnodrop_bpf.so \
 In another shell, start capture with the bundled bridge policy:
 
 ```bash
-sudo nodrop_bpf start --mode global \
+sudo nodrop_bpf start --mode global --uid all \
   --script /usr/lib/nodrop_bpf/lua/falco.lua
 ```
 
@@ -66,4 +66,4 @@ The bundled rule detects `open` or `openat` access to `/etc/shadow` and `/etc/gs
 - If no alert appears, confirm the FIFO type and permissions, the plugin path, `open_params`, policy path, and Falco source name.
 - Stop NoDrop before replacing the plugin, rule files, or installed capture components.
 
-<!-- Development record: DR-20260713-012-bilingual-documentation-structure-reorganization -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

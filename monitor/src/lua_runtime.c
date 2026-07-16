@@ -1,6 +1,5 @@
 #include <stdio.h>
 #include <string.h>
-#include <sys/time.h>
 
 #include "lua.h"
 #include "lauxlib.h"
@@ -106,13 +105,14 @@ void lua_runtime_init(void)
     bound_generation = 0;
 }
 
-void lua_runtime_bind(struct nod_buffer_info *buffer_info, unsigned int tid)
+void lua_runtime_bind(struct nod_buffer_info *buffer_info, unsigned int tid,
+                      uint64_t output_start_us, int store_dir_fd)
 {
     struct fp_state_guard guard;
-    struct timeval tv = {};
     uint64_t generation;
 
     lua_health_bind(buffer_info);
+    lua_output_bind_store_fd(store_dir_fd);
     generation = lua_health_generation();
     if (generation == bound_generation)
         return;
@@ -120,10 +120,7 @@ void lua_runtime_bind(struct nod_buffer_info *buffer_info, unsigned int tid)
     fp_state_save(&guard);
     reset_runtime_state();
     bound_generation = generation;
-    (void)gettimeofday(&tv, NULL);
-    lua_output_init(tid,
-                    (uint64_t)tv.tv_sec * SECOND_IN_US + (uint64_t)tv.tv_usec,
-                    generation);
+    lua_output_init(tid, output_start_us, generation);
     fp_state_restore(&guard);
 }
 

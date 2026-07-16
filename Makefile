@@ -27,6 +27,16 @@ BENCH_VM_TIMEOUT ?= 7200
 BENCH_ACCEPTED_BASELINE ?=
 BENCH_WRITE_ACCEPTED_BASELINE ?=
 BENCH_GOVERNOR ?= performance
+SYSDIG_VERSION ?= 0.41.4
+SYSDIG_COMMIT ?= 7f09646f010f257f3854bc7a6cfbf432c85897d3
+SYSDIG_BENCH_ARTIFACT_DIR ?= $(LAB_ROOT)/artifacts/nodrop_bpf/sysdig/$(SYSDIG_VERSION)-$(SYSDIG_COMMIT)/$(VM)
+SYSDIG_BENCH_MIN_FREE_GB ?= 14
+SYSDIG_BENCH_VM_TIMEOUT ?= 14400
+SYSDIG_BENCH_SMOKE_MODES ?=
+SYSDIG_BENCH_SMOKE_WORKLOADS ?=
+SYSDIG_BENCH_RESULT_BUDGET_BYTES ?= 9663676416
+SYSDIG_BENCH_VM_GROWTH_BUDGET_BYTES ?= 15032385536
+SYSDIG_BENCH_RESERVE_BYTES ?= 5368709120
 REMOTE_SHORT_TIMEOUT_SEC ?= 60
 REMOTE_LONG_TIMEOUT_SEC ?= 1800
 REMOTE_TRANSFER_TIMEOUT_SEC ?= 7200
@@ -43,7 +53,7 @@ FALCO_VERSION ?= 0.44.1
 FORCE ?= 0
 HISTORY_ALLOW_MISSING_LAB ?= 0
 
-export TITLE TYPE RISK RECORD FORCE LAB_ROOT
+export TITLE TYPE RISK RECORD FORCE LAB_ROOT SYSDIG_BENCH_SMOKE_MODES SYSDIG_BENCH_SMOKE_WORKLOADS
 
 NODROP_KERNEL_RELEASE ?=
 NODROP_KDIR ?=
@@ -66,9 +76,10 @@ endif
 
 .PHONY: help bootstrap configure build falco-plugin vm-build check agent-check dev-start dev-resume dev-check \
 	dev-finalize workflow-heartbeat hooks-install hooks-test history-audit smoke lua-smoke falco-smoke demo-up demo-down \
-	demo-check demo-runtime monitor-mt-smoke watermark-smoke raw-output-failure-smoke armed-stop-smoke bench-smoke bench guest-build guest-smoke \
+	demo-check demo-runtime monitor-mt-smoke watermark-smoke raw-output-failure-smoke armed-stop-smoke xstate-smoke bench-smoke bench sysdig-bench-provision sysdig-bench-smoke sysdig-bench sysdig-bench-formal guest-build guest-smoke \
+	results-publish results-check \
 	demo-showcase lua-bench-smoke lua-bench lua-bench-noise-smoke guest-lua-smoke guest-falco-smoke guest-demo-runtime \
-	guest-demo-showcase guest-monitor-mt-smoke guest-watermark-smoke guest-raw-output-failure-smoke guest-armed-stop-smoke guest-bench-smoke guest-bench guest-lua-bench-smoke guest-lua-bench guest-lua-bench-noise-smoke install uninstall clean \
+	guest-demo-showcase guest-monitor-mt-smoke guest-watermark-smoke guest-raw-output-failure-smoke guest-armed-stop-smoke guest-xstate-smoke guest-bench-smoke guest-bench guest-sysdig-bench-provision guest-sysdig-bench-smoke guest-sysdig-bench-formal guest-lua-bench-smoke guest-lua-bench guest-lua-bench-noise-smoke install uninstall clean \
 	bpf bpf_load bpf_verify bpf_unified_bench nodrop_kmod_cli \
 	nodrop_kmod_cli_install nodrop_kmod_cli_uninstall nodrop_bpf_ctl \
 	nodrop_bpf_ctl_install nodrop_bpf_ctl_uninstall nodrop_bpf_install \
@@ -104,8 +115,14 @@ help:
 		'  make watermark-smoke - verify repeated per-thread watermark flushes remain lossless' \
 		'  make raw-output-failure-smoke - verify raw output failure is visible and teardown-safe' \
 		'  make armed-stop-smoke - verify an armed syscall drains across control stop in the VM' \
-		'  make bench-smoke     - run a short NoDrop-only benchmark in the VM' \
-		'  make bench           - run the full benchmark in the selected VM' \
+		'  make xstate-smoke    - preserve x87/MXCSR/XMM/YMM across raw/Lua handoffs in the VM' \
+		'  make sysdig-bench-provision - build and cache pinned Sysdig comparison artifacts' \
+		'  make sysdig-bench-smoke - run the short NoDrop/Sysdig comparison in nodrop-compare-68' \
+		'  make sysdig-bench     - run the formal offline NoDrop/Sysdig comparison' \
+		'  make bench-smoke     - compatibility alias for sysdig-bench-smoke' \
+		'  make bench           - compatibility alias for sysdig-bench' \
+		'  make results-publish - publish two clean accepted benchmark series' \
+		'  make results-check   - verify the committed public result package and README blocks' \
 		'  make lua-bench-smoke - run the four-mode Lua overhead functional smoke' \
 		'  make lua-bench       - run the formal Lua overhead/isolation suite' \
 		'  sudo -E make install - install NoDrop BPF runtime files' \
@@ -120,7 +137,10 @@ help:
 		'NODROP_KBUILD_BTF, MONITOR_PATH, BENCH_OUT, VM, GUEST_USER,' \
 		'LAB_ROOT, SSH_KEY, VM_TIMEOUT, KEEP_VM_ON_FAILURE, VM_SNAPSHOT, DEMO_DURATION_SEC,' \
 		'DEMO_HOLD_SEC, BENCH_REPEATS, BENCH_SEED, BENCH_VM_TIMEOUT,' \
-		'BENCH_ACCEPTED_BASELINE, BENCH_WRITE_ACCEPTED_BASELINE, BENCH_GOVERNOR, FALCO_VERSION.'
+		'BENCH_ACCEPTED_BASELINE, BENCH_WRITE_ACCEPTED_BASELINE, BENCH_GOVERNOR, FALCO_VERSION,' \
+		'SYSDIG_BENCH_ARTIFACT_DIR, SYSDIG_BENCH_MIN_FREE_GB, SYSDIG_BENCH_VM_TIMEOUT,' \
+		'SYSDIG_BENCH_SMOKE_MODES, SYSDIG_BENCH_SMOKE_WORKLOADS,' \
+		'INTERNAL_SERIES, SYSDIG_SERIES.'
 
 bootstrap: hooks-install
 	@BOOTSTRAP_MUSL=$(BOOTSTRAP_MUSL) ./scripts/dev/bootstrap.sh
@@ -196,6 +216,12 @@ BENCH_WRITE_ACCEPTED_BASELINE="$(BENCH_WRITE_ACCEPTED_BASELINE)" BENCH_GOVERNOR=
 REMOTE_SHORT_TIMEOUT_SEC="$(REMOTE_SHORT_TIMEOUT_SEC)" REMOTE_LONG_TIMEOUT_SEC="$(REMOTE_LONG_TIMEOUT_SEC)" \
 REMOTE_TRANSFER_TIMEOUT_SEC="$(REMOTE_TRANSFER_TIMEOUT_SEC)" RSYNC_IO_TIMEOUT_SEC="$(RSYNC_IO_TIMEOUT_SEC)" \
 RAW_HOUSEKEEPING_TIMEOUT_SEC="$(RAW_HOUSEKEEPING_TIMEOUT_SEC)" \
+	SYSDIG_VERSION="$(SYSDIG_VERSION)" SYSDIG_COMMIT="$(SYSDIG_COMMIT)" \
+	SYSDIG_BENCH_ARTIFACT_DIR="$(SYSDIG_BENCH_ARTIFACT_DIR)" \
+	SYSDIG_BENCH_MIN_FREE_GB="$(SYSDIG_BENCH_MIN_FREE_GB)" \
+	SYSDIG_BENCH_RESULT_BUDGET_BYTES="$(SYSDIG_BENCH_RESULT_BUDGET_BYTES)" \
+	SYSDIG_BENCH_VM_GROWTH_BUDGET_BYTES="$(SYSDIG_BENCH_VM_GROWTH_BUDGET_BYTES)" \
+	SYSDIG_BENCH_RESERVE_BYTES="$(SYSDIG_BENCH_RESERVE_BYTES)" \
 	./scripts/lab/run-vm.sh $(1)
 endef
 
@@ -235,11 +261,42 @@ raw-output-failure-smoke:
 armed-stop-smoke:
 	@$(call run_vm,armed-stop-smoke)
 
+xstate-smoke:
+	@$(call run_vm,xstate-smoke)
+
+sysdig-bench-provision sysdig-bench-smoke sysdig-bench sysdig-bench-formal bench-smoke bench: VM = nodrop-compare-68
+sysdig-bench-provision sysdig-bench sysdig-bench-formal bench: VM_TIMEOUT = $(SYSDIG_BENCH_VM_TIMEOUT)
+
+sysdig-bench-provision:
+	@$(call run_vm,sysdig-bench-provision)
+
+sysdig-bench-smoke:
+	@$(call run_vm,sysdig-bench-smoke)
+
+sysdig-bench:
+	@$(call run_vm,sysdig-bench-formal)
+
+# Internal/compatibility spelling retained for direct callers while the public
+# suite-specific entry point remains `make sysdig-bench`.
+sysdig-bench-formal: sysdig-bench
+
 bench-smoke:
-	@$(call run_vm,bench-smoke)
+	@printf '%s\n' 'warning: make bench-smoke is deprecated; use make sysdig-bench-smoke' >&2
+	@$(MAKE) sysdig-bench-smoke VM="$(VM)"
 
 bench:
-	@$(call run_vm,bench)
+	@printf '%s\n' 'warning: make bench is deprecated; use make sysdig-bench' >&2
+	@$(MAKE) sysdig-bench VM="$(VM)" BENCH_REPEATS="$(BENCH_REPEATS)" BENCH_SEED="$(BENCH_SEED)"
+
+results-publish:
+	@test -n "$(INTERNAL_SERIES)" || { echo 'INTERNAL_SERIES is required' >&2; exit 2; }
+	@test -n "$(SYSDIG_SERIES)" || { echo 'SYSDIG_SERIES is required' >&2; exit 2; }
+	@python3 ./scripts/dev/public_results.py publish \
+		--internal-series "$(INTERNAL_SERIES)" \
+		--sysdig-series "$(SYSDIG_SERIES)"
+
+results-check:
+	@python3 ./scripts/dev/public_results.py check
 
 lua-bench-smoke:
 	@$(call run_vm,lua-bench-smoke)
@@ -325,14 +382,77 @@ guest-armed-stop-smoke: guest-build
 		NODROP_BPF_ALLOW_MODULE_RELOAD=$(ALLOW_MODULE_RELOAD) \
 		./scripts/dev/armed-stop-smoke.sh
 
-guest-bench-smoke: guest-build
+guest-xstate-smoke: guest-build
 	@./scripts/lab/guest-guard.sh
-	@BUILD_DIR=$(abspath $(BUILD_DIR)) ./scripts/dev/bench-smoke.sh
+	@cmake --build $(abspath $(BUILD_DIR)) \
+		--target nodrop_watermark_target nodrop_armed_stop_target -j"$$(nproc)"
+	@BUILD_DIR=$(abspath $(BUILD_DIR)) TARGET_UID=$(TARGET_UID) \
+		WATERMARK_TIMEOUT_SEC=$(WATERMARK_TIMEOUT_SEC) \
+		WATERMARK_READY_TIMEOUT_SEC=$(WATERMARK_READY_TIMEOUT_SEC) \
+		ARMED_STOP_PROBE_CALLS=$(ARMED_STOP_PROBE_CALLS) \
+		ARMED_STOP_TIMEOUT_SEC=$(ARMED_STOP_TIMEOUT_SEC) \
+		ARMED_STOP_READY_TIMEOUT_SEC=$(ARMED_STOP_READY_TIMEOUT_SEC) \
+		NODROP_BPF_ALLOW_MODULE_RELOAD=$(ALLOW_MODULE_RELOAD) \
+		./scripts/dev/xstate-smoke.sh
 
-guest-bench: guest-build
+guest-sysdig-bench-provision:
 	@./scripts/lab/guest-guard.sh
+	@./scripts/lab/provision-sysdig-bench.sh build --output "$(BENCH_OUT)" --jobs "$$(nproc)"
+
+guest-sysdig-bench-smoke: guest-build
+	@./scripts/lab/guest-guard.sh
+	@./scripts/lab/provision-sysdig-bench.sh verify --bundle "$(SYSDIG_BENCH_ARTIFACT_DIR)"
+	@cmake --build $(abspath $(BUILD_DIR)) --target nodrop_common_event_oracle nodrop_pwrite_bench -j"$$(nproc)"
 	@python3 ./scripts/tests/unified_capture_bench.py \
-		--build-dir $(abspath $(BUILD_DIR)) --out-dir "$(BENCH_OUT)" --strict-invariants
+		--suite sysdig-comparison --smoke --repeats 1 --case-retries 0 \
+		--modes "$(SYSDIG_BENCH_SMOKE_MODES)" \
+		--workloads "$(SYSDIG_BENCH_SMOKE_WORKLOADS)" \
+		--seed $(BENCH_SEED) --build-dir $(abspath $(BUILD_DIR)) \
+		--out-dir "$(BENCH_OUT)" --performance-vm-name nodrop-compare-68 \
+		--source-commit "$(NODROP_BPF_SOURCE_COMMIT)" \
+		--source-dirty "$(NODROP_BPF_SOURCE_DIRTY)" \
+		--source-snapshot-sha256 "$(NODROP_BPF_SOURCE_SNAPSHOT_SHA256)" \
+		--sysdig-bin "$(SYSDIG_BENCH_ARTIFACT_DIR)/sysdig" \
+		--sysdig-kmod-ko "$(SYSDIG_BENCH_ARTIFACT_DIR)/scap.ko" \
+		--sysdig-artifact-manifest "$(SYSDIG_BENCH_ARTIFACT_DIR)/manifest.json" \
+		--nginx-bin "$(SYSDIG_BENCH_ARTIFACT_DIR)/workloads/nginx" \
+		--nginx-html "$(SYSDIG_BENCH_ARTIFACT_DIR)/workloads/nginx-html" \
+		--wrk-bin "$(SYSDIG_BENCH_ARTIFACT_DIR)/workloads/wrk" \
+		--redis-server "$(SYSDIG_BENCH_ARTIFACT_DIR)/workloads/redis-server" \
+		--redis-benchmark "$(SYSDIG_BENCH_ARTIFACT_DIR)/workloads/redis-benchmark" \
+		--common-event-oracle-bin "$(abspath $(BUILD_DIR))/scripts/tests/nodrop_common_event_oracle" \
+		--pwrite-bench-bin "$(abspath $(BUILD_DIR))/scripts/tests/nodrop_pwrite_bench" \
+		--oracle-threads 2 --oracle-events-per-thread 100 --strict-invariants
+
+guest-sysdig-bench-formal: guest-build
+	@./scripts/lab/guest-guard.sh
+	@./scripts/lab/provision-sysdig-bench.sh verify --bundle "$(SYSDIG_BENCH_ARTIFACT_DIR)"
+	@cmake --build $(abspath $(BUILD_DIR)) --target nodrop_common_event_oracle nodrop_pwrite_bench -j"$$(nproc)"
+	@python3 ./scripts/tests/unified_capture_bench.py \
+		--suite sysdig-comparison --repeats $(BENCH_REPEATS) --case-retries 0 \
+		--seed $(BENCH_SEED) --build-dir $(abspath $(BUILD_DIR)) \
+		--out-dir "$(BENCH_OUT)" --performance-vm-name nodrop-compare-68 \
+		--noise-restore-mode host-clean-snapshot \
+		--source-commit "$(NODROP_BPF_SOURCE_COMMIT)" \
+		--source-dirty "$(NODROP_BPF_SOURCE_DIRTY)" \
+		--source-snapshot-sha256 "$(NODROP_BPF_SOURCE_SNAPSHOT_SHA256)" \
+		--host-environment "$(BENCH_HOST_ENVIRONMENT)" \
+		--min-free-gb $(SYSDIG_BENCH_MIN_FREE_GB) \
+		--sysdig-bin "$(SYSDIG_BENCH_ARTIFACT_DIR)/sysdig" \
+		--sysdig-kmod-ko "$(SYSDIG_BENCH_ARTIFACT_DIR)/scap.ko" \
+		--sysdig-artifact-manifest "$(SYSDIG_BENCH_ARTIFACT_DIR)/manifest.json" \
+		--nginx-bin "$(SYSDIG_BENCH_ARTIFACT_DIR)/workloads/nginx" \
+		--nginx-html "$(SYSDIG_BENCH_ARTIFACT_DIR)/workloads/nginx-html" \
+		--wrk-bin "$(SYSDIG_BENCH_ARTIFACT_DIR)/workloads/wrk" \
+		--redis-server "$(SYSDIG_BENCH_ARTIFACT_DIR)/workloads/redis-server" \
+		--redis-benchmark "$(SYSDIG_BENCH_ARTIFACT_DIR)/workloads/redis-benchmark" \
+		--common-event-oracle-bin "$(abspath $(BUILD_DIR))/scripts/tests/nodrop_common_event_oracle" \
+		--pwrite-bench-bin "$(abspath $(BUILD_DIR))/scripts/tests/nodrop_pwrite_bench" \
+		--oracle-threads 4 --oracle-events-per-thread 10000 --strict-invariants
+
+guest-bench-smoke: guest-sysdig-bench-smoke
+
+guest-bench: guest-sysdig-bench-formal
 
 guest-lua-bench-smoke: guest-build
 	@./scripts/lab/guest-guard.sh

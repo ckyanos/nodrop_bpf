@@ -118,6 +118,7 @@ void threadlet_proc_destroy(void);
 void threadlet_destroy(void);
 int threadlet_start(void);
 int threadlet_stop(void);
+int threadlet_stop_recording_poll(void);
 int threadlet_quiesce(void);
 int threadlet_seed_current(void);
 int threadlet_prepare_current(struct pt_regs *regs);
@@ -134,7 +135,9 @@ bool threadlet_needs_flush_current(void);
 int threadlet_flush_current(struct pt_regs *regs);
 int threadlet_force_exit_flush_current(struct pt_regs *regs);
 bool threadlet_prepare_exit_hook(void);
-void threadlet_restore_exit_security_current(void);
+void threadlet_prepare_do_exit_current(void);
+int threadlet_install_monitor_output(struct nod_proc_info *p);
+void threadlet_abort_monitor_output(struct nod_proc_info *p);
 int threadlet_wait_active_monitors(unsigned int timeout_ms);
 void threadlet_reset_lua_status(nodrop_bpf_u64 generation,
 				bool policy_enabled, bool reset_threads);

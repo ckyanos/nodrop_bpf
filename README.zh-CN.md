@@ -2,34 +2,97 @@
 
 # NoDrop BPF
 
-NoDrop BPF 是一条无丢失的 Linux 系统事件采集链路，由 eBPF 构造事件，通过 typed kfunc 交给内核模块的每线程缓冲区，再由同一被跟踪线程执行 monitor。
+NoDrop BPF 是一条面向系统调用观测和在线分析的无丢失的 Linux 系统事件采集链路。eBPF 负责选择事件并构造带类型的 payload。同步 typed-kfunc 在 `current` 仍是事件生产线程时进入内核模块，模块随后使用 NoDrop 的每线程 threadlet 数据面，在同一线程中运行 monitor，并在处理完成后恢复应用上下文。
 
-```text
-syscall tracepoints
-  -> eBPF schema 与 event fillers
-  -> typed kfunc begin / append / commit
-  -> nodrop_bpf.ko 每线程缓冲区
-  -> 同线程 monitor
-  -> /tmp/nodrop/*.buf
-       + 可选 Lua 分析 JSONL
-         -> 可选只读聚合 sidecar
-         -> snapshot、Prometheus 指标与 Grafana Analysis dashboard
-       + 可选 Falco FIFO bridge
+它与常见的 `eBPF -> ring buffer -> userspace daemon` 采集器在所有权上不同。每个被跟踪线程拥有自己的采集状态和 backlog。当缓冲达到水位、线程即将退出或采集停止时，该线程会先运行自己的 monitor，再恢复或离开系统调用路径。任何非零 drop 或 invariant failure 都是对无丢失契约的违背，不是正常运行状态。
+
+## 为什么需要 NoDrop BPF
+
+仓库最初从基于 kprobe 的原型起步。其成熟的 Ubuntu 18.04 / Linux 4.15.0-171 基线主要通过 `sys_exit` tracepoint 采集普通系统调用事件，`sys_call_table` interposition 则处理 `exit`、`exit_group` 和 monitor 内存保护相关路径。Legacy 实现后来加入了 Linux 4.17 syscall wrapper、Linux 5.3+ CR0.WP 写入路径和 Linux 5.7+ 符号查找的兼容代码。
+
+当前 Linux 6.8 基线将事件采集和 threadlet 数据面分离。`tp_btf/sys_enter` 与 `tp_btf/sys_exit` 程序负责事件选择、参数读取、过滤和 payload 构造。内核模块保留普通 eBPF map 和异步 consumer 无法提供的有状态部分：生产线程身份、每线程缓冲、monitor 注入、退出排空和已验收的上下文恢复。特殊的 `exit/exit_group` 控制流使用 ftrace/IPMODIFY。
+
+## 架构
+
+![NoDrop BPF 架构](docs/assets/nodrop-bpf-architecture.svg)
+
+主链路没有中心化事件 ring。Lua、聚合、Prometheus、Grafana 和 Falco 都是可选输出，任何一个都不会把状态反馈到 capture gate。
+
+## 关键设计取舍
+
+### 为什么不使用普通 eBPF ring buffer？
+
+eBPF ring buffer 是高效的异步传输机制，但缓冲区满时可以拒绝提交。独立 daemon 也以自己的 task 身份运行，无法让原生产线程处理自己的 backlog，更无法从保存的 monitor 上下文恢复该线程。NoDrop 因此把缓冲和消费责任留在生产线程本地。
+
+### 为什么使用 typed kfunc？
+
+kfunc 在被跟踪的系统调用路径中同步执行。模块收到 `begin`、`append` 和 `commit` 时，`current` 仍是生产线程，因此可以找到该线程自己的状态和缓冲。kfunc 本身不保存寄存器，也不负责恢复应用；这些工作由内核模块完成。
+
+### 为什么保留内核模块？
+
+保留模块是为了 threadlet 数据面，而不是重复解析系统调用。它负责每线程状态、水位和退出 flush、monitor ELF 与栈、寄存器和 FS/GS 处理、stop/drain、上下文恢复以及 teardown。事件 schema 和参数顺序仍由 eBPF 层管理。
+
+## 性能
+
+NoDrop BPF 使用两套独立实验。内部套件衡量原始采集和 Lua 分析的增量开销；Sysdig 套件则在相同 VM、snaplen、workload、文件系统、warm-up、重复次数和固定随机顺序下比较系统级全局采集。
+
+<!-- BEGIN ACCEPTED PERFORMANCE RESULTS -->
+当前提交还没有发布 clean、accepted 的正式 series。Smoke 结果和较早的 dirty development snapshot 不会替代正式发布数据。
+<!-- END ACCEPTED PERFORMANCE RESULTS -->
+
+Sysdig 主对比坚持 global-to-global：
+
+- `baseline`：只运行 workload；
+- `nodrop-global`：NoDrop 使用 `--uid all` 和 snaplen 80；
+- `sysdig-kmod`：Sysdig 内核模块 driver；
+- `sysdig-modern-bpf`：Sysdig `--modern-bpf` driver。
+
+NoDrop `.buf` 是格式化文本，Sysdig `.scap` 是二进制。文件大小和文件系统写入量只表示 I/O 成本，不能据此声称某种编码更高效。两个工具的内部事件计数也不会直接横比；端到端完整性由共同的 `pwrite64` marker workload 衡量。
+
+CPU 解读必须同时看 workload 与 collector 总量。NoDrop 的同线程 monitor 成本计入 workload cgroup，而 Sysdig daemon 成本计入 collector cgroup；只比较 collector CPU 会产生误导。
+
+```bash
+make lua-bench-smoke VM=kmod-noble-68
+make lua-bench VM=nodrop-perf-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+
+make sysdig-bench-provision VM=nodrop-compare-68
+make sysdig-bench-smoke VM=nodrop-compare-68
+make sysdig-bench VM=nodrop-compare-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+
+make results-publish INTERNAL_SERIES=... SYSDIG_SERIES=...
+make results-check
 ```
 
-## 项目特点
+只有 clean 源码提交、完整且结论明确的实验矩阵，以及 accepted Host/Guest attestation 才能产生正式数字。详见[性能测试](docs/developer/benchmarking.zh-CN.md)和[公开结果](results/linux-6.8-x86_64/README.zh-CN.md)。
 
-- syscall 选择、参数顺序和 payload 构造保留在 eBPF 层。
-- 每个被跟踪线程独立拥有采集状态和缓冲区，主链路不使用中心化事件 ring。
-- monitor 在被跟踪线程上下文中执行，并通过明确的上下文恢复路径返回。
-- 采集、过滤、丢弃、flush、架构不变量异常和 Lua 健康状态均可通过结构化状态查询。
-- Lua 策略、Falco、Prometheus 和 Grafana 都建立在同一条核心采集链路之上。
+## Demo
 
-无丢失采集是 NoDrop BPF 的核心契约：事件不会被静默丢弃。每个事件都有可追踪的最终结果；任何丢弃或架构不变量异常都会被显式暴露，并视为对无丢失契约的违背。
+可选分析路径复用同一条无丢失采集流：
 
-## 构建
+```text
+same-thread monitor
+  +-> raw .buf output
+  +-> Lua JSONL facts -> read-only aggregation sidecar (:9109)
+  +-> fixed Falco FIFO
 
-在具备匹配内核头文件和 BTF 的 x86-64 Linux 系统中递归克隆仓库：
+capture status/counters -> capture exporter (:9108)
+exporter + sidecar -> Prometheus -> Grafana
+```
+
+```bash
+make demo-up
+make demo-check
+make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
+  ALLOW_MODULE_RELOAD=1
+```
+
+Sidecar 只读取 analysis JSONL。即使 sidecar 停止，采集和原始 `.buf` 输出也会继续运行。
+
+## 快速开始
+
+构建环境需要 x86-64 Linux、与目标内核匹配的 headers、kernel BTF、Clang/LLVM、CMake、bpftool 和递归 Git submodule。
 
 ```bash
 git clone --recursive https://github.com/ckyanos/nodrop_bpf.git
@@ -39,68 +102,79 @@ make bootstrap
 make build
 ```
 
-构建会生成 eBPF loader、控制工具、内核模块和静态 monitor。部署前应先在可恢复 VM 中完成内核路径验证：
+涉及内核的验证应放在可恢复 VM 中：
 
 ```bash
-make vm-build VM=my-disposable-vm
-make smoke VM=my-disposable-vm
+make vm-build VM=kmod-noble-68
+make smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
 ```
 
-依赖和安装方法见[快速开始](docs/user/getting-started.zh-CN.md)，项目 VM 测试边界见[虚拟机测试](docs/developer/vm-testing.zh-CN.md)。
-
-## 运行
-
-在目标 Linux 系统或一次性 Guest 中完成构建和安装后：
+在目标系统或一次性 Guest 中完成安装后：
 
 ```bash
+sudo install -d -o root -g root -m 1777 /tmp/nodrop
 sudo -E make install MONITOR_PATH=/usr/lib/nodrop_bpf/monitor
 sudo nodrop_bpf load
-sudo nodrop_bpf start --mode global
+sudo nodrop_bpf start --mode global --uid all
 nodrop_bpf status --json
 sudo nodrop_bpf stop
 ```
 
-采集也可以按 PID 或进程名限定目标。输出写入 `/tmp/nodrop/`，具体路径和生命周期见[使用 NoDrop BPF](docs/user/usage.zh-CN.md)。
+模块会在采集开始前打开这个 root 所有的输出目录，并向每个同线程 monitor
+传递可信文件描述符。因此，原始输出和 Lua 输出不依赖被跟踪服务的 mount
+namespace 或 `PrivateTmp`。
+
+依赖和安装说明见[快速入门](docs/user/getting-started.zh-CN.md)，运行生命周期见[使用 NoDrop BPF](docs/user/usage.zh-CN.md)。
+
+## 运行模式
+
+- 系统级全局采集：`nodrop_bpf start --mode global --uid all`。
+- UID 范围采集：`nodrop_bpf start --mode global --uid N`。
+- PID 采集：`nodrop_bpf start --mode targeted --pid N --uid N`。
+- 进程名采集：`nodrop_bpf start --name COMM --uid all`。
+
+为保持兼容，省略 `--uid` 时保留原有选择器语义：global/PID 捕获默认 UID 1000，而未显式指定 UID 的进程名选择器不做 UID 过滤。如果 "global" 必须包含所有 UID，应显式传入 `--uid all`。
 
 ## Lua 分析与 Falco
 
-可以使用随项目安装的每线程 Lua 策略启动采集：
+每个线程的 monitor 拥有独立 Lua 实例。沙箱只提供受控事件字段和 `output.emit(type, fields)`，不开放通用文件、进程、package 或网络 API。内置策略覆盖 syscall 计数、错误率、高频检测，以及供 showcase 聚合器使用的一秒窗口事实。
 
-```bash
-sudo nodrop_bpf start \
-  --mode global \
-  --script /usr/lib/nodrop_bpf/lua/syscall_count.lua
-```
-
-`output.emit(type, fields)` 生成有边界的 JSONL 分析结果，不允许调用者自定义输出路径。内置策略覆盖 syscall 计数、错误率、高频检测，以及 `showcase.lua`；后者生成每线程、每 syscall 的一秒事实，供下游按线程、进程和全局聚合。独立的固定 FIFO bridge 可以把原始事件 JSONL 交给可选 Falco 插件。
+Falco 使用独立的固定 FIFO bridge。它是可选能力，不替代原始输出或 Lua 健康计数。
 
 - [Lua 策略](docs/user/lua-policies.zh-CN.md)
 - [Falco 集成](docs/user/falco-integration.zh-CN.md)
 
 ## 可观测性
 
-可选的可观测性栈将 `nodrop_bpf status --json` 和运行时统计转换为 Prometheus 指标。只读 sidecar 还会把 `showcase.lua` 结果转换为原子 snapshot、有界 Prometheus 指标以及中英文 Analysis dashboards：
+`nodrop_bpf status --json` 暴露采集、flush、invariant 和 Lua 健康状态。可选 exporter 和聚合 sidecar 提供 Prometheus 指标、原子 snapshot 以及中英文 Grafana dashboard，但不会修改内核采集状态。
+
+指标语义和标签基数限制见[可观测性](docs/user/observability.zh-CN.md)。
+
+## 验证
+
+常规发布路径先执行确定性检查和一次性 VM smoke：
 
 ```bash
-make demo-up
-make demo-check
-make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
-  ALLOW_MODULE_RELOAD=1
+make check
+make agent-check
+make build
+make vm-build VM=kmod-noble-68
+make smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
+make lua-smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
+make xstate-smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
 ```
 
-Sidecar 监听 `http://localhost:9109`，并把 snapshot 写入 `/tmp/nodrop_bpf/analysis.snapshot.json`。指标、面板和无丢失运行时验收方法见[可观测性](docs/user/observability.zh-CN.md)。
+正式性能实验还会固定 VM topology、CPU pinning、performance governor，并加入 cgroup accounting、文件系统 settle、平衡随机顺序、clean-snapshot 恢复和 Host attestation。
 
-## 性能证据
+## 限制
 
-短时功能回归使用一次性 debug Guest；正式测量使用独立、受控的性能 Guest：
-
-```bash
-make lua-bench-smoke VM=kmod-noble-68
-make lua-bench VM=nodrop-perf-68 \
-  BENCH_REPEATS=10 BENCH_SEED=20260713
-```
-
-正式套件在不减少原始采集流的前提下，对比仅运行 workload、原始采集、Lua 计数和分析选择四种模式。`kmod-noble-68` 的结果只能作为回归证据；性能结论必须来自固定 4-vCPU/8-GiB 的 `nodrop-perf-68` 环境。详见[性能测试](docs/developer/benchmarking.zh-CN.md)。
+- 当前公开运行和性能基线是 x86-64 Linux 6.8。内核模块、ftrace hook 和 kfunc 注册按具体内核构建验证，不假设稳定的跨内核 ABI。
+- 仓库记录了从 Linux 4.15 原型到 Linux 6.8 基线的架构演进，但不表示所有中间内核版本均受支持。
+- Monitor 外层边界保存并恢复已启用的 XCR0 用户态状态，包括当前启用的浮点/向量组件和 PKRU。Supervisor `CET_USER` 不在该边界内；CET shadow-stack 目标尚未通过上下文恢复验收，因此不属于当前已验证目标集合。
+- Monitor image、stack 和 XSTATE mappings 位于被跟踪进程的 `mm` 中。每线程所有权描述的是数据链路属性，不表示能够在进程内部隔离恶意或主动 remap 的兄弟线程。
+- 当前已验证 workloads 保持 CPUID 可用，并在 monitor 入口保持 protection key 0 可访问。禁用 CPUID 或限制默认 key 的目标必须单独通过上下文恢复验收后，才能视为受支持。
+- 同线程 Lua 分析按设计占用生产线程执行时间。
+- 当前项目不提供分布式 tracing、跨主机聚合、长期事件存储或自动修复。
 
 ## 文档
 
@@ -108,6 +182,8 @@ make lua-bench VM=nodrop-perf-68 \
 - [用户指南](docs/user/README.zh-CN.md)
 - [开发者指南](docs/developer/README.zh-CN.md)
 - [架构](docs/user/architecture.zh-CN.md)
+- [性能测试](docs/developer/benchmarking.zh-CN.md)
+- [VM 测试](docs/developer/vm-testing.zh-CN.md)
 - [故障排查](docs/user/troubleshooting.zh-CN.md)
 - [架构决策](docs/decisions/README.md)
 
@@ -115,21 +191,15 @@ make lua-bench VM=nodrop-perf-68 \
 
 | 路径 | 职责 |
 | --- | --- |
-| `kmodule/bpf/` | eBPF 程序、syscall 分派、fillers 和生成表 |
-| `kmodule/nodrop_bpf/` | typed-kfunc provider、每线程数据面、退出处理和控制接口 |
-| `include/nodrop_bpf/` | 内核与用户态共享 ABI |
-| `user/` | loader、控制 CLI、过滤和统计 |
-| `monitor/` | 同线程 monitor、事件格式化和 Lua runtime |
-| `falco_plugin/` | 可选 Falco source/field-extractor plugin |
-| `observability/` | Prometheus exporter、只读分析 sidecar、告警和 Grafana provisioning |
-| `scripts/` | 开发、VM、smoke、demo 和 benchmark 自动化 |
-
-## 安全与支持边界
-
-NoDrop BPF 当前的构建和运行基线是 x86-64 Linux，并依赖与目标内核匹配的头文件、BTF、模块接口和 eBPF 能力。涉及 kfunc 注册、ftrace 退出处理、上下文恢复、RCU 所有权或模块卸载的首次执行必须放在一次性 VM 中。VM-backed 开发和测试目标会把模块加载及 BPF 附加限制在配置的 Guest 内；安装后的 `nodrop_bpf load` 与 `nodrop_bpf start` 会直接作用于当前系统，因此必须由操作者明确决定是否执行。
+| `kmodule/bpf/` | eBPF 程序、syscall 分派、事件 filler 和生成的 schema 表 |
+| `kmodule/nodrop_bpf/` | typed-kfunc provider、每线程 threadlet 数据面、退出处理和控制 ABI |
+| `user/` | eBPF loader、过滤、控制进程和最终统计 |
+| `monitor/` | 同线程 monitor、原始格式化、Lua runtime 和上下文返回 |
+| `observability/` | 只读聚合、Prometheus 导出、告警和 Grafana provisioning |
+| `falco_plugin/` | 可选 Falco source 与 field-extractor plugin |
+| `scripts/` | 确定性检查、VM 生命周期、Demo 和 benchmark 自动化 |
+| `results/` | 脱敏的 accepted 摘要、对比、provenance 和图表 |
 
 ## 许可证
 
 见 [LICENSE](LICENSE)。
-
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->

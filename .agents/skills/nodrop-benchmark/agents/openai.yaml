@@ -1,4 +1,4 @@
 interface:
   display_name: "NoDrop Benchmark"
-  short_description: "Run reproducible NoDrop BPF performance experiments"
-  default_prompt: "Use $nodrop-benchmark to prepare, run, and report this NoDrop BPF benchmark."
+  short_description: "Run reproducible NoDrop and Sysdig comparisons"
+  default_prompt: "Use $nodrop-benchmark to prepare, run, validate, and report a reproducible NoDrop benchmark."

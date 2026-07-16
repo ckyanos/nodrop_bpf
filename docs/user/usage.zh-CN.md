@@ -8,7 +8,7 @@
 
 ```bash
 sudo nodrop_bpf load
-sudo nodrop_bpf start --mode global
+sudo nodrop_bpf start --mode global --uid all
 nodrop_bpf status --json
 sudo nodrop_bpf stop
 ```
@@ -17,35 +17,43 @@ sudo nodrop_bpf stop
 
 ## 采集模式
 
-采集 loader 过滤条件允许的全部事件：
+跨所有 UID 采集系统级全局事件：
 
 ```bash
-sudo nodrop_bpf start --mode global
+sudo nodrop_bpf start --mode global --uid all
+```
+
+采集某个 UID 的全局事件：
+
+```bash
+sudo nodrop_bpf start --mode global --uid 1000
 ```
 
 采集一个数值 PID：
 
 ```bash
-sudo nodrop_bpf start --mode targeted --pid 1234
+sudo nodrop_bpf start --mode targeted --pid 1234 --uid 1000
 ```
 
 采集 `task->comm` 与指定进程名匹配的任务：
 
 ```bash
-sudo nodrop_bpf start --mode targeted --name helloworld
+sudo nodrop_bpf start --mode targeted --name helloworld --uid all
 ```
 
 进程名目标会持续匹配符合条件的任务，而不是将名称一次性解析为某个 PID。
+
+`--uid all` 表示禁用 UID 过滤，数值 UID 保留现有过滤语义。省略 `--uid` 时保留原有选择器语义：global/PID 捕获默认 UID 1000，而未显式指定 UID 的进程名选择器不做 UID 过滤。正式系统级全局运行必须显式传入 `--uid all`。缺少 `target_uid` 的旧控制状态文件仍按 UID 1000 读取。
 
 ## 运行 Lua 策略
 
 通过 `--script` 传入绝对且可读的策略路径：
 
 ```bash
-sudo nodrop_bpf start --mode global \
+sudo nodrop_bpf start --mode global --uid all \
   --script /usr/lib/nodrop_bpf/lua/syscall_count.lua
 
-sudo nodrop_bpf start --mode global \
+sudo nodrop_bpf start --mode global --uid all \
   --script /usr/lib/nodrop_bpf/lua/showcase.lua
 ```
 
@@ -58,7 +66,7 @@ nodrop_bpf status --json
 nodrop_bpf doctor
 ```
 
-状态包含 enabled 和 runtime state、目标、collector 状态、gate readiness、活动线程、采集结果、attach 结果、刷新原因、invariant 状态、最近错误和可选的 Lua 健康信息。重要计数器包括 `seen`、`emitted`、`dropped`、`skipped` 和 `filtered`。任何非零 `dropped` 都表示无丢失契约被违背，必须排查，不能视为可接受的稳定运行结果。
+状态包含 enabled 和 runtime state、PID/进程名目标、`target_uid`、便于阅读的 `uid_scope`、collector 状态、gate readiness、活动线程、采集结果、attach 结果、刷新原因、invariant 状态、最近错误和可选 Lua 健康信息。`uid_scope` 可以是 `all`、数值 UID，或在控制状态不存在且未修改的内核 ABI 无法提供 UID 时显示 `unknown`。重要计数器包括 `seen`、`emitted`、`dropped`、`skipped` 和 `filtered`。任何非零 `dropped` 都表示无丢失契约被违背，必须排查，不能视为可接受的稳定运行结果。
 
 ## 读取聚合分析
 
@@ -72,6 +80,20 @@ curl http://localhost:9109/metrics
 ```
 
 只读 sidecar 扫描已经完成的 JSONL 行，并原子更新 `/tmp/nodrop_bpf/analysis.snapshot.json`。Snapshot 包含有界的 thread、process 和 global 视图；Prometheus 接收 global 数据和最多 20 个活跃进程，不包含 TID 标签。Sidecar 失败不能关闭采集 gate，也不能停止 `.buf` 输出。
+
+## 可信输出目录
+
+加载模块前准备固定目录：
+
+```bash
+sudo install -d -o root -g root -m 1777 /tmp/nodrop
+```
+
+NoDrop 在模块初始化时打开并验证这个 root 所有的目录。每次 monitor 执行时，
+模块使用 root 身份创建模式为 `0600` 的原始文件，并把文件描述符与可信的目录描述符
+注入被跟踪线程。Lua 结果文件相对该目录描述符打开。因此 monitor 不会通过被跟踪
+task 的 mount namespace 解析 `/tmp/nodrop`，包括 systemd `PrivateTmp` 环境。模块加载后再替换
+目录不会重定向已活动的模块；如需替换，应先停止采集并重新加载模块。
 
 ## 运行时路径
 
@@ -102,4 +124,4 @@ Stop 会先关闭新 syscall admission，排空正在执行的 entry 区段，�
 
 替换模块会改变活动内核链路，应作为维护操作处理。诊断失败时，应保留 `status --json`、collector 日志和相关的 kernel log 时间区间。
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->

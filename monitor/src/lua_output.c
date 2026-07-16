@@ -35,6 +35,7 @@ static uint64_t g_capture_generation;
 static uint64_t g_process_start_ticks;
 static uint64_t g_thread_start_us;
 static int g_identity_initialized;
+static int g_store_dir_fd = -1;
 
 static int stat_separator(char ch)
 {
@@ -295,8 +296,8 @@ static int write_result_line(const char *line, size_t len)
 	size_t off = 0;
 	int fd;
 
-	fd = nod_output_open_regular(g_result_name, 1, 0,
-				     &g_result_identity);
+	fd = nod_output_open_regular_at(g_store_dir_fd, g_result_name, 1, 0,
+					&g_result_identity);
 	if(fd < 0) {
 		return -1;
 	}
@@ -431,6 +432,11 @@ void lua_output_set_policy(const char *path)
 	name = name ? name + 1 : path;
 	(void)snprintf(g_policy_name, sizeof(g_policy_name), "%s",
 		       name ? name : "");
+}
+
+void lua_output_bind_store_fd(int store_dir_fd)
+{
+	g_store_dir_fd = store_dir_fd;
 }
 
 void lua_output_register_api(lua_State *L)
