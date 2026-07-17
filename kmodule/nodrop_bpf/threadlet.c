@@ -10,6 +10,7 @@
 #include <linux/mm.h>
 #include <linux/module.h>
 #include <linux/mount.h>
+#include <linux/percpu.h>
 #include <linux/proc_fs.h>
 #include <linux/rcupdate.h>
 #include <linux/pid.h>
@@ -712,16 +713,20 @@ struct nod_bpf_event_builder {
 	u8 data[NOD_BPF_KFUNC_MAX_EVENT_SIZE];
 };
 
-static DEFINE_PER_CPU(struct nod_bpf_event_builder, g_bpf_event_builder);
+static struct nod_bpf_event_builder __percpu *g_bpf_event_builder;
 
-static void nod_bpf_builder_release(struct nod_bpf_event_builder *builder)
+static void nod_bpf_builder_finish(struct nod_bpf_event_builder *builder)
 {
-	if(!builder || !builder->inflight_held) {
+	bool inflight_held;
+
+	if(!builder) {
 		return;
 	}
-	builder->inflight_held = false;
-	atomic_dec(&g_inflight_builders);
-	wake_up_all(&g_drain_waitq);
+	inflight_held = builder->inflight_held;
+	memset(builder, 0, sizeof(*builder));
+	if(inflight_held && atomic_dec_and_test(&g_inflight_builders)) {
+		wake_up_all(&g_drain_waitq);
+	}
 }
 
 static int threadlet_builder_append(struct nod_bpf_event_builder *builder,
@@ -1820,7 +1825,7 @@ int threadlet_event_begin(u16 type, u64 flags)
 		return -E2BIG;
 	}
 
-	builder = this_cpu_ptr(&g_bpf_event_builder);
+	builder = this_cpu_ptr(g_bpf_event_builder);
 	if(builder->active) {
 		return -EBUSY;
 	}
@@ -1864,7 +1869,7 @@ int threadlet_event_append_param(u16 idx, u16 param_type,
 		return -E2BIG;
 	}
 
-	builder = this_cpu_ptr(&g_bpf_event_builder);
+	builder = this_cpu_ptr(g_bpf_event_builder);
 	if(!builder->active) {
 		return -EINVAL;
 	}
@@ -1900,7 +1905,7 @@ int threadlet_event_append_scalar(u16 idx, s64 value)
 	} scalar;
 	u32 len;
 
-	builder = this_cpu_ptr(&g_bpf_event_builder);
+	builder = this_cpu_ptr(g_bpf_event_builder);
 	if(!builder->active) {
 		return -EINVAL;
 	}
@@ -1955,7 +1960,7 @@ int threadlet_event_commit(void)
 	struct threadlet_raw_submit submit;
 	int ret;
 
-	builder = this_cpu_ptr(&g_bpf_event_builder);
+	builder = this_cpu_ptr(g_bpf_event_builder);
 	if(!builder->active) {
 		return -EINVAL;
 	}
@@ -1970,8 +1975,7 @@ int threadlet_event_commit(void)
 	ret = threadlet_submit_raw(&submit);
 
 out:
-	nod_bpf_builder_release(builder);
-	memset(builder, 0, sizeof(*builder));
+	nod_bpf_builder_finish(builder);
 	return ret;
 }
 
@@ -1980,9 +1984,8 @@ int threadlet_event_abort(u32 reason)
 	struct nod_bpf_event_builder *builder;
 
 	(void)reason;
-	builder = this_cpu_ptr(&g_bpf_event_builder);
-	nod_bpf_builder_release(builder);
-	memset(builder, 0, sizeof(*builder));
+	builder = this_cpu_ptr(g_bpf_event_builder);
+	nod_bpf_builder_finish(builder);
 	return 0;
 }
 
@@ -2787,28 +2790,42 @@ int threadlet_quiesce(void)
 
 int threadlet_init(void)
 {
+	int rc;
+
+	g_bpf_event_builder = alloc_percpu(struct nod_bpf_event_builder);
+	if(!g_bpf_event_builder) {
+		return -ENOMEM;
+	}
 	g_proc_cache = kmem_cache_create("nod_bpf_proc_info_cache",
 					 sizeof(struct nod_proc_info), 0, 0, NULL);
 	if(!g_proc_cache) {
-		return -ENOMEM;
+		rc = -ENOMEM;
+		goto free_builder;
 	}
 	g_monitor_cleanup_wq = alloc_workqueue("nod_bpf_monitor_cleanup",
 						WQ_UNBOUND | WQ_MEM_RECLAIM, 0);
 	if(!g_monitor_cleanup_wq) {
-		kmem_cache_destroy(g_proc_cache);
-		g_proc_cache = NULL;
-		return -ENOMEM;
+		rc = -ENOMEM;
+		goto destroy_cache;
 	}
 	g_nodrop_proc = proc_create(NOD_IOCTL_NAME, 0666, NULL, &g_nod_bpf_proc_ops);
 	if(!g_nodrop_proc) {
-		destroy_workqueue(g_monitor_cleanup_wq);
-		g_monitor_cleanup_wq = NULL;
-		kmem_cache_destroy(g_proc_cache);
-		g_proc_cache = NULL;
-		return -EFAULT;
+		rc = -EFAULT;
+		goto destroy_workqueue;
 	}
 	g_data_proc_accepting = true;
 	return 0;
+
+destroy_workqueue:
+	destroy_workqueue(g_monitor_cleanup_wq);
+	g_monitor_cleanup_wq = NULL;
+destroy_cache:
+	kmem_cache_destroy(g_proc_cache);
+	g_proc_cache = NULL;
+free_builder:
+	free_percpu(g_bpf_event_builder);
+	g_bpf_event_builder = NULL;
+	return rc;
 }
 
 void threadlet_proc_destroy(void)
@@ -2863,5 +2880,14 @@ void threadlet_destroy(void)
 		nod_bpf_release_proc_pool();
 		kmem_cache_destroy(g_proc_cache);
 		g_proc_cache = NULL;
+	}
+	if(g_bpf_event_builder) {
+		if(WARN_ON_ONCE(atomic_read(&g_inflight_builders) != 0)) {
+			pr_err("nodrop_bpf: retaining per-cpu builder backing with %d inflight builders\n",
+			       atomic_read(&g_inflight_builders));
+		} else {
+			free_percpu(g_bpf_event_builder);
+			g_bpf_event_builder = NULL;
+		}
 	}
 }

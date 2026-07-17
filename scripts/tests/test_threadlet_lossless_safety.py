@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import re
+import subprocess
 import unittest
 
 
@@ -24,6 +26,14 @@ BPF = ROOT / "kmodule/bpf/nodrop.bpf.c"
 RUNTIME = ROOT / "user/nodrop_runtime.c"
 USER = ROOT / "user/nodrop.c"
 CTL = ROOT / "scripts/ctrl/nodrop_bpf_ctl.c"
+BUILD_DIR = Path(os.environ.get("BUILD_DIR", "build"))
+if not BUILD_DIR.is_absolute():
+    BUILD_DIR = ROOT / BUILD_DIR
+KMODULE_BUILD_ARTIFACT = BUILD_DIR / "lkm_kmodule/src/nodrop_bpf.ko"
+KMODULE_ARTIFACT = BUILD_DIR / "nodrop_bpf.ko"
+REQUIRE_BUILT_KMODULE_ARTIFACT = (
+    os.environ.get("NODROP_REQUIRE_BUILT_KMODULE_ARTIFACT") == "1"
+)
 
 
 def function_body(source: str, start: str, end: str) -> str:
@@ -174,8 +184,28 @@ class ThreadletLosslessSafetyTests(unittest.TestCase):
             "int threadlet_event_abort",
             "int threadlet_flush_current",
         )
-        self.assertIn("nod_bpf_builder_release(builder)", commit)
-        self.assertIn("nod_bpf_builder_release(builder)", abort)
+        self.assertIn("nod_bpf_builder_finish(builder)", commit)
+        self.assertIn("nod_bpf_builder_finish(builder)", abort)
+        self.assertNotIn("memset(builder", commit)
+        self.assertNotIn("memset(builder", abort)
+
+        finish = function_body(
+            self.threadlet,
+            "static void nod_bpf_builder_finish",
+            "static int threadlet_builder_append",
+        )
+        finish_order = [
+            finish.index("inflight_held = builder->inflight_held"),
+            finish.index("memset(builder, 0, sizeof(*builder))"),
+            finish.index("atomic_dec_and_test(&g_inflight_builders)"),
+            finish.index("wake_up_all(&g_drain_waitq)"),
+        ]
+        self.assertEqual(finish_order, sorted(finish_order))
+        after_decrement = finish[
+            finish.index("atomic_dec_and_test(&g_inflight_builders)") :
+        ]
+        self.assertNotIn("builder->", after_decrement)
+        self.assertNotIn("memset(builder", after_decrement)
 
         stop = function_body(
             self.threadlet,
@@ -257,6 +287,119 @@ class ThreadletLosslessSafetyTests(unittest.TestCase):
         )
         self.assertIn("threadlet_stop()", quiesce)
         self.assertNotIn("threadlet_stop_recording_poll()", quiesce)
+
+    def test_builder_uses_dynamic_percpu_storage_with_full_lifecycle(self) -> None:
+        self.assertIn("#include <linux/percpu.h>", self.threadlet)
+        self.assertIn(
+            "static struct nod_bpf_event_builder __percpu *g_bpf_event_builder;",
+            self.threadlet,
+        )
+        self.assertNotIn(
+            "DEFINE_PER_CPU(struct nod_bpf_event_builder, g_bpf_event_builder)",
+            self.threadlet,
+        )
+        self.assertEqual(
+            self.threadlet.count("this_cpu_ptr(g_bpf_event_builder)"), 5
+        )
+        self.assertNotIn("this_cpu_ptr(&g_bpf_event_builder)", self.threadlet)
+
+        init = function_body(
+            self.threadlet,
+            "int threadlet_init(void)",
+            "void threadlet_proc_destroy(void)",
+        )
+        ordered = [
+            init.index("alloc_percpu(struct nod_bpf_event_builder)"),
+            init.index("kmem_cache_create("),
+            init.index("alloc_workqueue("),
+            init.index("proc_create("),
+        ]
+        self.assertEqual(ordered, sorted(ordered))
+        self.assertIn("goto free_builder;", init)
+        self.assertIn("goto destroy_cache;", init)
+        self.assertIn("goto destroy_workqueue;", init)
+        self.assertIn("free_percpu(g_bpf_event_builder);", init)
+        self.assertIn("g_bpf_event_builder = NULL;", init)
+
+        destroy = self.threadlet[self.threadlet.index("void threadlet_destroy(void)") :]
+        teardown = [
+            destroy.index("threadlet_quiesce()"),
+            destroy.index("atomic_read(&g_inflight_builders) != 0"),
+            destroy.index("free_percpu(g_bpf_event_builder)"),
+            destroy.rindex("g_bpf_event_builder = NULL"),
+        ]
+        self.assertEqual(teardown, sorted(teardown))
+        self.assertIn("retaining per-cpu builder backing", destroy)
+
+    def test_built_module_has_no_page_sized_static_percpu_builder(self) -> None:
+        if not KMODULE_BUILD_ARTIFACT.is_file() or not KMODULE_ARTIFACT.is_file():
+            if REQUIRE_BUILT_KMODULE_ARTIFACT:
+                self.fail(
+                    "required built kernel module is unavailable: "
+                    f"{KMODULE_BUILD_ARTIFACT} or {KMODULE_ARTIFACT}"
+                )
+            self.skipTest("built kernel module is unavailable")
+        if KMODULE_BUILD_ARTIFACT.stat().st_mtime_ns < THREADLET.stat().st_mtime_ns:
+            if REQUIRE_BUILT_KMODULE_ARTIFACT:
+                self.fail(
+                    "canonical built kernel module predates threadlet source: "
+                    f"{KMODULE_BUILD_ARTIFACT}"
+                )
+            self.skipTest("built kernel module predates threadlet source")
+        self.assertEqual(
+            KMODULE_ARTIFACT.read_bytes(),
+            KMODULE_BUILD_ARTIFACT.read_bytes(),
+            "top-level kernel module copy differs from canonical Kbuild artifact",
+        )
+
+        sections_output = subprocess.run(
+            ["readelf", "-SW", str(KMODULE_ARTIFACT)],
+            check=True,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ).stdout
+        symbols_output = subprocess.run(
+            ["readelf", "-sW", str(KMODULE_ARTIFACT)],
+            check=True,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ).stdout
+
+        sections: dict[int, tuple[str, int]] = {}
+        for line in sections_output.splitlines():
+            match = re.match(
+                r"\s*\[\s*(\d+)\]\s+(\S+)\s+\S+\s+\S+\s+\S+\s+([0-9a-fA-F]+)\s+",
+                line,
+            )
+            if match:
+                sections[int(match.group(1))] = (
+                    match.group(2),
+                    int(match.group(3), 16),
+                )
+
+        builder_symbols = []
+        for line in symbols_output.splitlines():
+            match = re.match(
+                r"\s*\d+:\s+[0-9a-fA-F]+\s+(\d+)\s+OBJECT\s+\S+\s+\S+\s+(\d+)\s+g_bpf_event_builder$",
+                line,
+            )
+            if match:
+                builder_symbols.append((int(match.group(1)), int(match.group(2))))
+
+        self.assertEqual(len(builder_symbols), 1, symbols_output)
+        builder_size, builder_section_index = builder_symbols[0]
+        self.assertIn(builder_section_index, sections)
+        builder_section_name, _ = sections[builder_section_index]
+        self.assertNotEqual(builder_section_name, ".data..percpu")
+        self.assertLessEqual(builder_size, 16)
+
+        static_percpu_size = next(
+            (size for name, size in sections.values() if name == ".data..percpu"),
+            0,
+        )
+        self.assertLess(static_percpu_size, 4096)
 
     def test_kernel_stop_and_disable_are_retryable_and_idempotent(self) -> None:
         disable_case = function_body(

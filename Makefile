@@ -153,6 +153,9 @@ build: configure
 	@BUILD_DIR="$(abspath $(BUILD_DIR))" NODROP_REQUIRE_BUILT_STARTUP_OBJECT=1 \
 		python3 -m unittest -q \
 		scripts.tests.test_monitor_startup_binding.MonitorStartupBindingTests.test_built_pre_relocation_validator_has_no_got_or_libc_call
+	@BUILD_DIR="$(abspath $(BUILD_DIR))" NODROP_REQUIRE_BUILT_KMODULE_ARTIFACT=1 \
+		python3 -m unittest -q \
+		scripts.tests.test_threadlet_lossless_safety.ThreadletLosslessSafetyTests.test_built_module_has_no_page_sized_static_percpu_builder
 
 falco-plugin:
 	@$(MAKE) -C falco_plugin build
