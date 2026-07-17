@@ -1,4 +1,4 @@
 interface:
   display_name: "NoDrop Kernel Debug"
-  short_description: "Trace NoDrop kernel and eBPF failures end to end"
-  default_prompt: "Use $nodrop-kernel-debug to diagnose this NoDrop BPF kernel or runtime failure."
+  short_description: "Use GPT-5.5 exhigh to trace NoDrop kernel failures"
+  default_prompt: "Use $nodrop-kernel-debug; delegate low-level NoDrop kernel/eBPF diagnosis to GPT-5.5 with exhigh reasoning, while the coordinator handles safety and evidence integration."

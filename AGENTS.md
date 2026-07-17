@@ -71,9 +71,11 @@ Changes under `include/nodrop_bpf/` must update every kernel and userspace consu
 ## Authorized Kernel Debugging and Delegation
 
 - Treat NoDrop kernel/eBPF verifier, crash, core, register, stack, memory-state, monitor-context, and context-restoration investigation as authorized defensive correctness work only within this repository and its disposable Guests. It does not authorize external targets, exploitation, persistence, credential access, or weakening the physical-Host safety rules above.
-- Keep this low-level investigation in the coordinating Agent by default. Do not delegate it to a child Agent unless the user explicitly requests delegation.
-- When delegation is explicitly requested, put the complete scope directly in the delegated task: the local repository path, defensive correctness purpose, disposable-Guest boundary, absence of external targets/exploitation/persistence, and unchanged physical-Host restrictions. Do not assume the child can read this file or a Skill before platform screening.
-- Treat a child model-capacity or platform content-filter refusal as an orchestration interruption, not as NoDrop/Sysdig test evidence. Do not retry-loop the rejected task; continue safe in-scope work in the coordinator or report the remaining blocker.
+- Route this low-level investigation to a GPT-5.5 child Agent with reasoning effort `exhigh`: verifier/load/attach failures, crashes, cores, registers, FS/GS/XSTATE, stacks, memory state, monitor context, context restoration, kernel warnings, and unload/debug reproduction. The coordinating Agent must not perform the low-level diagnosis or Guest reproduction itself.
+- The coordinating Agent owns the active record, task scope, path ownership, physical-Host/Guest safety, evidence review, integration decisions and final report. It may inspect the child's evidence and apply separately authorized integration changes, but it must not silently take over the child's diagnostic reasoning.
+- When delegation is requested, put the complete scope directly in the child task: the local repository path, defensive correctness purpose, disposable-Guest boundary, absence of external targets/exploitation/persistence, and unchanged physical-Host restrictions. Do not assume the child can read this file or a Skill before platform screening.
+- If the current surface cannot select and verify both GPT-5.5 and `exhigh`, stop and report a routing blocker. Do not silently fall back to the coordinator or another model.
+- Treat a child model-capacity or platform content-filter refusal as an orchestration interruption, not as NoDrop/Sysdig test evidence. Do not retry-loop the rejected task; preserve the checkpoint and report the remaining blocker.
 - Do not add a command Hook merely to address platform content filtering. Hooks may enforce mechanical Host/Guest command boundaries, but cannot override platform screening and must not obstruct legitimate Guest kernel debugging.
 
 ## Test Selection

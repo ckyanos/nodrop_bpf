@@ -1,6 +1,6 @@
 ---
 name: nodrop-kernel-debug
-description: Diagnose NoDrop BPF kernel module, typed kfunc, eBPF verifier/load/attach, threadlet, context restoration, exit hook, buffer, control path, and missing-event failures. Use for build errors, insmod/rmmod problems, verifier logs, missing output, drop counters, collector failures, kernel warnings, or unload and cleanup bugs.
+description: Route and diagnose NoDrop BPF kernel module, typed kfunc, eBPF verifier/load/attach, threadlet, context restoration, exit hook, buffer, control path, and missing-event failures through a GPT-5.5 child Agent with `exhigh` reasoning. Use for build errors, insmod/rmmod problems, verifier logs, missing output, drop counters, collector failures, kernel warnings, or unload and cleanup bugs.
 ---
 
 # NoDrop Kernel Debug
@@ -14,10 +14,12 @@ description: Diagnose NoDrop BPF kernel module, typed kfunc, eBPF verifier/load/
 ## Authorized scope and delegation
 
 1. State the scope before low-level crash or context work: this is authorized defensive correctness debugging of the local NoDrop repository, performed only through disposable Guests, with no external target, exploitation, persistence, credential access, or physical-Host module/BPF attachment.
-2. Keep verifier, crash, core, register, stack, memory-state, monitor-context, and context-restoration investigation in the coordinating Agent by default. Do not delegate it unless the user explicitly requests delegation.
-3. When delegation is explicitly requested, include the complete scope from step 1 directly in the delegated task. Do not rely on the child reading this Skill or repository Agent instructions before platform screening.
-4. Treat child model-capacity and platform content-filter refusals as orchestration interruptions, not kernel/runtime evidence. Do not retry-loop a rejected task or weaken safety constraints; continue in the coordinator when safe, otherwise record and report the blocker.
-5. Do not add or broaden a command Hook to address platform filtering. A Hook may enforce a separately specified mechanical Host/Guest boundary, but it cannot override platform screening and must not block valid Guest diagnostics.
+2. Delegate verifier, crash, core, register, FS/GS/XSTATE, stack, memory-state, monitor-context, context-restoration, kernel-warning and unload/reproduction investigation to a GPT-5.5 child Agent with reasoning effort `exhigh`. The coordinating Agent must not perform the low-level diagnosis or Guest reproduction itself.
+3. Keep the coordinating Agent responsible for the active record, task scope, path ownership, Host/Guest safety, evidence review, integration decisions and final report. Review child evidence without silently taking over its diagnostic reasoning.
+4. Include the complete scope from step 1 directly in the child task. Require the child task to state the selected model (`GPT-5.5`) and reasoning effort (`exhigh`) when the current surface exposes those controls; do not rely on the child reading this Skill or repository Agent instructions before platform screening.
+5. If the current surface cannot select and verify GPT-5.5 plus `exhigh`, stop and record a routing blocker. Do not silently use the coordinator or another model.
+6. Treat child model-capacity and platform content-filter refusals as orchestration interruptions, not kernel/runtime evidence. Preserve the checkpoint, do not retry-loop or weaken safety constraints, and report the blocker.
+7. Do not add or broaden a command Hook to address platform filtering. A Hook may enforce a separately specified mechanical Host/Guest boundary, but it cannot override platform screening and must not block valid Guest diagnostics.
 
 ## Evidence Chain
 
