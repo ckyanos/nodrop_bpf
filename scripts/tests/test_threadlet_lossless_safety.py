@@ -706,30 +706,216 @@ class ThreadletLosslessSafetyTests(unittest.TestCase):
         )
 
     def test_kernel_and_monitor_plan_the_same_empty_environment_stack(self) -> None:
-        plan = function_body(
+        layout = function_body(
             self.loader,
+            "static int calculate_bootstrap_layout",
             "static int\nplan_separated_stack",
-            "static int\ncreate_bootstrap_tbls",
         )
         bootstrap = function_body(
             self.loader,
             "static int\ncreate_bootstrap_tbls",
             "static int\nupdate_stack_info",
         )
-        user_plan = function_body(
-            self.startup,
-            "nod_prepare_separated_stack(int argc",
-            "static void\nnod_start_main",
+
+        self.assertIn("const uint64_t envc = 0;", layout)
+        self.assertNotIn("count_current_envc", self.loader)
+        self.assertIn(
+            "frame_words = (argc + 1) + (envc + 1) + 1 + 1;",
+            layout,
+        )
+        self.assertIn(
+            "check_add_overflow(frame_bytes, aux_bytes, &frame_total)", layout
+        )
+        self.assertIn(
+            "check_add_overflow(cursor, frame_total, &frame_end)", layout
+        )
+        self.assertNotIn("frame_bytes + aux_bytes", layout)
+        self.assertIn("layout.initial_sp", bootstrap)
+        self.assertNotIn("nod_prepare_separated_stack", self.startup)
+
+    def test_first_bootstrap_is_built_on_the_planned_monitor_stack(self) -> None:
+        layout = function_body(
+            self.loader,
+            "static int calculate_bootstrap_layout",
+            "static int\nplan_separated_stack",
+        )
+        bootstrap = function_body(
+            self.loader,
+            "static int\ncreate_bootstrap_tbls",
+            "static int\nupdate_stack_info",
         )
 
-        self.assertIn("const int envc = 0;", plan)
-        self.assertNotIn("count_current_envc", self.loader)
-        self.assertIn("envc = 0;", bootstrap)
+        self.assertNotIn("regs->sp", bootstrap)
+        self.assertIn("cursor = stack_info->stack_end", layout)
+        self.assertIn("stack_info->stack_start", layout)
+        self.assertIn("calculate_bootstrap_layout", bootstrap)
+        self.assertIn("stack_info->stack_addr != layout.initial_sp", bootstrap)
         self.assertIn(
-            "items = (argc + 1) + (envc + 1) + 1 + 1;",
-            plan,
+            "stack_info->stack_info_addr != layout.stack_info_addr", bootstrap
         )
-        self.assertIn("items = argc + envc + 3;", user_plan)
+        self.assertIn("*bootstrap_stack_info_addr", bootstrap)
+        self.assertIn("*target_sp", bootstrap)
+
+    def test_monitor_stack_has_two_noaccess_guards_and_rw_nx_middle(self) -> None:
+        create = function_body(
+            self.loader,
+            "static unsigned long\ncreate_stack_with_red_zone",
+            "static bool stack_layout_sub",
+        )
+        topology = function_body(
+            self.loader,
+            "static bool monitor_stack_layout_owned",
+            "static bool monitor_entry_owned",
+        )
+
+        self.assertIn("unsigned long total_size;", create)
+        first_add = create.index(
+            "check_add_overflow(size, PAGE_SIZE, &total_size)"
+        )
+        second_add = create.index(
+            "check_add_overflow(total_size, PAGE_SIZE, &total_size)"
+        )
+        self.assertLess(first_add, second_add)
+        self.assertLess(second_add, create.index("vm_mmap(NULL, prefer_addr"))
+        self.assertNotIn("size + PAGE_SIZE + PAGE_SIZE", create)
+        self.assertIn(
+            "vm_mmap(NULL, prefer_addr, total_size, PROT_NONE", create
+        )
+        self.assertIn("stack_addr = stack_begin + PAGE_SIZE", create)
+        self.assertIn(
+            "vm_mmap(NULL, stack_addr, size, PROT_READ | PROT_WRITE", create
+        )
+        self.assertIn("MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED", create)
+
+        for vma in ("low_guard", "stack", "high_guard"):
+            self.assertIn(f"{vma} = find_vma", topology)
+        self.assertIn("low_guard->vm_end != stack_start", topology)
+        self.assertIn(
+            "low_guard->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)", topology
+        )
+        self.assertIn(
+            "stack->vm_start != stack_start || stack->vm_end != stack_end",
+            topology,
+        )
+        self.assertIn(
+            "(stack->vm_flags & (VM_READ | VM_WRITE)) != (VM_READ | VM_WRITE)",
+            topology,
+        )
+        self.assertIn("stack->vm_flags & VM_SHARED", topology)
+        self.assertIn("stack->vm_flags & VM_EXEC", topology)
+        self.assertIn("high_guard->vm_start != stack_end", topology)
+        self.assertIn("high_guard->vm_end < reservation_end", topology)
+        self.assertIn(
+            "high_guard->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)", topology
+        )
+
+    def test_stack_validation_and_teardown_share_strict_topology_check(self) -> None:
+        validate = function_body(
+            self.loader,
+            "static int nod_validate_monitor_mappings",
+            "int\nnod_unmap_monitor_mappings",
+        )
+        teardown = function_body(
+            self.loader,
+            "int\nnod_unmap_monitor_mappings",
+            "static int\ndo_load_monitor",
+        )
+
+        self.assertIn("!monitor_stack_layout_owned(p)", validate)
+        self.assertIn(
+            "p->stack.stack_start && !monitor_stack_layout_owned(p)", teardown
+        )
+        self.assertRegex(
+            teardown,
+            re.compile(
+                r"!p->stack\.stack_start\s*&&\s*!monitor_range_owned\(",
+                re.DOTALL,
+            ),
+        )
+
+    def test_failed_stack_unmap_preserves_reservation_identity(self) -> None:
+        create = function_body(
+            self.loader,
+            "static unsigned long\ncreate_stack_with_red_zone",
+            "static bool stack_layout_sub",
+        )
+        plan = function_body(
+            self.loader,
+            "static int\nplan_separated_stack",
+            "static int\ncreate_bootstrap_tbls",
+        )
+        teardown = function_body(
+            self.loader,
+            "int\nnod_unmap_monitor_mappings",
+            "static int\ndo_load_monitor",
+        )
+        load = function_body(
+            self.loader,
+            "int\nnod_load_monitor_regs",
+            "int\nnod_load_monitor(struct nod_proc_info *p)",
+        )
+
+        create_failure = create[
+            create.index("if (BAD_ADDR(addr) || addr != stack_addr)") :
+            create.index("return stack_addr;")
+        ]
+        self.assertRegex(
+            create_failure,
+            re.compile(
+                r"if \(!cleanup_ret\) \{\s*"
+                r"\*reservation_addr = 0;\s*"
+                r"\*reservation_len = 0;\s*"
+                r"\} else \{\s*ret = cleanup_ret;",
+                re.DOTALL,
+            ),
+        )
+
+        plan_failure = plan[
+            plan.index("if (ret) {") :
+            plan.index("*stack_info_addr = layout.stack_info_addr")
+        ]
+        self.assertRegex(
+            plan_failure,
+            re.compile(
+                r"if \(!cleanup_ret\) \{\s*"
+                r"\*reservation_addr = 0;\s*"
+                r"\*reservation_len = 0;.*?"
+                r"stack_info->stack_start = 0;\s*"
+                r"stack_info->stack_end = 0;\s*\}\s*return ret;",
+                re.DOTALL,
+            ),
+        )
+
+        stack_cleanup = teardown[
+            teardown.index("if (ret) {") :
+            teardown.index("if (p->monitor_interp_addr")
+        ]
+        success = stack_cleanup[stack_cleanup.index("} else {") :]
+        failure = stack_cleanup[: stack_cleanup.index("} else {")]
+        identity_fields = (
+            "p->monitor_stack_addr = 0",
+            "p->monitor_stack_len = 0",
+            "p->stack.stack_start = 0",
+            "p->stack.stack_end = 0",
+            "p->stack.stack_addr = 0",
+            "p->stack.stack_info_addr = 0",
+            "p->stack_addr = 0",
+            "p->stack_info_addr = 0",
+        )
+        for field in identity_fields:
+            self.assertNotIn(field, failure)
+            self.assertIn(field, success)
+
+        rollback = load[
+            load.index("} else if (stack_created) {") :
+            load.index("vpr_err(", load.index("} else if (stack_created) {"))
+        ]
+        rollback_failure = rollback[: rollback.index("} else {")]
+        rollback_success = rollback[rollback.index("} else {") :]
+        self.assertIn("runtime_set_invariant_violation(true)", rollback_failure)
+        for field in identity_fields:
+            self.assertNotIn(field, rollback_failure)
+            self.assertIn(field, rollback_success)
 
     def test_restore_preserves_full_syscall_return_and_kernel_mapping_identity(self) -> None:
         ioctl_body = function_body(

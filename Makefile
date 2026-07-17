@@ -29,7 +29,7 @@ BENCH_WRITE_ACCEPTED_BASELINE ?=
 BENCH_GOVERNOR ?= performance
 SYSDIG_VERSION ?= 0.41.4
 SYSDIG_COMMIT ?= 7f09646f010f257f3854bc7a6cfbf432c85897d3
-SYSDIG_BENCH_ARTIFACT_DIR ?= $(LAB_ROOT)/artifacts/nodrop_bpf/sysdig/$(SYSDIG_VERSION)-$(SYSDIG_COMMIT)/$(VM)
+SYSDIG_BENCH_ARTIFACT_DIR ?= $(LAB_ROOT)/artifacts/nodrop_bpf/sysdig/$(SYSDIG_VERSION)-$(SYSDIG_COMMIT)/provision-v2/$(VM)
 SYSDIG_BENCH_MIN_FREE_GB ?= 14
 SYSDIG_BENCH_VM_TIMEOUT ?= 14400
 SYSDIG_BENCH_SMOKE_MODES ?=
@@ -115,7 +115,7 @@ help:
 		'  make watermark-smoke - verify repeated per-thread watermark flushes remain lossless' \
 		'  make raw-output-failure-smoke - verify raw output failure is visible and teardown-safe' \
 		'  make armed-stop-smoke - verify an armed syscall drains across control stop in the VM' \
-		'  make xstate-smoke    - preserve x87/MXCSR/XMM/YMM across raw/Lua handoffs in the VM' \
+		'  make xstate-smoke    - preserve original stack and x87/MXCSR/XMM/YMM across VM handoffs' \
 		'  make sysdig-bench-provision - build and cache pinned Sysdig comparison artifacts' \
 		'  make sysdig-bench-smoke - run the short NoDrop/Sysdig comparison in nodrop-compare-68' \
 		'  make sysdig-bench     - run the formal offline NoDrop/Sysdig comparison' \
@@ -150,6 +150,9 @@ configure:
 
 build: configure
 	@$(CMAKE) --build $(BUILD_DIR) --target bpf -j"$$(nproc)"
+	@BUILD_DIR="$(abspath $(BUILD_DIR))" NODROP_REQUIRE_BUILT_STARTUP_OBJECT=1 \
+		python3 -m unittest -q \
+		scripts.tests.test_monitor_startup_binding.MonitorStartupBindingTests.test_built_pre_relocation_validator_has_no_got_or_libc_call
 
 falco-plugin:
 	@$(MAKE) -C falco_plugin build

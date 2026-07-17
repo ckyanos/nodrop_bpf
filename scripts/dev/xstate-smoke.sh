@@ -93,5 +93,5 @@ run_mode lua
 python3 "${CHECKER}" --evidence-root "${EVIDENCE_DIR}" \
 	--proof-output "${PROOF}"
 
-echo "PASS: raw/Lua runtime XSTATE sentinel matrix verified"
+echo "PASS: raw/Lua runtime original-stack and XSTATE sentinel matrix verified"
 echo "evidence=${EVIDENCE_DIR}"

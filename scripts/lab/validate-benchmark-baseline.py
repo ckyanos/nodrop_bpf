@@ -23,6 +23,7 @@ import tempfile
 from typing import Any
 
 
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
 GIT_COMMIT_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 RUN_ID_RE = re.compile(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7,64}")
@@ -46,7 +47,12 @@ SYSDIG_RUNNER_ATTESTATION_SCHEMA = (
     "nodrop.benchmark.sysdig-runner-attestation/v1"
 )
 SYSDIG_MANIFEST_SCHEMA = "nodrop.benchmark.sysdig-comparison/v1"
-SYSDIG_PROVISION_SCHEMA = "nodrop.benchmark.sysdig-provision/v1"
+SYSDIG_PROVISION_SCHEMA = "nodrop.benchmark.sysdig-provision/v2"
+NODROP_BUILD_INPUTS_SCHEMA = "nodrop.benchmark.nodrop-build-inputs/v1"
+NODROP_BUILD_INPUTS_ARCHITECTURE = "x86_64"
+NODROP_BUILD_DEPENDENCY_MATERIALIZATION_SCHEMA = (
+    "nodrop.benchmark.nodrop-build-dependency-materialization/v1"
+)
 SYSDIG_ARTIFACT_MANIFEST_SCHEMA = (
     "nodrop.benchmark.sysdig-artifact-manifest/v1"
 )
@@ -297,6 +303,29 @@ SYSDIG_PROVISION_INPUTS = {
         "dc2bdcf81c620e9f09cfd12e85d3bc631c897b2db7a55218fd8a65eaa37f86dd",
     ),
 }
+NODROP_BUILD_INPUT_ARCHIVES = {
+    "musl": {
+        "path": "inputs/musl-1.2.3.tar.gz",
+        "version": "1.2.3",
+        "url": "https://musl.libc.org/releases/musl-1.2.3.tar.gz",
+        "sha256": (
+            "7d5b0b6062521e4627e099e4c9dc8248d32a30285e959b7eecaa780cf8cfd4a4"
+        ),
+    },
+    "lua": {
+        "path": "inputs/lua-5.4.6.tar.gz",
+        "version": "5.4.6",
+        "url": "https://www.lua.org/ftp/lua-5.4.6.tar.gz",
+        "sha256": (
+            "7d5ea1b9cb6aa0b59ca3dde1c6adcb57ef83a1ba8e5432c0ecd06bf439b3ad88"
+        ),
+    },
+}
+NODROP_BUILD_INPUT_RECIPES = {
+    "getmusl": "scripts/getmusl.sh",
+    "getlua": "scripts/getlua.sh",
+    "materializer": "scripts/lab/install-nodrop-build-deps.py",
+}
 SYSDIG_RESULT_FILES = frozenset(
     {
         "manifest.json",
@@ -309,6 +338,7 @@ SYSDIG_RESULT_FILES = frozenset(
         "guest-noise-control.json",
         "suite-filesystem-settle.json",
         "guest-egress-isolation.json",
+        "build-dependency-materialization.json",
     }
 )
 SYSDIG_NODROP_STOP_LIVENESS_SCHEMA = "nodrop.benchmark.stop-liveness/v1"
@@ -530,6 +560,7 @@ def validate_sysdig_provision_manifest_contract(
         "workloads",
         "dependencies",
         "source_dependencies",
+        "nodrop_build_inputs",
     }
     if set(value) != required_fields:
         raise ValidationError("Sysdig provision manifest has an unexpected field set")
@@ -553,6 +584,56 @@ def validate_sysdig_provision_manifest_contract(
     if value.get("source_dependencies") != SYSDIG_SOURCE_DEPENDENCIES:
         raise ValidationError(
             "Sysdig provision source dependency identity is not pinned"
+        )
+    nodrop_build_inputs = value.get("nodrop_build_inputs")
+    if not isinstance(nodrop_build_inputs, dict) or set(nodrop_build_inputs) != {
+        "schema",
+        "architecture",
+        "archives",
+        "recipes",
+    }:
+        raise ValidationError("NoDrop offline build input contract is incomplete")
+    if (
+        nodrop_build_inputs.get("schema") != NODROP_BUILD_INPUTS_SCHEMA
+        or nodrop_build_inputs.get("architecture")
+        != NODROP_BUILD_INPUTS_ARCHITECTURE
+    ):
+        raise ValidationError("NoDrop offline build input identity is not pinned")
+    build_archives = nodrop_build_inputs.get("archives")
+    if not isinstance(build_archives, dict) or set(build_archives) != set(
+        NODROP_BUILD_INPUT_ARCHIVES
+    ):
+        raise ValidationError("NoDrop offline build archive set is incomplete")
+    for label, expected in NODROP_BUILD_INPUT_ARCHIVES.items():
+        archive = build_archives.get(label)
+        if (
+            not isinstance(archive, dict)
+            or set(archive) != {"path", "version", "url", "sha256", "bytes"}
+            or any(archive.get(field) != expected[field] for field in expected)
+            or isinstance(archive.get("bytes"), bool)
+            or not isinstance(archive.get("bytes"), int)
+            or archive["bytes"] <= 0
+        ):
+            raise ValidationError(
+                f"NoDrop offline build archive identity is invalid: {label}"
+            )
+    build_recipes = nodrop_build_inputs.get("recipes")
+    if not isinstance(build_recipes, dict) or set(build_recipes) != set(
+        NODROP_BUILD_INPUT_RECIPES
+    ):
+        raise ValidationError("NoDrop offline build recipe set is incomplete")
+    for label, expected_path in NODROP_BUILD_INPUT_RECIPES.items():
+        recipe = build_recipes.get(label)
+        if (
+            not isinstance(recipe, dict)
+            or set(recipe) != {"path", "sha256"}
+            or recipe.get("path") != expected_path
+        ):
+            raise ValidationError(
+                f"NoDrop offline build recipe identity is invalid: {label}"
+            )
+        require_sha256(
+            recipe.get("sha256"), f"NoDrop offline build recipe {label} digest"
         )
 
     def validate_artifact_contract(
@@ -646,7 +727,10 @@ def validate_sysdig_provision_manifest_contract(
 
 
 def validate_sysdig_provision_bundle(
-    manifest_path: Path, *, expected_kernel: str | None = None
+    manifest_path: Path,
+    *,
+    expected_kernel: str | None = None,
+    require_current_recipes: bool = False,
 ) -> dict[str, Any]:
     """Validate the immutable Sysdig binary/module bundle used by comparisons."""
     require_regular_file(manifest_path, "Sysdig provision manifest")
@@ -666,6 +750,8 @@ def validate_sysdig_provision_bundle(
         "workloads/wrk",
         "workloads/redis-server",
         "workloads/redis-benchmark",
+        "inputs/musl-1.2.3.tar.gz",
+        "inputs/lua-5.4.6.tar.gz",
     }
     if names != expected_names:
         raise ValidationError(
@@ -676,6 +762,17 @@ def validate_sysdig_provision_bundle(
         read_json(manifest_path, "Sysdig provision manifest"),
         expected_kernel=expected_kernel,
     )
+    if require_current_recipes:
+        recipes = value["nodrop_build_inputs"]["recipes"]
+        for label, relative in NODROP_BUILD_INPUT_RECIPES.items():
+            current = REPOSITORY_ROOT / relative
+            require_regular_file(current, f"current NoDrop build recipe {label}")
+            if recipes[label]["sha256"] != file_sha256(
+                current, f"current NoDrop build recipe {label}"
+            ):
+                raise ValidationError(
+                    f"Sysdig provision recipe does not match current source: {label}"
+                )
     artifact_contract = {
         "binary": ("sysdig", True),
         "kmod": ("scap.ko", False),
@@ -700,6 +797,23 @@ def validate_sysdig_provision_bundle(
             raise ValidationError(f"Sysdig provision {section} size is stale")
         if artifact["sha256"] != file_sha256(path, f"Sysdig provision {section}"):
             raise ValidationError(f"Sysdig provision {section} digest is stale")
+    for label, archive in value["nodrop_build_inputs"]["archives"].items():
+        path = root / archive["path"]
+        require_regular_file(path, f"NoDrop offline build archive {label}")
+        if path.is_symlink():
+            raise ValidationError(
+                f"NoDrop offline build archive {label} cannot be a symlink"
+            )
+        if archive["bytes"] != path.stat().st_size:
+            raise ValidationError(
+                f"NoDrop offline build archive {label} size is stale"
+            )
+        if archive["sha256"] != file_sha256(
+            path, f"NoDrop offline build archive {label}"
+        ):
+            raise ValidationError(
+                f"NoDrop offline build archive {label} digest is stale"
+            )
     return value
 
 
@@ -727,6 +841,28 @@ def sysdig_provision_fingerprint_identity(
             }
             for name, dependency in sorted(provision["source_dependencies"].items())
         },
+        "nodrop_build_inputs": {
+            "schema": provision["nodrop_build_inputs"]["schema"],
+            "architecture": provision["nodrop_build_inputs"]["architecture"],
+            "archives": {
+                name: {
+                    field: value
+                    for field, value in sorted(archive.items())
+                }
+                for name, archive in sorted(
+                    provision["nodrop_build_inputs"]["archives"].items()
+                )
+            },
+            "recipes": {
+                name: {
+                    field: value
+                    for field, value in sorted(recipe.items())
+                }
+                for name, recipe in sorted(
+                    provision["nodrop_build_inputs"]["recipes"].items()
+                )
+            },
+        },
         "input_archive_sha256": {
             name: item["sha256"]
             for name, item in sorted(provision["inputs"].items())
@@ -739,6 +875,38 @@ def sysdig_provision_fingerprint_identity(
             name: value
             for name, value in sorted(provision["dependencies"].items())
         },
+    }
+
+
+def sysdig_build_dependency_fingerprint_identity(
+    evidence: dict[str, Any],
+) -> dict[str, Any]:
+    """Return stable materialized dependency identity for series matching."""
+    expected_fields = {
+        "schema",
+        "status",
+        "run_id",
+        "evidence_class",
+        "source_snapshot_sha256",
+        "provision_manifest_sha256",
+        "architecture",
+        "install_layout",
+        "inputs",
+        "recipes",
+        "outputs",
+    }
+    if set(evidence) != expected_fields:
+        raise ValidationError(
+            "Sysdig build-dependency materialization evidence has unexpected fields"
+        )
+    return {
+        "schema": evidence["schema"],
+        "evidence_class": evidence["evidence_class"],
+        "architecture": evidence["architecture"],
+        "install_layout": evidence["install_layout"],
+        "inputs": evidence["inputs"],
+        "recipes": evidence["recipes"],
+        "outputs": evidence["outputs"],
     }
 
 
@@ -4609,6 +4777,139 @@ def validate_sysdig_egress_pre_handoff(
     return value
 
 
+def validate_sysdig_build_dependency_materialization(
+    result_dir: Path,
+    manifest: dict[str, Any],
+    provision: dict[str, Any],
+    provision_sha256: str,
+    source_snapshot_sha256: str,
+    *,
+    expected_run_id: str | None = None,
+) -> dict[str, Any]:
+    """Validate the build inputs installed before the formal Guest build."""
+    path = result_dir / "build-dependency-materialization.json"
+    require_regular_file(path, "Sysdig build-dependency materialization evidence")
+    evidence = read_json(path, "Sysdig build-dependency materialization evidence")
+    expected_fields = {
+        "schema",
+        "status",
+        "run_id",
+        "evidence_class",
+        "source_snapshot_sha256",
+        "provision_manifest_sha256",
+        "architecture",
+        "install_layout",
+        "inputs",
+        "recipes",
+        "outputs",
+    }
+    run_id = str(evidence.get("run_id", "")) if isinstance(evidence, dict) else ""
+    if not isinstance(evidence, dict) or set(evidence) != expected_fields:
+        raise ValidationError(
+            "Sysdig build-dependency materialization evidence has unexpected fields"
+        )
+    if (
+        evidence.get("schema")
+        != NODROP_BUILD_DEPENDENCY_MATERIALIZATION_SCHEMA
+        or evidence.get("status") != "installed"
+        or evidence.get("evidence_class") != "formal"
+        or RUN_ID_RE.fullmatch(run_id) is None
+        or (expected_run_id is not None and run_id != expected_run_id)
+        or evidence.get("source_snapshot_sha256") != source_snapshot_sha256
+        or evidence.get("provision_manifest_sha256") != provision_sha256
+        or evidence.get("architecture") != NODROP_BUILD_INPUTS_ARCHITECTURE
+        or evidence.get("architecture")
+        != provision["nodrop_build_inputs"]["architecture"]
+        or evidence.get("install_layout") != "repository-root"
+    ):
+        raise ValidationError(
+            "Sysdig build-dependency materialization identity is stale"
+        )
+    require_sha256(
+        evidence.get("source_snapshot_sha256"),
+        "Sysdig build-dependency source snapshot digest",
+    )
+    require_sha256(
+        evidence.get("provision_manifest_sha256"),
+        "Sysdig build-dependency provision manifest digest",
+    )
+
+    expected_inputs = {
+        name: {"sha256": archive["sha256"], "bytes": archive["bytes"]}
+        for name, archive in sorted(
+            provision["nodrop_build_inputs"]["archives"].items()
+        )
+    }
+    if evidence.get("inputs") != expected_inputs:
+        raise ValidationError("Sysdig build-dependency input identity is stale")
+    if evidence.get("recipes") != provision["nodrop_build_inputs"]["recipes"]:
+        raise ValidationError("Sysdig build-dependency recipe identity is stale")
+
+    outputs = evidence.get("outputs")
+    if not isinstance(outputs, dict) or set(outputs) != {
+        "musl",
+        "lua",
+        "musl_specs_sha256",
+    }:
+        raise ValidationError("Sysdig build-dependency output evidence is malformed")
+    output_contracts = {
+        "musl": {
+            "tree_sha256",
+            "file_count",
+            "bytes",
+            "libc_a_sha256",
+        },
+        "lua": {
+            "tree_sha256",
+            "file_count",
+            "bytes",
+            "lua_h_sha256",
+            "lapi_c_sha256",
+            "linit_c_sha256",
+        },
+    }
+    for name, expected_output_fields in output_contracts.items():
+        output = outputs.get(name)
+        if not isinstance(output, dict) or set(output) != expected_output_fields:
+            raise ValidationError(
+                f"Sysdig build-dependency {name} output evidence is malformed"
+            )
+        for field in sorted(expected_output_fields):
+            if field.endswith("_sha256"):
+                require_sha256(
+                    output.get(field),
+                    f"Sysdig build-dependency {name} {field}",
+                )
+        for field in ("file_count", "bytes"):
+            value = output.get(field)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise ValidationError(
+                    f"Sysdig build-dependency {name} {field} is not positive"
+                )
+    require_sha256(
+        outputs.get("musl_specs_sha256"),
+        "Sysdig build-dependency musl specs digest",
+    )
+
+    summary = manifest.get("build_dependency_materialization")
+    expected_summary = {
+        "evidence": "build-dependency-materialization.json",
+        "sha256": file_sha256(
+            path, "Sysdig build-dependency materialization evidence"
+        ),
+        "identity": evidence,
+    }
+    if (
+        not isinstance(summary, dict)
+        or set(summary) != {"evidence", "sha256", "identity"}
+        or summary != expected_summary
+    ):
+        raise ValidationError(
+            "Sysdig build-dependency materialization manifest summary is stale"
+        )
+    return evidence
+
+
 def validate_sysdig_completed_result(
     result_dir: Path,
     *,
@@ -4771,6 +5072,15 @@ def validate_sysdig_completed_result(
         or provision_summary.get("source_commit") != SYSDIG_COMMIT
     ):
         raise ValidationError("Sysdig comparison provision identity is stale")
+    build_dependency_materialization = (
+        validate_sysdig_build_dependency_materialization(
+            result_dir,
+            manifest,
+            provision_copy,
+            provision_sha,
+            source_snapshot_sha,
+        )
+    )
     validate_sysdig_egress_isolation(result_dir, manifest)
     fingerprint_payload = manifest.get("environment_fingerprint_payload")
     expected_fingerprint_payload = {
@@ -4782,6 +5092,11 @@ def validate_sysdig_completed_result(
         "sysdig_kmod_sha256": provision_copy["kmod"]["sha256"],
         "sysdig_provision": sysdig_provision_fingerprint_identity(
             provision_copy, provision_sha
+        ),
+        "build_dependency_materialization": (
+            sysdig_build_dependency_fingerprint_identity(
+                build_dependency_materialization
+            )
         ),
     }
     fingerprint = require_sha256(
@@ -4803,6 +5118,29 @@ def validate_sysdig_completed_result(
         result_dir,
         require_success_raw_removed=require_success_raw_removed,
     )
+    materialization_path = "build-dependency-materialization.json"
+    materialization_artifacts = [
+        item
+        for item in artifact_manifest["files"]
+        if item.get("path") == materialization_path
+    ]
+    materialization_file = result_dir / materialization_path
+    if (
+        len(materialization_artifacts) != 1
+        or materialization_artifacts[0].get("role")
+        != "build-dependency-materialization"
+        or materialization_artifacts[0].get("retained") != "yes"
+        or materialization_artifacts[0].get("bytes")
+        != materialization_file.stat().st_size
+        or materialization_artifacts[0].get("sha256")
+        != file_sha256(
+            materialization_file,
+            "Sysdig build-dependency materialization evidence",
+        )
+    ):
+        raise ValidationError(
+            "Sysdig build-dependency materialization artifact binding is stale"
+        )
     raw_cleanup = manifest.get("raw_capture_cleanup")
     removals = artifact_manifest["raw_removals"]
     expected_raw_cleanup = {
@@ -6390,6 +6728,14 @@ def validate_sysdig_runner_attestation(
     )
     if attestation.get("environment_fingerprint") != fingerprint:
         raise ValidationError("Sysdig runner environment fingerprint is stale")
+    validate_sysdig_build_dependency_materialization(
+        result_dir,
+        manifest,
+        provision_copy,
+        file_sha256(provision_copy_path, "Sysdig comparison provision copy"),
+        str(manifest["source_snapshot_sha256"]),
+        expected_run_id=str(attestation["run_id"]),
+    )
 
     result_hashes = {
         "manifest_sha256": "manifest.json",
@@ -6664,10 +7010,19 @@ def write_sysdig_runner_attestation(
     provision = validate_sysdig_provision_bundle(
         provision_manifest_path,
         expected_kernel=manifest["environment"]["kernel"],
+        require_current_recipes=True,
     )
     provision_copy = result_dir / "sysdig-provision.json"
     if provision_manifest_path.read_bytes() != provision_copy.read_bytes():
         raise ValidationError("Sysdig provision changed during Guest transport")
+    validate_sysdig_build_dependency_materialization(
+        result_dir,
+        manifest,
+        provision,
+        file_sha256(provision_copy, "Sysdig comparison provision copy"),
+        str(manifest["source_snapshot_sha256"]),
+        expected_run_id=run_id,
+    )
     for name in SYSDIG_HOST_EVIDENCE_FILES:
         require_regular_file(evidence_root / name, f"Sysdig Host evidence {name}")
     source = read_json(evidence_root / "source-snapshot.json", "source snapshot")
@@ -6891,6 +7246,44 @@ def accepted_baseline_fingerprint(manifest_path: Path) -> str:
     )
 
 
+def validate_accepted_run_target(
+    target: Path, manifest_path: Path, attestation_path: Path
+) -> tuple[str, str]:
+    if target.parent.parent.name != "accepted-runs":
+        raise ValidationError(
+            "accepted run target must be accepted-runs/<commit>/<run_id>"
+        )
+    source_commit = require_git_commit(
+        target.parent.name, "accepted run target source commit"
+    )
+    run_id = target.name
+    if RUN_ID_RE.fullmatch(run_id) is None:
+        raise ValidationError("accepted run target run ID is invalid")
+    manifest = read_json(manifest_path, "accepted run manifest")
+    repository = manifest.get("repository")
+    if (
+        not isinstance(repository, dict)
+        or require_git_commit(
+            repository.get("commit"), "accepted run manifest source commit"
+        )
+        != source_commit
+        or repository.get("dirty") is not False
+    ):
+        raise ValidationError("accepted run manifest is not from its clean source commit")
+    attestation = read_json(attestation_path, "accepted run attestation")
+    if attestation.get("run_id") != run_id:
+        raise ValidationError("accepted run target differs from its attested run ID")
+    return source_commit, run_id
+
+
+def accepted_run_fingerprint(root: Path) -> str:
+    require_plain_directory(root, "accepted Lua run")
+    manifest_path = root / "manifest.json"
+    attestation_path = root / "runner-attestation.json"
+    validate_accepted_run_target(root, manifest_path, attestation_path)
+    return accepted_baseline_fingerprint(manifest_path)
+
+
 def stage_baseline(
     source: Path, target: Path, stage: Path | None = None
 ) -> Path:
@@ -6984,6 +7377,16 @@ def promote_staged_baseline(
     return fingerprint
 
 
+def promote_staged_accepted_run(
+    stage: Path, target: Path, attestation_path: Path
+) -> str:
+    validate_accepted_run_target(target, stage / "manifest.json", attestation_path)
+    fingerprint = promote_staged_baseline(stage, target, attestation_path)
+    if accepted_run_fingerprint(target) != fingerprint:
+        raise ValidationError("accepted run fingerprint changed during promotion")
+    return fingerprint
+
+
 def usage(program: str) -> str:
     return (
         f"usage: {program} MANIFEST | --completed-manifest MANIFEST | "
@@ -7002,8 +7405,10 @@ def usage(program: str) -> str:
         "--sysdig-series-stage SOURCE TARGET EVIDENCE_ROOT [STAGE] | "
         "--sysdig-series-publish STAGE TARGET ATTESTATION | "
         "--sysdig-accepted SERIES_DIR | "
+        "--accepted-run RUN_DIR | "
         "--stage SOURCE_DIR TARGET_DIR [STAGE_DIR] | "
-        "--promote STAGE_DIR TARGET_DIR ATTESTATION_JSON"
+        "--promote STAGE_DIR TARGET_DIR ATTESTATION_JSON | "
+        "--accepted-run-promote STAGE_DIR TARGET_DIR ATTESTATION_JSON"
     )
 
 
@@ -7070,6 +7475,7 @@ def main(argv: list[str]) -> int:
             value = validate_sysdig_provision_bundle(
                 Path(argv[2]),
                 expected_kernel=argv[3] if len(argv) == 4 else None,
+                require_current_recipes=True,
             )
             print(value["kernel_release"])
             return 0
@@ -7136,6 +7542,9 @@ def main(argv: list[str]) -> int:
         if len(argv) == 3 and argv[1] == "--sysdig-accepted":
             print(accepted_sysdig_series_fingerprint(Path(argv[2])))
             return 0
+        if len(argv) == 3 and argv[1] == "--accepted-run":
+            print(accepted_run_fingerprint(Path(argv[2])))
+            return 0
         if len(argv) in (4, 5) and argv[1] == "--stage":
             print(
                 stage_baseline(
@@ -7148,6 +7557,13 @@ def main(argv: list[str]) -> int:
         if len(argv) == 5 and argv[1] == "--promote":
             print(
                 promote_staged_baseline(
+                    Path(argv[2]), Path(argv[3]), Path(argv[4])
+                )
+            )
+            return 0
+        if len(argv) == 5 and argv[1] == "--accepted-run-promote":
+            print(
+                promote_staged_accepted_run(
                     Path(argv[2]), Path(argv[3]), Path(argv[4])
                 )
             )

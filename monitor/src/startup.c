@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -47,8 +48,22 @@ weak void nod_monitor_exit(long code) {};
 // declarations of startup
 static void nod_start_main(int, char **, char **);
 static void nod_restore_context(struct nod_stack_info *p);
-static size_t *nod_prepare_separated_stack(int argc, char **argv, char **env,
-					   size_t aux[AUX_CNT], struct nod_stack_info *p);
+static int nod_bootstrap_stack_valid(size_t *sp, int argc, char **argv,
+				     struct nod_stack_info **result);
+
+static inline __attribute__((always_inline, noreturn)) void
+nod_startup_fail(void)
+{
+	register long nr __asm__("rax") = SYS_exit;
+	register long code __asm__("rdi") = -1;
+
+	__asm__ volatile("syscall"
+			 "\n\tud2"
+			 : "+a"(nr)
+			 : "D"(code)
+			 : "rcx", "r11", "cc", "memory");
+	__builtin_unreachable();
+}
 
 weak void init();
 weak void _fini();
@@ -102,83 +117,44 @@ nod_initialize(struct nod_stack_info *p) {
     nod_mmheap_init(mmheap_pool, sizeof(mmheap_pool));
 }
 
-static size_t *
-nod_prepare_separated_stack(int argc, char **argv, char **env,
-			    size_t aux[AUX_CNT], struct nod_stack_info *p)
+static int
+nod_bootstrap_stack_valid(size_t *sp, int argc, char **argv,
+			  struct nod_stack_info **result)
 {
-#define STACK_ROUND_USER(sp, items)  ((size_t *)(((size_t)((sp) - (items))) & ~15UL))
-#define STACK_ADD_USER(sp, items)    ((size_t *)(sp) - (items))
-#define STACK_ALLOC_USER(sp, len)    ({ (sp) -= (len); sp; })
-#define INSERT_AUX_ENT_USER(id, val) \
-	do { \
-		aux_info[aux_idx++] = (id); \
-		aux_info[aux_idx++] = (val); \
-	} while (0)
-	size_t aux_info[11 * 2];
-	size_t arg_addrs[8];
-	size_t rand_addr, cur, expected_sp;
-	size_t i;
-	int envc = 0;
-	int aux_idx = 0;
-	int items;
+	struct nod_stack_info *stack;
+	uintptr_t initial_sp = (uintptr_t)sp;
+	uintptr_t info_addr;
+	uintptr_t live_sp;
 
-	if(argc < 1 || argc > 8 || !p || !p->stack_start || !p->stack_end) {
-		return NULL;
+	if(!result || !argv || argc < 2 || argc > 8 || argv[argc] != NULL ||
+	   argv[argc + 1] != NULL) {
+		return 0;
 	}
-
-	rand_addr = p->stack_end - sizeof(void *) - 16;
-	p->stack_info_addr = rand_addr - sizeof(*p);
-	cur = p->stack_info_addr;
-
-	for(i = argc - 1; i-- > 0;) {
-		size_t len = strlen(argv[i]) + 1;
-		cur = STACK_ALLOC_USER(cur, len);
-		arg_addrs[i] = cur;
-		memcpy((void *)cur, argv[i], len);
+	if((initial_sp & 15) != 0) {
+		return 0;
 	}
-
-	for(envc = 0; env[envc]; ++envc) {
-		;
+	info_addr = (uintptr_t)argv[argc - 1];
+	if(info_addr <= initial_sp || info_addr - initial_sp > 65536) {
+		return 0;
 	}
-
-	items = argc + envc + 3;
-	expected_sp = (size_t)STACK_ROUND_USER(STACK_ADD_USER(cur, 11 * 2), items);
-	p->stack_addr = expected_sp;
-
-	if(aux[AT_RANDOM]) {
-		memcpy((void *)rand_addr, (void *)aux[AT_RANDOM], 16);
+	stack = (struct nod_stack_info *)info_addr;
+	if(!stack || !stack->stack_start ||
+	   stack->stack_start >= stack->stack_end) {
+		return 0;
 	}
-
-	memcpy((void *)p->stack_info_addr, p, sizeof(*p));
-
-	{
-		size_t *new_sp = (size_t *)p->stack_addr;
-		*new_sp++ = argc;
-		for(i = 0; i < (size_t)argc - 1; ++i) {
-			*new_sp++ = arg_addrs[i];
-		}
-		*new_sp++ = p->stack_info_addr;
-		*new_sp++ = 0;
-		for(i = 0; env[i]; ++i) {
-			*new_sp++ = (size_t)env[i];
-		}
-		*new_sp++ = 0;
-
-		INSERT_AUX_ENT_USER(AT_HWCAP, aux[AT_HWCAP]);
-		INSERT_AUX_ENT_USER(AT_PAGESZ, aux[AT_PAGESZ]);
-		INSERT_AUX_ENT_USER(AT_CLKTCK, aux[AT_CLKTCK]);
-		INSERT_AUX_ENT_USER(AT_PHDR, aux[AT_PHDR]);
-		INSERT_AUX_ENT_USER(AT_PHENT, aux[AT_PHENT]);
-		INSERT_AUX_ENT_USER(AT_PHNUM, aux[AT_PHNUM]);
-		INSERT_AUX_ENT_USER(AT_BASE, aux[AT_BASE]);
-		INSERT_AUX_ENT_USER(AT_FLAGS, aux[AT_FLAGS]);
-		INSERT_AUX_ENT_USER(AT_ENTRY, aux[AT_ENTRY]);
-		INSERT_AUX_ENT_USER(AT_RANDOM, rand_addr);
-		INSERT_AUX_ENT_USER(AT_NULL, 0);
-		memcpy(new_sp, aux_info, aux_idx * sizeof(size_t));
+	if(initial_sp != stack->stack_addr ||
+	   info_addr != stack->stack_info_addr ||
+	   initial_sp < stack->stack_start || initial_sp >= stack->stack_end ||
+	   info_addr < stack->stack_start || info_addr >= stack->stack_end ||
+	   sizeof(*stack) > stack->stack_end - info_addr) {
+		return 0;
 	}
-
-	return (size_t *)p->stack_addr;
+	__asm__ volatile("mov %%rsp, %0" : "=r"(live_sp));
+	if(live_sp < stack->stack_start || live_sp >= stack->stack_end) {
+		return 0;
+	}
+	*result = stack;
+	return 1;
 }
 
 static void
@@ -266,16 +242,19 @@ out:
 hidden void _start_c(size_t *sp, size_t *dynv) {
     size_t i, aux[AUX_CNT], dyn[DYN_CNT];
     size_t *rel, rel_size, base;
+    struct nod_stack_info *stack = NULL;
 
     int argc = *sp;
     char **argv = (void *) (sp + 1);
 
     // start = read_time();
+	if(!nod_bootstrap_stack_valid(sp, argc, argv, &stack)) {
+		nod_startup_fail();
+	}
 
     if (likely(__info.fsbase != 0)) {
         nod_start_main(argc, argv, argv + argc + 1);
-        syscall(SYS_exit, -1);
-        for(;;) {}
+		nod_startup_fail();
     }
 
     for (i = argc + 1; argv[i]; i++);
@@ -328,23 +307,10 @@ hidden void _start_c(size_t *sp, size_t *dynv) {
 		*rel_addr = base + rel[2];
 	}
 
-	{
-		struct nod_stack_info *stack = (struct nod_stack_info *)argv[argc - 1];
-		size_t current_sp = (size_t)sp;
-
-		if(stack && stack->stack_start && stack->stack_end &&
-		   (current_sp < stack->stack_start || current_sp >= stack->stack_end)) {
-			size_t *new_sp = nod_prepare_separated_stack(argc, argv, argv + argc + 1,
-								     aux, stack);
-			if(new_sp) {
-				sp = new_sp;
-				argc = *sp;
-				argv = (void *)(sp + 1);
-			}
-		}
+	if(!nod_bootstrap_stack_valid(sp, argc, argv, &stack)) {
+		nod_startup_fail();
 	}
 
 	__libc_start_main((int (*)()) nod_start_main, *sp, (void *) (sp + 1), init, _fini, 0);
-	syscall(SYS_exit, -1);
-	for(;;) {}
+	nod_startup_fail();
 }

@@ -11,6 +11,10 @@ dump.rdb
 __pycache__/
 *.pyc
 *build*
+!scripts/lab/install-nodrop-build-deps.py
+!scripts/tests/test_nodrop_build_dependencies.py
+!docs/developer/build.md
+!docs/developer/build.zh-CN.md
 !.agents/skills/nodrop-build-smoke/
 !.agents/skills/nodrop-build-smoke/**
 nginx_/
@@ -41,5 +45,7 @@ postmark.pmrc
 compact_seen_compare.csv
 
 docs/archive/
+!docs/archive/
+!docs/archive/README.md
 docs/development/
 CLAUDE.md

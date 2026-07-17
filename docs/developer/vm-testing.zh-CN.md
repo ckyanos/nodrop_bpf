@@ -40,7 +40,7 @@ make sysdig-bench VM=nodrop-compare-68 \
 
 `nodrop-perf-68` 是专用的 Ubuntu 24.04/kernel 6.8 性能 Guest，具有 4 vCPU、8 GiB RAM、固定 vCPU pinning、受控 storage/governor 设置和 clean snapshot。正式 Lua benchmark 必须记录并匹配环境指纹；kernel、toolchain、topology、governor、storage、workload 或 capture scope 变化时，应建立新的结果系列。
 
-`nodrop-compare-68` 是独立的 Sysdig 对比 Guest，使用相同的 kernel、CPU、内存、pinning、governor 和 clean-snapshot 合约。传入的不可变 bundle 包含哈希锁定的 Sysdig 0.41.4 kmod、启用 modern-BPF 的 Sysdig binary、Nginx/wrk/Redis workload binary，以及对应仓库归档身份。Provision 可以联网，正式运行不得联网。
+`nodrop-compare-68` 是独立的 Sysdig 对比 Guest，使用相同的 kernel、CPU、内存、pinning、governor 和 clean-snapshot 合约。传入的不可变 provision v2 bundle 包含哈希锁定的 Sysdig 0.41.4 kmod、启用 modern-BPF 的 Sysdig binary、Nginx/wrk/Redis workload binary 及对应仓库归档身份，还包含构建 NoDrop monitor 所需的固定 musl/Lua 源码输入和受版本控制的配方。Provision 可以联网，正式运行不得联网。
 
 ## Runner 生命周期
 
@@ -66,6 +66,8 @@ VM runner 负责：
 正式 runner 只打包一次源码，记录 commit 和 clean 状态，并要求 tar snapshot SHA256 在传输前、传输后和 Guest 内完全相同。Lua Guest 完成四个模式、三个 workload 和至少十次记录重复，并保持固定 targeted-workload 合约。Sysdig Guest 完成四个 system-global 模式和五个逻辑 workload row，离线验证固定对比 artifact，并将正式 retry 固定为零。每个 NoDrop case 都在 workload 退出后得到连续两组相同的 settled status/statistics snapshot，验证匹配的 completion receipt 和 disabled kernel state，并证明 raw `.buf` 行数等于 `threadlet_emitted`；oracle case 还要求 common-event ratio 为 1.0。
 
 正式 Sysdig action 会在全部源码、Host-environment 和不可变 bundle 传输完成后强制离线执行。Runner 安装归属于本次 run 的 `inet` nftables output chain，只允许 loopback 以及到精确 SSH peer 的 established/related 流量，其余 IPv4/IPv6 egress 都经过命名 counter 后被拒绝，并使用阻断 probe 证明两个 counter 都发生增长。同一 ruleset 会在安装后、封存 handoff 前以及最后一个 Guest 命令中验证。该 policy 不执行 live restore，而是一直保留到还原 `clean` snapshot。证据缺失或变化、管理身份丢失都会使 Sysdig v1 attestation 无效，同时不改变 Lua v2 文件合同。
+
+该 egress barrier 生效后，Runner 会从已验证的本地 bundle 安全 materialize musl 与 Lua，按仓库根目录生成 `monitor/musl.specs`，重新验证安装树，并把 `build-dependency-materialization.json` 传给 Guest suite。对比 smoke 使用同一 materializer 路径，但不宣称 formal egress 证据。Runner 禁止从 `clean` 保留 ignored 依赖树、在 formal action 中调用 `getmusl.sh`/`getlua.sh`，也禁止任何网络 fallback。
 
 每个 Sysdig Nginx case 都会在 case 目录内创建自己的 `nginx-prefix/html/test.html` 和配置。Runtime 目录必须保持 `0755`，文档与配置必须保持 `0644`；wrk 之前的 probe 必须证明 HTTP 200，并精确验证 body 字节数与 SHA256。Case 会把 `nginx.document-root.json`、文档、配置和 wrk 日志作为经过认证的 artifact 保留。Completed-result 和 accepted-series 验证会重复这些检查，并拒绝任何 non-2xx/3xx response、socket error、引用共享 bundle 的 document root，以及过期或被修改的 proof。早期全量 403 的 Nginx 结果无效，不能进入正式 series。
 
@@ -97,7 +99,7 @@ Guest 返回的完整 baseline candidate 会先复制到目标文件系统中的
 
 Host CPU shield 恢复比较的是安全语义，而不是要求原始 cgroup node set 逐字节一致。Before、readiness 和 after snapshot 仍会记录 `cpuset_nodes_checked` 与 `cpuset_node_paths_sha256`，但 cpuset 值为默认状态的瞬态 cgroup 自然增删不属于恢复失败。Enabled-controller 拓扑、完整 cpuset 接口、machine/libvirt scope 状态、全部非目标 non-default cpuset、目标 mask、systemd/runtime-control 表示和 effective CPU 值仍是严格门禁。Cleanup 还可以从 Runner 所属的 sticky partial state 重入：systemd 已经清除继承的 `AllowedCPUs`，但目标 live cpuset 仍保留 shield mask；任何不属于 Runner 的中间状态都会 fail-closed。
 
-Guest/module/BPF、Host governor、CPU shield、磁盘和 Host 安全检查通过后，Lua runner 写入 `nodrop.benchmark.runner-attestation/v2`，并保留现有精确 16 文件合同。对比 runner 写入 `nodrop.benchmark.sysdig-runner-attestation/v1`，哈希绑定七个 Guest 结果文件、固定工具 artifact，以及共享的 Host/source/governor/shield/restoration 证据。只有匹配的固定 bundle 验证通过后，才允许 pending 到 accepted 的原子 rename。晋升前或期间失败会删除 pending 目录；缺少套件专用 attestation 的 accepted baseline 无效。
+Guest/module/BPF、Host governor、CPU shield、磁盘和 Host 安全检查通过后，Lua runner 写入 `nodrop.benchmark.runner-attestation/v2`；环境 baseline 与 current-run 副本都保持现有精确 16 文件合同。只有缺少对应 immutable regression series 时，才创建 `series/<environment-fingerprint>/`。每次 clean formal run 还会单独晋升到 `accepted-runs/<full-source-commit>/<run-id>/`；该路径可以直接用于公开结果发布，但永不参与 regression 选择。对比 runner 写入 `nodrop.benchmark.sysdig-runner-attestation/v1`，哈希绑定 Guest 结果与 artifact inventory、固定工具与构建输入身份，以及共享的 Host/source/governor/shield/restoration 证据。只有匹配的固定 bundle 验证通过后，才允许原子 no-replace rename。Acceptance committed 前的失败或中断会删除 pending 状态以及本次失败运行拥有的 current-run 路径；缺少套件专用 attestation 的 bundle 无效。
 
 ## 常用控制项
 

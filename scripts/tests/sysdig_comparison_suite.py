@@ -63,7 +63,11 @@ from lua_overhead_suite import (
 
 SCHEMA = "nodrop.benchmark.sysdig-comparison/v1"
 ARTIFACT_SCHEMA = "nodrop.benchmark.sysdig-artifact-manifest/v1"
-PROVISION_SCHEMA = "nodrop.benchmark.sysdig-provision/v1"
+PROVISION_SCHEMA = "nodrop.benchmark.sysdig-provision/v2"
+BUILD_DEPENDENCY_MATERIALIZATION_SCHEMA = (
+    "nodrop.benchmark.nodrop-build-dependency-materialization/v1"
+)
+ZERO_SHA256 = "0" * 64
 EGRESS_ISOLATION_SCHEMA = "nodrop.benchmark.guest-egress-isolation/v1"
 EGRESS_ISOLATION_VERIFICATION_SCHEMA = (
     "nodrop.benchmark.guest-egress-isolation-verification/v1"
@@ -180,6 +184,13 @@ JOURNALD_EXE = "/usr/lib/systemd/systemd-journald"
 JOURNALD_CGROUP = "0::/system.slice/systemd-journald.service"
 JOURNALD_NATIVE_SOCKET = Path("/run/systemd/journal/socket")
 REDIS_COMM = "redis-server"
+# ``/proc/net/unix`` exposes the stream listener as a row with the
+# SO_ACCEPTCON bit in the Flags column.  Accepted stream sockets can retain
+# the bound pathname, but have no SO_ACCEPTCON bit and a connected state.  Do
+# not confuse those rows with a second listener.
+UNIX_STREAM_SOCKET_TYPE = "0001"
+UNIX_ACCEPTCON_FLAG = 0x00010000
+UNIX_LISTENER_STATE = "01"
 X86_64_EPOLL_SYSCALLS = {
     232: "epoll_wait",
     281: "epoll_pwait",
@@ -810,6 +821,65 @@ def parse_redis_output(text: str, expected_operation: str) -> WorkloadResult:
         latency_p95_us=nearest_rank(95.0),
         latency_p99_us=nearest_rank(99.0),
     )
+
+
+def _redis_unix_listener_identity(
+    unix_table: str, redis_socket: Path
+) -> Dict[str, object]:
+    """Return the unique accepting stream listener for ``redis_socket``.
+
+    Linux keeps the bound pathname on accepted AF_UNIX stream sockets.  Those
+    connected rows are legitimate siblings of the listening row, so pathname
+    uniqueness is not an ownership proof.  The SO_ACCEPTCON flag identifies
+    the listener; its stream type and unconnected listener state are then
+    checked exactly.
+    """
+
+    accepting: List[Dict[str, object]] = []
+    socket_path = str(redis_socket)
+    for line in unix_table.splitlines()[1:]:
+        columns = line.split(maxsplit=7)
+        if len(columns) != 8 or columns[7] != socket_path:
+            continue
+        try:
+            flags = int(columns[3], 16)
+            inode = int(columns[6], 10)
+        except ValueError as exc:
+            raise RuntimeError(
+                "Redis case-owned socket table row is malformed"
+            ) from exc
+        if flags & UNIX_ACCEPTCON_FLAG:
+            if inode <= 0:
+                raise RuntimeError(
+                    "Redis case-owned unix socket listener inode is invalid"
+                )
+            accepting.append(
+                {
+                    "socket_inode": inode,
+                    "socket_flags": columns[3],
+                    "socket_type": columns[4],
+                    "socket_state": columns[5],
+                }
+            )
+
+    if not accepting:
+        raise RuntimeError(
+            "Redis case-owned stream listener is missing from the unix socket table"
+        )
+    if len(accepting) != 1:
+        raise RuntimeError(
+            "Redis case-owned unix socket has multiple listener identities"
+        )
+    listener = accepting[0]
+    if (
+        listener["socket_type"] != UNIX_STREAM_SOCKET_TYPE
+        or listener["socket_state"] != UNIX_LISTENER_STATE
+    ):
+        raise RuntimeError(
+            "Redis case-owned unix socket listener type or state is invalid"
+        )
+    listener["socket_listener"] = True
+    return listener
 
 
 def parse_sysdig_stats(text: str) -> Dict[str, Optional[int]]:
@@ -1919,6 +1989,62 @@ def provision_fingerprint_identity(
                 f"Sysdig provision source dependency {label} patch commit is invalid"
             )
         source_dependency_identity[str(label)] = normalized
+    build_inputs = provision.get("nodrop_build_inputs")
+    if not isinstance(build_inputs, Mapping) or set(build_inputs) != {
+        "schema",
+        "architecture",
+        "archives",
+        "recipes",
+    }:
+        raise RuntimeError("Sysdig provision NoDrop build inputs are invalid")
+    build_archives = build_inputs.get("archives")
+    build_recipes = build_inputs.get("recipes")
+    if (
+        not isinstance(build_archives, Mapping)
+        or set(build_archives) != {"musl", "lua"}
+        or not isinstance(build_recipes, Mapping)
+        or set(build_recipes) != {"getmusl", "getlua", "materializer"}
+    ):
+        raise RuntimeError("Sysdig provision NoDrop build input set is incomplete")
+    build_input_identity: Dict[str, object] = {
+        "schema": str(build_inputs.get("schema", "")),
+        "architecture": str(build_inputs.get("architecture", "")),
+        "archives": {},
+        "recipes": {},
+    }
+    for label, archive in sorted(build_archives.items()):
+        if not isinstance(archive, Mapping) or set(archive) != {
+            "path",
+            "version",
+            "url",
+            "sha256",
+            "bytes",
+        }:
+            raise RuntimeError(f"Sysdig provision build archive {label} is invalid")
+        digest = str(archive.get("sha256", ""))
+        size = archive.get("bytes")
+        if (
+            re.fullmatch(r"[0-9a-f]{64}", digest) is None
+            or isinstance(size, bool)
+            or not isinstance(size, int)
+            or size <= 0
+        ):
+            raise RuntimeError(
+                f"Sysdig provision build archive {label} identity is invalid"
+            )
+        build_input_identity["archives"][str(label)] = {
+            str(field): value for field, value in sorted(archive.items())
+        }
+    for label, recipe in sorted(build_recipes.items()):
+        if not isinstance(recipe, Mapping) or set(recipe) != {"path", "sha256"}:
+            raise RuntimeError(f"Sysdig provision build recipe {label} is invalid")
+        if re.fullmatch(r"[0-9a-f]{64}", str(recipe.get("sha256", ""))) is None:
+            raise RuntimeError(
+                f"Sysdig provision build recipe {label} identity is invalid"
+            )
+        build_input_identity["recipes"][str(label)] = {
+            str(field): str(value) for field, value in sorted(recipe.items())
+        }
     return {
         "manifest_sha256": manifest_sha256,
         "schema": str(provision.get("schema", "")),
@@ -1932,11 +2058,44 @@ def provision_fingerprint_identity(
         "kmod_api_version": kmod_metadata["api_version"],
         "kmod_schema_version": kmod_metadata["schema_version"],
         "source_dependencies": source_dependency_identity,
+        "nodrop_build_inputs": build_input_identity,
         "input_archive_sha256": digest_map("inputs"),
         "workload_sha256": digest_map("workloads"),
         "dependencies": {
             str(label): str(value) for label, value in sorted(dependencies.items())
         },
+    }
+
+
+def build_dependency_fingerprint_identity(
+    evidence: Mapping[str, object],
+) -> Dict[str, object]:
+    """Return stable build-output identity without per-run attestation fields."""
+    expected_fields = {
+        "schema",
+        "status",
+        "run_id",
+        "evidence_class",
+        "source_snapshot_sha256",
+        "provision_manifest_sha256",
+        "architecture",
+        "install_layout",
+        "inputs",
+        "recipes",
+        "outputs",
+    }
+    if set(evidence) != expected_fields:
+        raise RuntimeError(
+            "build-dependency materialization evidence has unexpected fields"
+        )
+    return {
+        "schema": evidence["schema"],
+        "evidence_class": evidence["evidence_class"],
+        "architecture": evidence["architecture"],
+        "install_layout": evidence["install_layout"],
+        "inputs": evidence["inputs"],
+        "recipes": evidence["recipes"],
+        "outputs": evidence["outputs"],
     }
 
 
@@ -2441,6 +2600,93 @@ class SysdigComparisonSuite:
             evidence
         )
         self._record_artifact(destination, "guest-egress-isolation")
+
+    def _prepare_build_dependency_materialization(
+        self,
+        *,
+        provision_manifest_sha256: str,
+        source_snapshot_sha256: str,
+    ) -> Dict[str, object]:
+        source_text = os.environ.get("NODROP_BPF_BUILD_DEPENDENCY_EVIDENCE", "")
+        if not source_text:
+            raise RuntimeError(
+                "Sysdig comparison requires build-dependency materialization evidence"
+            )
+        source = Path(source_text)
+        try:
+            metadata = source.lstat()
+        except OSError as exc:
+            raise RuntimeError(
+                f"cannot inspect build-dependency materialization evidence: {exc}"
+            ) from exc
+        if not stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
+            raise RuntimeError(
+                "build-dependency materialization evidence is not a plain file"
+            )
+        run_id = os.environ.get("NODROP_BPF_RUN_ID", "")
+        if re.fullmatch(r"[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7,64}", run_id) is None:
+            raise RuntimeError("build-dependency materialization run ID is invalid")
+        evidence_class = "smoke" if self.args.smoke else "formal"
+        expected_source_sha256 = (
+            ZERO_SHA256 if self.args.smoke else source_snapshot_sha256
+        )
+        materializer = self.repo / "scripts/lab/install-nodrop-build-deps.py"
+        command = [
+            self.args.python_executable,
+            materializer,
+            "verify-install",
+            "--bundle",
+            self.sysdig_artifact_manifest.parent,
+            "--manifest",
+            self.sysdig_artifact_manifest,
+            "--root",
+            self.repo,
+            "--evidence",
+            source,
+            "--run-id",
+            run_id,
+            "--source-snapshot-sha256",
+            expected_source_sha256,
+            "--provision-manifest-sha256",
+            provision_manifest_sha256,
+            "--evidence-class",
+            evidence_class,
+        ]
+        verification = run_command(command, timeout=1800)
+        if verification.returncode != 0:
+            raise RuntimeError(
+                "build-dependency materialization verification failed: "
+                + (verification.stderr or verification.stdout).strip()
+            )
+        destination = self.out_dir / "build-dependency-materialization.json"
+        shutil.copy2(source, destination, follow_symlinks=False)
+        if source.read_bytes() != destination.read_bytes():
+            raise RuntimeError(
+                "build-dependency materialization evidence changed while copying"
+            )
+        try:
+            evidence = json.loads(destination.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RuntimeError(
+                f"cannot read copied build-dependency materialization evidence: {exc}"
+            ) from exc
+        if (
+            not isinstance(evidence, dict)
+            or evidence.get("schema") != BUILD_DEPENDENCY_MATERIALIZATION_SCHEMA
+            or evidence.get("status") != "installed"
+            or evidence.get("run_id") != run_id
+            or evidence.get("evidence_class") != evidence_class
+            or evidence.get("source_snapshot_sha256") != expected_source_sha256
+            or evidence.get("provision_manifest_sha256")
+            != provision_manifest_sha256
+        ):
+            raise RuntimeError(
+                "build-dependency materialization evidence identity is stale"
+            )
+        self._record_artifact(
+            destination, "build-dependency-materialization"
+        )
+        return evidence
 
     def _verify_provision(self) -> Dict[str, object]:
         try:
@@ -4603,6 +4849,12 @@ class SysdigComparisonSuite:
         shutil.copy2(self.sysdig_artifact_manifest, provision_copy)
         provision_copy_sha256 = sha256_file(provision_copy)
         self._record_artifact(provision_copy, "sysdig-provision")
+        build_dependency_materialization = (
+            self._prepare_build_dependency_materialization(
+                provision_manifest_sha256=provision_copy_sha256,
+                source_snapshot_sha256=source_snapshot_sha,
+            )
+        )
         cgroup = cgroup_v2_probe()
         if not self.args.smoke and not cgroup.get("available"):
             raise RuntimeError(f"formal cgroup v2 accounting is unavailable: {cgroup.get('reason')}")
@@ -4774,6 +5026,11 @@ class SysdigComparisonSuite:
             "sysdig_provision": provision_fingerprint_identity(
                 provision, provision_copy_sha256
             ),
+            "build_dependency_materialization": (
+                build_dependency_fingerprint_identity(
+                    build_dependency_materialization
+                )
+            ),
         }
         fingerprint = hashlib.sha256(
             json.dumps(fingerprint_payload, sort_keys=True, separators=(",", ":")).encode()
@@ -4815,6 +5072,13 @@ class SysdigComparisonSuite:
                 "schema": provision.get("schema"),
                 "version": provision.get("version"),
                 "source_commit": provision.get("source_commit"),
+            },
+            "build_dependency_materialization": {
+                "evidence": "build-dependency-materialization.json",
+                "sha256": sha256_file(
+                    self.out_dir / "build-dependency-materialization.json"
+                ),
+                "identity": build_dependency_materialization,
             },
             "cgroup_v2": cgroup,
             "host_environment": host_environment,
@@ -5998,24 +6262,15 @@ class SysdigComparisonSuite:
                 "Redis case-owned socket permissions are not exactly 0700"
             )
 
-        unix_matches: List[Tuple[int, str]] = []
+        unix_table_path = Path(f"/proc/{process.pid}/net/unix")
         try:
-            unix_lines = Path("/proc/net/unix").read_text(
-                encoding="utf-8"
-            ).splitlines()[1:]
+            unix_table = unix_table_path.read_text(encoding="utf-8")
         except OSError as exc:
-            raise RuntimeError(f"could not read the unix socket table: {exc}") from exc
-        for line in unix_lines:
-            columns = line.split()
-            if len(columns) < 8 or not columns[6].isdigit():
-                continue
-            if columns[7] == str(redis_socket):
-                unix_matches.append((int(columns[6]), columns[4]))
-        if len(unix_matches) != 1 or unix_matches[0][1] != "0001":
             raise RuntimeError(
-                "Redis case-owned socket table identity is missing or ambiguous"
-            )
-        socket_inode, socket_type = unix_matches[0]
+                f"could not read the Redis network-namespace unix socket table: {exc}"
+            ) from exc
+        listener = _redis_unix_listener_identity(unix_table, redis_socket)
+        socket_inode = int(listener["socket_inode"])
         leader_fds: List[int] = []
         try:
             for fd_path in Path(f"/proc/{process.pid}/fd").iterdir():
@@ -6054,7 +6309,10 @@ class SysdigComparisonSuite:
             ),
             "cgroup_verified": expected_cgroup is not None,
             "socket_inode": socket_inode,
-            "socket_type": socket_type,
+            "socket_flags": listener["socket_flags"],
+            "socket_type": listener["socket_type"],
+            "socket_state": listener["socket_state"],
+            "socket_listener": listener["socket_listener"],
             "leader_fd": leader_fds[0],
         }
 
@@ -6110,11 +6368,22 @@ class SysdigComparisonSuite:
     def _stop_redis_service(
         self, service: RedisService, case_dir: Path
     ) -> None:
+        canonical_proof = case_dir / "redis.service.stop.json"
+        proof_path = canonical_proof
+        attempt = 1
+        while proof_path.exists():
+            attempt += 1
+            proof_path = (
+                case_dir / f"redis.service.stop.attempt-{attempt}.json"
+            )
         evidence: Dict[str, object] = {
             "schema": "nodrop.benchmark.redis-service-stop/v1",
+            "attempt": attempt,
             "status": "rejected",
             "ready": dict(service.ready_proof),
         }
+        if attempt > 1:
+            evidence["canonical_proof_preserved"] = canonical_proof.name
         stable_fields = (
             "pid",
             "tgid",
@@ -6131,7 +6400,10 @@ class SysdigComparisonSuite:
             "cgroup",
             "cgroup_verified",
             "socket_inode",
+            "socket_flags",
             "socket_type",
+            "socket_state",
+            "socket_listener",
             "leader_fd",
         )
         try:
@@ -6170,7 +6442,7 @@ class SysdigComparisonSuite:
             evidence["error"] = str(exc)
             raise
         finally:
-            write_json_atomic(case_dir / "redis.service.stop.json", evidence)
+            write_json_atomic(proof_path, evidence)
 
     @staticmethod
     def _business_cgroup_delta(

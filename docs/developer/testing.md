@@ -129,7 +129,11 @@ make sysdig-bench VM=nodrop-compare-68 \
 
 The Lua suite compares workload-only, raw capture, Lua counting, and analysis-selective execution while keeping the raw capture scope and `.buf` stream unchanged. The Sysdig suite fixes system-global scope, snaplen 80, native uncompressed outputs, a shared workload matrix, and a common-event oracle across `baseline`, `nodrop-global`, `sysdig-kmod`, and `sysdig-modern-bpf`. The debug Guest is for functional regression only; use the matching pinned performance Guest for formal measurements. See [Benchmarking](benchmarking.md).
 
+The Sysdig provision v2 bundle must include the pinned musl/Lua monitor build archives and tracked recipe hashes. Both comparison smoke and formal runs must materialize those dependencies from the verified bundle; formal must do so after egress isolation is active and retain `build-dependency-materialization.json`. Tests must reject traversal, links, special or duplicate archive members, recipe/archive drift, missing materialization evidence, output-tree drift, and any return to snapshot-backed dependency preservation or network bootstrap.
+
 The Lua suite requires one warm-up per mode, seeded balanced order, ten recorded repetitions for a formal run, visible failure rows, and separate raw/analysis byte counts. It reports P50/P95/P99 and CV; throughput or producer-throughput CV above 5%, or latency-P99 CV above 10%, makes the complete block inconclusive.
+
+A formal Lua run requires a clean source tree. After complete Host/Guest acceptance, the runner atomically retains the exact 16-file bundle under `lua-overhead/accepted-runs/<full-source-commit>/<run-id>/`; the existing `series/<environment-fingerprint>/` directory remains the only regression-baseline input. Tests must prove that `accepted-runs/` is not scanned for regression selection, that repeated accepted runs do not replace the series, and that a pre-commit failure or interruption removes the current run's pending or promoted path.
 
 ### Lua Benchmark Evidence Gates
 

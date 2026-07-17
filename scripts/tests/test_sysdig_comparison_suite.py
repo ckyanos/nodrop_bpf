@@ -570,6 +570,56 @@ class SysdigComparisonParserTests(unittest.TestCase):
             self.assertLess(len(os.fsencode(str(first))), 100)
             self.assertRegex(first.name, r"^nodrop-redis-[0-9a-f]{16}\.sock$")
 
+    def test_redis_unix_table_ignores_same_path_connected_stream_rows(self):
+        path = Path("/tmp/redis.sock")
+        table = (
+            "Num RefCount Protocol Flags Type St Inode Path\n"
+            "0000: 00000002 00000000 00010000 0001 01 7654 /tmp/redis.sock\n"
+            "0000: 00000003 00000000 00000000 0001 03 7655 /tmp/redis.sock\n"
+        )
+
+        identity = suite._redis_unix_listener_identity(table, path)
+
+        self.assertEqual(identity["socket_inode"], 7654)
+        self.assertEqual(identity["socket_flags"], "00010000")
+        self.assertEqual(identity["socket_type"], "0001")
+        self.assertEqual(identity["socket_state"], "01")
+        self.assertTrue(identity["socket_listener"])
+
+    def test_redis_unix_table_rejects_two_listener_rows(self):
+        table = (
+            "Num RefCount Protocol Flags Type St Inode Path\n"
+            "0000: 00000002 00000000 00010000 0001 01 7654 /tmp/redis.sock\n"
+            "0000: 00000002 00000000 00010000 0001 01 7656 /tmp/redis.sock\n"
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "multiple listener"):
+            suite._redis_unix_listener_identity(
+                table, Path("/tmp/redis.sock")
+            )
+
+    def test_redis_unix_table_rejects_missing_listener(self):
+        table = (
+            "Num RefCount Protocol Flags Type St Inode Path\n"
+            "0000: 00000003 00000000 00000000 0001 03 7655 /tmp/redis.sock\n"
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "listener is missing"):
+            suite._redis_unix_listener_identity(
+                table, Path("/tmp/redis.sock")
+            )
+
+    def test_redis_unix_table_rejects_zero_listener_inode(self):
+        table = (
+            "Num RefCount Protocol Flags Type St Inode Path\n"
+            "0000: 00000002 00000000 00010000 0001 01 0 /tmp/redis.sock\n"
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "listener inode is invalid"):
+            suite._redis_unix_listener_identity(
+                table, Path("/tmp/redis.sock")
+            )
+
     def test_redis_proof_binds_tgid_cgroup_and_root_0700_socket(self):
         with tempfile.TemporaryDirectory() as temp:
             redis_socket = Path(temp) / "redis.sock"
@@ -611,6 +661,10 @@ class SysdigComparisonParserTests(unittest.TestCase):
                 self.assertEqual(proof["path_uid"], 0)
                 self.assertEqual(proof["path_gid"], 0)
                 self.assertEqual(proof["path_permissions"], 0o700)
+                self.assertEqual(proof["socket_type"], "0001")
+                self.assertEqual(proof["socket_state"], "01")
+                self.assertEqual(proof["socket_flags"], "00010000")
+                self.assertTrue(proof["socket_listener"])
 
                 os.chmod(redis_socket, 0o770)
                 with mock.patch.object(
@@ -632,6 +686,114 @@ class SysdigComparisonParserTests(unittest.TestCase):
                     )
             finally:
                 listener.close()
+
+    def test_redis_proof_rejects_multiple_leader_fds_for_listener(self):
+        with tempfile.TemporaryDirectory() as temp:
+            redis_socket = Path(temp) / "redis.sock"
+            listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            listener.bind(str(redis_socket))
+            listener.listen(1)
+            duplicate_fd = os.dup(listener.fileno())
+            os.chmod(redis_socket, 0o700)
+            try:
+                runner = suite.SysdigComparisonSuite.__new__(
+                    suite.SysdigComparisonSuite
+                )
+                runner.redis_server = Path("/proc/self/exe").resolve()
+                binary_stat = runner.redis_server.stat()
+                process = mock.Mock(pid=os.getpid())
+                process.poll.return_value = None
+                cgroup_line = Path("/proc/self/cgroup").read_text(
+                    encoding="utf-8"
+                ).splitlines()[0]
+                identity = {
+                    "start_ticks": 12345,
+                    "comm": suite.REDIS_COMM,
+                    "exe": str(runner.redis_server),
+                    "exe_dev": binary_stat.st_dev,
+                    "exe_ino": binary_stat.st_ino,
+                }
+                with mock.patch.object(
+                    runner, "_read_task_identity", return_value=identity
+                ), self.assertRaisesRegex(RuntimeError, "exactly one"):
+                    runner._read_redis_service_proof(
+                        process,
+                        redis_socket,
+                        expected_cgroup=cgroup_line,
+                    )
+            finally:
+                os.close(duplicate_fd)
+                listener.close()
+
+    def test_redis_cleanup_preserves_first_rejected_stop_proof(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case_dir = Path(temp)
+            runner = suite.SysdigComparisonSuite.__new__(
+                suite.SysdigComparisonSuite
+            )
+            process = mock.Mock(pid=7001)
+            process.poll.return_value = None
+            redis_socket = case_dir / "redis.sock"
+            ready = {
+                "schema": "nodrop.benchmark.redis-service-proof/v1",
+                "pid": 7001,
+                "tgid": 7001,
+                "start_ticks": 12345,
+                "comm": suite.REDIS_COMM,
+                "exe_dev": 2049,
+                "exe_ino": 991,
+                "path": str(redis_socket),
+                "path_dev": 2049,
+                "path_ino": 992,
+                "path_uid": 0,
+                "path_gid": 0,
+                "path_permissions": 0o700,
+                "cgroup": "unavailable-smoke",
+                "cgroup_verified": False,
+                "socket_inode": 7654,
+                "socket_flags": "00010000",
+                "socket_type": "0001",
+                "socket_state": "01",
+                "socket_listener": True,
+                "leader_fd": 8,
+            }
+            service = suite.RedisService(process, redis_socket, ready)
+            with mock.patch.object(
+                runner,
+                "_read_redis_service_proof",
+                side_effect=[RuntimeError("listener ambiguous"), dict(ready)],
+            ), mock.patch.object(runner, "_stop_service") as stop, mock.patch.object(
+                runner, "_process_identity", return_value=None
+            ), mock.patch.object(suite.os.path, "lexists", return_value=False):
+                with self.assertRaisesRegex(RuntimeError, "listener ambiguous"):
+                    runner._stop_redis_service(service, case_dir)
+
+                first = json.loads(
+                    (case_dir / "redis.service.stop.json").read_text(
+                        encoding="utf-8"
+                    )
+                )
+                self.assertEqual(first["status"], "rejected")
+                self.assertEqual(first["error"], "listener ambiguous")
+
+                runner._stop_redis_service(service, case_dir)
+
+            preserved = json.loads(
+                (case_dir / "redis.service.stop.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            retry_path = case_dir / "redis.service.stop.attempt-2.json"
+            retry = json.loads(retry_path.read_text(encoding="utf-8"))
+            self.assertEqual(preserved["status"], "rejected")
+            self.assertEqual(preserved["error"], "listener ambiguous")
+            self.assertEqual(retry["status"], "stopped")
+            self.assertEqual(retry["attempt"], 2)
+            self.assertEqual(
+                retry["canonical_proof_preserved"],
+                "redis.service.stop.json",
+            )
+            stop.assert_called_once_with(process, case_dir, suite.REDIS_COMM)
 
     def test_redis_business_command_uses_prepared_service_without_lifecycle_changes(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -5440,6 +5602,186 @@ class FilesystemSettleContractTests(unittest.TestCase):
             self.assertEqual(skipped["status"], "skipped-smoke")
 
 
+class ProvisionNetworkRetryTests(unittest.TestCase):
+    @staticmethod
+    def _retry_prefix() -> str:
+        source = (
+            TEST_DIR.parent / "lab" / "provision-sysdig-bench.sh"
+        ).read_text(encoding="utf-8")
+        prefix, separator, _remainder = source.partition("\nverify_bundle()\n")
+        if not separator:
+            raise AssertionError("cannot locate provision retry helper boundary")
+        return prefix
+
+    def _run_retry(self, behavior: str, *, keep_errexit: bool = False):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        log_dir = root / "logs"
+        log_dir.mkdir()
+        counter = root / "counter"
+        command = root / "network-command"
+        command.write_text(
+            f"#!{sys.executable}\n"
+            "import os\n"
+            "from pathlib import Path\n"
+            "import sys\n"
+            "counter = Path(os.environ['RETRY_COUNTER'])\n"
+            "attempt = int(counter.read_text()) + 1 if counter.exists() else 1\n"
+            "counter.write_text(str(attempt))\n"
+            "behavior = sys.argv[1]\n"
+            "if behavior == 'network-success' and attempt >= 3:\n"
+            "    print('download completed')\n"
+            "    raise SystemExit(0)\n"
+            "if behavior in ('curl-18-success', 'curl-52-success') and attempt >= 3:\n"
+            "    print('download completed')\n"
+            "    raise SystemExit(0)\n"
+            "if behavior in ('network-success', 'network-fail'):\n"
+            "    print('Each download failed! status_code: 35; '"
+            "          'status_string: SSL connect error', file=sys.stderr)\n"
+            "    raise SystemExit(17)\n"
+            "if behavior == 'curl-18-success':\n"
+            "    print('curl: (18) end of response with 4096 bytes missing', "
+            "          file=sys.stderr)\n"
+            "    raise SystemExit(18)\n"
+            "if behavior == 'curl-52-success':\n"
+            "    print('curl: (52) Empty reply from server', file=sys.stderr)\n"
+            "    raise SystemExit(52)\n"
+            "if behavior == 'http-404':\n"
+            "    print('curl: (22) The requested URL returned error: 404', "
+            "          file=sys.stderr)\n"
+            "    raise SystemExit(22)\n"
+            "if behavior == 'certificate-fail':\n"
+            "    print('curl: (60) SSL certificate problem: unable to get '"
+            "          'local issuer certificate', file=sys.stderr)\n"
+            "    raise SystemExit(60)\n"
+            "if behavior == 'local-write-fail':\n"
+            "    print('curl: (23) Failure writing output to destination', "
+            "          file=sys.stderr)\n"
+            "    raise SystemExit(23)\n"
+            "print('compiler error: unknown type name', file=sys.stderr)\n"
+            "raise SystemExit(23)\n",
+            encoding="utf-8",
+        )
+        command.chmod(0o755)
+        fakebin = root / "bin"
+        fakebin.mkdir()
+        sleep = fakebin / "sleep"
+        sleep_log = root / "sleep.log"
+        sleep.write_text(
+            "#!/bin/sh\n"
+            "printf '%s\\n' \"$1\" >> \"$RETRY_SLEEP_LOG\"\n",
+            encoding="utf-8",
+        )
+        sleep.chmod(0o755)
+        if keep_errexit:
+            harness = self._retry_prefix() + """
+run_network_retry correction-082 "$1" "$2" "$3"
+printf 'retry-helper-reached-success\n'
+"""
+        else:
+            harness = self._retry_prefix() + """
+set +e
+run_network_retry correction-082 "$1" "$2" "$3"
+rc=$?
+printf 'retry-helper-rc=%d\n' "${rc}"
+exit "${rc}"
+"""
+        result = subprocess.run(
+            ["bash", "-c", harness, "retry-harness", log_dir, command, behavior],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={
+                **os.environ,
+                "PATH": f"{fakebin}:{os.environ['PATH']}",
+                "RETRY_COUNTER": str(counter),
+                "RETRY_SLEEP_LOG": str(sleep_log),
+            },
+            check=False,
+        )
+        attempts = int(counter.read_text(encoding="utf-8"))
+        logs = sorted(log_dir.glob("correction-082.attempt-*.log"))
+        sleeps = (
+            sleep_log.read_text(encoding="utf-8").splitlines()
+            if sleep_log.exists()
+            else []
+        )
+        return result, attempts, logs, sleeps
+
+    def test_network_failure_retries_twice_then_succeeds(self):
+        result, attempts, logs, sleeps = self._run_retry(
+            "network-success", keep_errexit=True
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("retry-helper-reached-success", result.stdout)
+        self.assertEqual(attempts, 3)
+        self.assertEqual(sleeps, ["2", "2"])
+        self.assertEqual(len(logs), 3)
+        self.assertIn("attempt=1/3 retry=yes", logs[0].read_text(encoding="utf-8"))
+        self.assertIn("attempt=2/3 retry=yes", logs[1].read_text(encoding="utf-8"))
+        self.assertIn("attempt=3/3 result=success", logs[2].read_text(encoding="utf-8"))
+
+    def test_third_network_failure_returns_original_status(self):
+        result, attempts, logs, sleeps = self._run_retry("network-fail")
+        self.assertEqual(result.returncode, 17)
+        self.assertEqual(attempts, 3)
+        self.assertEqual(sleeps, ["2", "2"])
+        self.assertEqual(len(logs), 3)
+        self.assertIn("SSL connect error", logs[2].read_text(encoding="utf-8"))
+        self.assertIn("reason=exhausted", logs[2].read_text(encoding="utf-8"))
+
+    def test_direct_curl_transient_codes_use_the_same_retry_boundary(self):
+        for behavior in ("curl-18-success", "curl-52-success"):
+            with self.subTest(behavior=behavior):
+                result, attempts, logs, sleeps = self._run_retry(
+                    behavior, keep_errexit=True
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(attempts, 3)
+                self.assertEqual(sleeps, ["2", "2"])
+                self.assertEqual(len(logs), 3)
+                self.assertIn(
+                    "attempt=3/3 result=success",
+                    logs[2].read_text(encoding="utf-8"),
+                )
+
+    def test_non_network_failure_is_not_retried(self):
+        result, attempts, logs, sleeps = self._run_retry("compile-fail")
+        self.assertEqual(result.returncode, 23)
+        self.assertEqual(attempts, 1)
+        self.assertEqual(sleeps, [])
+        self.assertEqual(len(logs), 1)
+        self.assertIn("compiler error", logs[0].read_text(encoding="utf-8"))
+        self.assertIn("reason=non-network", logs[0].read_text(encoding="utf-8"))
+
+    def test_permanent_curl_failures_are_not_retried(self):
+        for behavior, expected_rc in (
+            ("http-404", 22),
+            ("certificate-fail", 60),
+            ("local-write-fail", 23),
+        ):
+            with self.subTest(behavior=behavior):
+                result, attempts, logs, sleeps = self._run_retry(behavior)
+                self.assertEqual(result.returncode, expected_rc)
+                self.assertEqual(attempts, 1)
+                self.assertEqual(sleeps, [])
+                self.assertEqual(len(logs), 1)
+                self.assertIn(
+                    "reason=non-network", logs[0].read_text(encoding="utf-8")
+                )
+
+    def test_provision_script_has_valid_shell_syntax(self):
+        result = subprocess.run(
+            ["bash", "-n", TEST_DIR.parent / "lab" / "provision-sysdig-bench.sh"],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class ProvisionBundleTests(unittest.TestCase):
     def _bundle(self, root: Path, *, kernel: str = "6.8.0-test") -> Path:
         artifacts = {
@@ -5458,6 +5800,8 @@ class ProvisionBundleTests(unittest.TestCase):
                 b"#!/bin/sh\necho 'Redis server v=6.0.9'\n"
             ),
             "workloads/redis-benchmark": b"#!/bin/sh\nexit 0\n",
+            "inputs/musl-1.2.3.tar.gz": b"fixture musl archive\n",
+            "inputs/lua-5.4.6.tar.gz": b"fixture Lua archive\n",
         }
         executable = {
             "sysdig",
@@ -5487,6 +5831,23 @@ class ProvisionBundleTests(unittest.TestCase):
                 value["schema_version"] = validator.SYSDIG_DRIVER_SCHEMA_VERSION
             return value
 
+        build_archives = {}
+        for label, contract in validator.NODROP_BUILD_INPUT_ARCHIVES.items():
+            path = root / contract["path"]
+            build_archives[label] = {
+                **contract,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "bytes": path.stat().st_size,
+            }
+        repository = TEST_DIR.parent.parent
+        build_recipes = {}
+        for label, relative in validator.NODROP_BUILD_INPUT_RECIPES.items():
+            path = repository / relative
+            build_recipes[label] = {
+                "path": relative,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            }
+
         manifest = {
             "schema": validator.SYSDIG_PROVISION_SCHEMA,
             "version": validator.SYSDIG_VERSION,
@@ -5499,6 +5860,12 @@ class ProvisionBundleTests(unittest.TestCase):
             "source_dependencies": json.loads(
                 json.dumps(validator.SYSDIG_SOURCE_DEPENDENCIES)
             ),
+            "nodrop_build_inputs": {
+                "schema": validator.NODROP_BUILD_INPUTS_SCHEMA,
+                "architecture": validator.NODROP_BUILD_INPUTS_ARCHITECTURE,
+                "archives": build_archives,
+                "recipes": build_recipes,
+            },
             "inputs": {
                 label: {"path": path, "sha256": digest, "bytes": 1}
                 for label, (path, digest) in validator.SYSDIG_PROVISION_INPUTS.items()
@@ -5522,16 +5889,104 @@ class ProvisionBundleTests(unittest.TestCase):
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         return manifest_path
 
+    @staticmethod
+    def _patched_validator_build_inputs(manifest_path: Path):
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        fixture_contract = {
+            label: {
+                field: archive[field]
+                for field in ("path", "version", "url", "sha256")
+            }
+            for label, archive in manifest["nodrop_build_inputs"][
+                "archives"
+            ].items()
+        }
+        return mock.patch.object(
+            validator, "NODROP_BUILD_INPUT_ARCHIVES", fixture_contract
+        )
+
+    @staticmethod
+    def _materialization_evidence(
+        manifest_path: Path,
+        *,
+        run_id: str,
+        source_snapshot_sha256: str,
+        provision_manifest_sha256: str,
+    ) -> dict:
+        provision = json.loads(manifest_path.read_text(encoding="utf-8"))
+        return {
+            "schema": suite.BUILD_DEPENDENCY_MATERIALIZATION_SCHEMA,
+            "status": "installed",
+            "run_id": run_id,
+            "evidence_class": "formal",
+            "source_snapshot_sha256": source_snapshot_sha256,
+            "provision_manifest_sha256": provision_manifest_sha256,
+            "architecture": validator.NODROP_BUILD_INPUTS_ARCHITECTURE,
+            "install_layout": "repository-root",
+            "inputs": {
+                label: {
+                    "sha256": archive["sha256"],
+                    "bytes": archive["bytes"],
+                }
+                for label, archive in provision["nodrop_build_inputs"][
+                    "archives"
+                ].items()
+            },
+            "recipes": provision["nodrop_build_inputs"]["recipes"],
+            "outputs": {
+                "musl": {
+                    "tree_sha256": "1" * 64,
+                    "file_count": 10,
+                    "bytes": 1000,
+                    "libc_a_sha256": "2" * 64,
+                },
+                "lua": {
+                    "tree_sha256": "3" * 64,
+                    "file_count": 20,
+                    "bytes": 2000,
+                    "lua_h_sha256": "4" * 64,
+                    "lapi_c_sha256": "5" * 64,
+                    "linit_c_sha256": "6" * 64,
+                },
+                "musl_specs_sha256": "7" * 64,
+            },
+        }
+
+    @staticmethod
+    def _materialization_runner(
+        root: Path, manifest_path: Path
+    ) -> suite.SysdigComparisonSuite:
+        runner = suite.SysdigComparisonSuite.__new__(suite.SysdigComparisonSuite)
+        runner.args = SimpleNamespace(
+            smoke=False,
+            python_executable=sys.executable,
+        )
+        runner.repo = TEST_DIR.parent.parent
+        runner.sysdig_artifact_manifest = manifest_path
+        runner.out_dir = root / "results"
+        runner.out_dir.mkdir()
+        runner.artifacts = []
+        return runner
+
     def test_workload_bundle_is_hash_locked_and_exact(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             manifest = self._bundle(root)
-            value = validator.validate_sysdig_provision_bundle(
-                manifest, expected_kernel="6.8.0-test"
-            )
+            with self._patched_validator_build_inputs(manifest):
+                value = validator.validate_sysdig_provision_bundle(
+                    manifest, expected_kernel="6.8.0-test"
+                )
             self.assertTrue(value["modern_bpf_enabled"])
             self.assertEqual(
                 value["source_dependencies"], validator.SYSDIG_SOURCE_DEPENDENCIES
+            )
+            self.assertEqual(
+                set(value["nodrop_build_inputs"]["archives"]),
+                {"musl", "lua"},
+            )
+            self.assertEqual(
+                set(value["nodrop_build_inputs"]["recipes"]),
+                {"getmusl", "getlua", "materializer"},
             )
             self.assertEqual(
                 value["kmod"]["version"], validator.SYSDIG_DRIVER_VERSION
@@ -5546,7 +6001,9 @@ class ProvisionBundleTests(unittest.TestCase):
             wrk = root / "workloads/wrk"
             original = wrk.read_bytes()
             wrk.write_bytes(bytes([original[0] ^ 1]) + original[1:])
-            with self.assertRaisesRegex(validator.ValidationError, "digest"):
+            with self._patched_validator_build_inputs(
+                manifest
+            ), self.assertRaisesRegex(validator.ValidationError, "digest"):
                 validator.validate_sysdig_provision_bundle(manifest)
 
     def test_workload_bundle_rejects_extra_files(self):
@@ -5554,8 +6011,37 @@ class ProvisionBundleTests(unittest.TestCase):
             root = Path(temp)
             manifest = self._bundle(root)
             (root / "unexpected").write_text("x", encoding="utf-8")
-            with self.assertRaisesRegex(validator.ValidationError, "file set"):
+            with self._patched_validator_build_inputs(
+                manifest
+            ), self.assertRaisesRegex(validator.ValidationError, "file set"):
                 validator.validate_sysdig_provision_bundle(manifest)
+
+    def test_operational_provision_validation_rejects_stale_recipes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest_path = self._bundle(root)
+            with self._patched_validator_build_inputs(manifest_path):
+                validator.validate_sysdig_provision_bundle(
+                    manifest_path, require_current_recipes=True
+                )
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["nodrop_build_inputs"]["recipes"]["materializer"][
+                "sha256"
+            ] = "0" * 64
+            manifest_path.write_text(
+                json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            with self._patched_validator_build_inputs(manifest_path):
+                validator.validate_sysdig_provision_bundle(manifest_path)
+            with self._patched_validator_build_inputs(
+                manifest_path
+            ), self.assertRaisesRegex(
+                validator.ValidationError, "does not match current source"
+            ):
+                validator.validate_sysdig_provision_bundle(
+                    manifest_path, require_current_recipes=True
+                )
 
     def test_environment_fingerprint_identity_binds_inputs_and_workloads(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -5579,6 +6065,10 @@ class ProvisionBundleTests(unittest.TestCase):
             )
             self.assertEqual(
                 identity["source_dependencies"], manifest["source_dependencies"]
+            )
+            self.assertEqual(
+                identity["nodrop_build_inputs"],
+                manifest["nodrop_build_inputs"],
             )
             self.assertEqual(identity["kmod_version"], validator.SYSDIG_DRIVER_VERSION)
             self.assertEqual(
@@ -5604,6 +6094,22 @@ class ProvisionBundleTests(unittest.TestCase):
                 identity,
             )
             changed = json.loads(json.dumps(manifest))
+            changed["nodrop_build_inputs"]["archives"]["musl"][
+                "sha256"
+            ] = "c" * 64
+            self.assertNotEqual(
+                suite.provision_fingerprint_identity(changed, manifest_sha),
+                identity,
+            )
+            changed = json.loads(json.dumps(manifest))
+            changed["nodrop_build_inputs"]["recipes"]["materializer"][
+                "sha256"
+            ] = "b" * 64
+            self.assertNotEqual(
+                suite.provision_fingerprint_identity(changed, manifest_sha),
+                identity,
+            )
+            changed = json.loads(json.dumps(manifest))
             changed["source_dependencies"]["driver"][
                 "compatibility_patch_sha256"
             ] = "d" * 64
@@ -5614,6 +6120,117 @@ class ProvisionBundleTests(unittest.TestCase):
                 suite.provision_fingerprint_identity(changed, changed_sha),
                 identity,
             )
+
+    def test_preflight_accepts_bound_build_dependency_materialization(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = self._bundle(root / "bundle")
+            manifest_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest()
+            source_sha256 = "a" * 64
+            run_id = "20260716T200000Z-abcdef0"
+            evidence_path = root / "materialization.json"
+            evidence = self._materialization_evidence(
+                manifest,
+                run_id=run_id,
+                source_snapshot_sha256=source_sha256,
+                provision_manifest_sha256=manifest_sha256,
+            )
+            evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+            runner = self._materialization_runner(root, manifest)
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "NODROP_BPF_RUN_ID": run_id,
+                    "NODROP_BPF_BUILD_DEPENDENCY_EVIDENCE": str(evidence_path),
+                },
+                clear=False,
+            ), mock.patch.object(
+                suite,
+                "run_command",
+                return_value=subprocess.CompletedProcess([], 0, "", ""),
+            ) as verify:
+                actual = runner._prepare_build_dependency_materialization(
+                    provision_manifest_sha256=manifest_sha256,
+                    source_snapshot_sha256=source_sha256,
+                )
+
+            self.assertEqual(actual, evidence)
+            self.assertEqual(
+                json.loads(
+                    (
+                        runner.out_dir
+                        / "build-dependency-materialization.json"
+                    ).read_text(encoding="utf-8")
+                ),
+                evidence,
+            )
+            self.assertEqual(
+                runner.artifacts[-1]["role"],
+                "build-dependency-materialization",
+            )
+            command = verify.call_args.args[0]
+            self.assertIn("verify-install", command)
+            self.assertEqual(
+                command[command.index("--evidence") + 1], evidence_path
+            )
+
+    def test_preflight_rejects_missing_build_dependency_materialization(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = self._bundle(root / "bundle")
+            runner = self._materialization_runner(root, manifest)
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "NODROP_BPF_RUN_ID": "20260716T200000Z-abcdef0",
+                    "NODROP_BPF_BUILD_DEPENDENCY_EVIDENCE": "",
+                },
+                clear=False,
+            ), mock.patch.object(suite, "run_command") as verify, self.assertRaisesRegex(
+                RuntimeError, "requires build-dependency materialization evidence"
+            ):
+                runner._prepare_build_dependency_materialization(
+                    provision_manifest_sha256="8" * 64,
+                    source_snapshot_sha256="9" * 64,
+                )
+            verify.assert_not_called()
+
+    def test_preflight_rejects_tampered_build_dependency_materialization(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = self._bundle(root / "bundle")
+            manifest_sha256 = hashlib.sha256(manifest.read_bytes()).hexdigest()
+            source_sha256 = "a" * 64
+            run_id = "20260716T200000Z-abcdef0"
+            evidence_path = root / "materialization.json"
+            evidence = self._materialization_evidence(
+                manifest,
+                run_id=run_id,
+                source_snapshot_sha256=source_sha256,
+                provision_manifest_sha256="f" * 64,
+            )
+            evidence_path.write_text(json.dumps(evidence), encoding="utf-8")
+            runner = self._materialization_runner(root, manifest)
+
+            with mock.patch.dict(
+                os.environ,
+                {
+                    "NODROP_BPF_RUN_ID": run_id,
+                    "NODROP_BPF_BUILD_DEPENDENCY_EVIDENCE": str(evidence_path),
+                },
+                clear=False,
+            ), mock.patch.object(
+                suite,
+                "run_command",
+                return_value=subprocess.CompletedProcess([], 0, "", ""),
+            ), self.assertRaisesRegex(
+                RuntimeError, "materialization evidence identity is stale"
+            ):
+                runner._prepare_build_dependency_materialization(
+                    provision_manifest_sha256=manifest_sha256,
+                    source_snapshot_sha256=source_sha256,
+                )
 
     def test_source_dependency_and_kmod_metadata_are_exact(self):
         mutations = {
@@ -5645,7 +6262,9 @@ class ProvisionBundleTests(unittest.TestCase):
                 value = json.loads(manifest_path.read_text(encoding="utf-8"))
                 mutate(value)
                 manifest_path.write_text(json.dumps(value), encoding="utf-8")
-                with self.assertRaisesRegex(
+                with self._patched_validator_build_inputs(
+                    manifest_path
+                ), self.assertRaisesRegex(
                     validator.ValidationError,
                     "source dependency identity|module metadata",
                 ):
@@ -5656,6 +6275,17 @@ class ProvisionBundleTests(unittest.TestCase):
             TEST_DIR.parent / "lab" / "provision-sysdig-bench.sh"
         ).read_text(encoding="utf-8")
         expected_fragments = (
+            'MANIFEST_SCHEMA="nodrop.benchmark.sysdig-provision/v2"',
+            'NODROP_BUILD_INPUTS_SCHEMA="nodrop.benchmark.nodrop-build-inputs/v1"',
+            'MUSL_ARCHIVE_URL="https://musl.libc.org/releases/${MUSL_ARCHIVE_NAME}"',
+            'MUSL_ARCHIVE_SHA256="7d5b0b6062521e4627e099e4c9dc8248d32a30285e959b7eecaa780cf8cfd4a4"',
+            'MUSL_ARCHIVE_BYTES="1058642"',
+            'LUA_ARCHIVE_URL="https://www.lua.org/ftp/${LUA_ARCHIVE_NAME}"',
+            'LUA_ARCHIVE_SHA256="7d5ea1b9cb6aa0b59ca3dde1c6adcb57ef83a1ba8e5432c0ecd06bf439b3ad88"',
+            'LUA_ARCHIVE_BYTES="363329"',
+            'MATERIALIZER_RELATIVE_PATH="scripts/lab/install-nodrop-build-deps.py"',
+            'NETWORK_RETRY_ATTEMPTS="3"',
+            'NETWORK_RETRY_BACKOFF_SEC="2"',
             'FALCOSECURITY_LIBS_REPOSITORY="https://github.com/falcosecurity/libs"',
             'FALCOSECURITY_LIBS_VERSION="0.21.0"',
             'FALCOSECURITY_LIBS_ARCHIVE_SHA256="9e977001dd42586df42a5dc7e7a948c297124865a233402e44bdec68839d322a"',
@@ -5684,6 +6314,23 @@ class ProvisionBundleTests(unittest.TestCase):
             'patch --batch --forward --fuzz=0 -p1 -d "${driver_source_parent}"',
             source,
         )
+        self.assertIn('python3 "${MATERIALIZER_PATH}" verify', source)
+        self.assertNotIn("--retry-all-errors", source)
+        for retry_call in (
+            'run_network_retry "${label,,}-archive"',
+            'run_network_retry "git-clone"',
+            'run_network_retry "cmake-configure"',
+            'run_network_retry "cmake-reconfigure"',
+            'run_network_retry "cmake-build"',
+        ):
+            with self.subTest(network_retry=retry_call):
+                self.assertIn(retry_call, source)
+        self.assertIn(
+            'mv -T -- "${network_log_dir}" "${network_evidence_dir}"', source
+        )
+        self.assertNotIn('rm -rf -- "${network_log_dir}"', source)
+        self.assertIn('rm -f -- "${output}" || return 1', source)
+        self.assertIn('rm -rf -- "${destination}" || return 1', source)
         self.assertIn('cmake -S "${source}" -B "${build_dir}"', source)
         self.assertIn(
             'driver_build_header="${build_dir}/driver/src/ppm_events_public.h"',
@@ -5702,7 +6349,8 @@ class ProvisionBundleTests(unittest.TestCase):
             root = Path(temp)
             kernel = os.uname().release
             bundle = root / "bundle"
-            self._bundle(bundle, kernel=kernel)
+            manifest_path = self._bundle(bundle, kernel=kernel)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             fakebin = root / "bin"
             fakebin.mkdir()
             (fakebin / "ldd").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
@@ -5717,8 +6365,35 @@ class ProvisionBundleTests(unittest.TestCase):
                 "esac\n",
                 encoding="utf-8",
             )
-            for command in ("ldd", "modinfo"):
+            (fakebin / "python3").write_text(
+                f"#!{sys.executable}\n"
+                "import os\n"
+                "import subprocess\n"
+                "import sys\n"
+                "if (len(sys.argv) > 2 and "
+                "sys.argv[1].endswith('install-nodrop-build-deps.py') and "
+                "sys.argv[2] == 'verify'):\n"
+                "    raise SystemExit(0)\n"
+                "if len(sys.argv) < 2 or sys.argv[1] != '-':\n"
+                "    os.execv(os.environ['REAL_PYTHON'], "
+                "[os.environ['REAL_PYTHON'], *sys.argv[1:]])\n"
+                "source = sys.stdin.read()\n"
+                "arguments = list(sys.argv[2:])\n"
+                "arguments[24] = os.environ['FIXTURE_MUSL_SHA256']\n"
+                "arguments[25] = os.environ['FIXTURE_MUSL_BYTES']\n"
+                "arguments[29] = os.environ['FIXTURE_LUA_SHA256']\n"
+                "arguments[30] = os.environ['FIXTURE_LUA_BYTES']\n"
+                "result = subprocess.run(\n"
+                "    [os.environ['REAL_PYTHON'], '-', *arguments],\n"
+                "    input=source, text=True, check=False,\n"
+                ")\n"
+                "raise SystemExit(result.returncode)\n",
+                encoding="utf-8",
+            )
+            for command in ("ldd", "modinfo", "python3"):
                 (fakebin / command).chmod(0o755)
+            musl = manifest["nodrop_build_inputs"]["archives"]["musl"]
+            lua = manifest["nodrop_build_inputs"]["archives"]["lua"]
             result = subprocess.run(
                 [
                     str(TEST_DIR.parent / "lab" / "provision-sysdig-bench.sh"),
@@ -5729,7 +6404,15 @@ class ProvisionBundleTests(unittest.TestCase):
                 text=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                env={**os.environ, "PATH": f"{fakebin}:{os.environ['PATH']}"},
+                env={
+                    **os.environ,
+                    "PATH": f"{fakebin}:{os.environ['PATH']}",
+                    "REAL_PYTHON": sys.executable,
+                    "FIXTURE_MUSL_SHA256": musl["sha256"],
+                    "FIXTURE_MUSL_BYTES": str(musl["bytes"]),
+                    "FIXTURE_LUA_SHA256": lua["sha256"],
+                    "FIXTURE_LUA_BYTES": str(lua["bytes"]),
+                },
                 check=False,
             )
             self.assertEqual(result.returncode, 0, result.stderr)

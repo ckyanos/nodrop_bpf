@@ -35,6 +35,8 @@ def record(phase: str, worker: int, tid: int, calls: int, *, avx: bool) -> str:
         "result": "80" if phase.startswith("watermark") else "1",
         "calls": str(calls),
         "completed": str(calls),
+        "stack_guard_bytes": "128",
+        "stack_guard_mismatches": "0",
         "status": "pass",
         "fcw_before": ("027f", "037f")[pattern],
         "fsw_before": ("0000", "0002")[pattern],
@@ -50,7 +52,8 @@ def record(phase: str, worker: int, tid: int, calls: int, *, avx: bool) -> str:
     for name in ("fcw", "fsw", "ftw", "mxcsr", "x87_env", "x87_regs", "xmm", "ymm"):
         fields[f"{name}_after"] = fields[f"{name}_before"]
     order = (
-        "phase worker tid pattern avx result calls completed status "
+        "phase worker tid pattern avx result calls completed "
+        "stack_guard_bytes stack_guard_mismatches status "
         "fcw_before fcw_after fsw_before fsw_after ftw_before ftw_after "
         "mxcsr_before mxcsr_after x87_env_before x87_env_after "
         "x87_regs_before x87_regs_after xmm_before xmm_after "
@@ -114,26 +117,45 @@ class Fixture:
     def write_valid(self) -> None:
         for mode in ("raw", "lua"):
             watermark = self.root / mode / "watermark"
-            threads_two = watermark / "threads-2"
             stop = self.root / mode / "armed-stop"
-            threads_two.mkdir(parents=True)
             stop.mkdir(parents=True)
-            watermark_log = self.capability()
-            watermark_log += (
-                "ready pid=100 threads=2 phases=2 buffer_size=272 "
-                "write_event_bytes=136 writes_per_phase=3 payload_bytes=80 "
-                "tids=101,102\n"
-            )
-            for phase in (1, 2):
-                for worker, tid in enumerate((101, 102)):
-                    watermark_log += record(
-                        f"watermark-{phase}", worker, tid, 3, avx=self.avx
+            for threads in (1, 2):
+                thread_root = watermark / f"threads-{threads}"
+                thread_root.mkdir(parents=True)
+                tids = (101, 102)[:threads]
+                watermark_log = self.capability()
+                watermark_log += (
+                    f"ready pid=100 threads={threads} phases=2 buffer_size=272 "
+                    "write_event_bytes=136 writes_per_phase=3 payload_bytes=80 "
+                    f"tids={','.join(str(tid) for tid in tids)}\n"
+                )
+                for phase in (1, 2):
+                    for worker, tid in enumerate(tids):
+                        watermark_log += record(
+                            f"watermark-{phase}", worker, tid, 3, avx=self.avx
+                        )
+                (thread_root / "target.log").write_text(
+                    watermark_log, encoding="utf-8"
+                )
+                (thread_root / "status.phase1.json").write_text(
+                    json.dumps(status(mode == "lua")), encoding="utf-8"
+                )
+                (thread_root / "verification.json").write_text(
+                    json.dumps(
+                        {
+                            "schema": "nodrop.watermark.verification/v1",
+                            "result": "pass",
+                            "producer_write_conservation": True,
+                            "conservation": {
+                                "all_layers_equal": True,
+                                "drops": 0,
+                                "invariant_violations": 0,
+                            },
+                        }
                     )
-            (threads_two / "target.log").write_text(watermark_log, encoding="utf-8")
-            (threads_two / "status.phase1.json").write_text(
-                json.dumps(status(mode == "lua")), encoding="utf-8"
-            )
-            (threads_two / "verification.json").write_text("{}\n", encoding="utf-8")
+                    + "\n",
+                    encoding="utf-8",
+                )
             (watermark / "lifecycle.txt").write_text(
                 "initial_module=absent\nfinal_module=absent\n"
                 "initial_collector_pids=none\nfinal_collector_pids=none\n",
@@ -183,6 +205,8 @@ class XstateSmokeCheckerTests(unittest.TestCase):
             "fxsave64 NOD_XSTATE_OFF_BEFORE_FXSAVE",
             "fxsave64 NOD_XSTATE_OFF_AFTER_FXSAVE",
             "fxrstor64 NOD_XSTATE_OFF_ORIGINAL_FXSAVE",
+            "leaq -NOD_STACK_GUARD_BYTES(%rsp)",
+            "NOD_XSTATE_OFF_STACK_GUARD_MISMATCHES",
             "vextractf128 $1, %ymm15",
             "syscall",
         ):
@@ -200,8 +224,12 @@ class XstateSmokeCheckerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Fixture(Path(tmp), avx=True)
             proof = CHECKER.validate_evidence(fixture.root)
+            self.assertEqual(proof["schema"], "nodrop.xstate.sentinel/v2")
             self.assertEqual(proof["status"], "pass")
             self.assertEqual(proof["avx"], "supported")
+            self.assertEqual(
+                sum(case["records"] for case in proof["cases"].values()), 16
+            )
 
     def test_explicit_unsupported_avx_passes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -216,6 +244,41 @@ class XstateSmokeCheckerTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             text = text.replace("xmm_after=", "xmm_after=00", 1)
             path.write_text(text, encoding="utf-8")
+            with self.assertRaises(CHECKER.ValidationError):
+                CHECKER.validate_evidence(fixture.root)
+
+    def test_single_thread_original_stack_guard_corruption_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(Path(tmp))
+            path = fixture.root / "raw/watermark/threads-1/target.log"
+            text = path.read_text(encoding="utf-8")
+            text = text.replace(
+                "stack_guard_mismatches=0",
+                "stack_guard_mismatches=1",
+                1,
+            )
+            path.write_text(text, encoding="utf-8")
+            with self.assertRaises(CHECKER.ValidationError):
+                CHECKER.validate_evidence(fixture.root)
+
+    def test_bad_dmesg_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(Path(tmp))
+            path = fixture.root / "raw/watermark/dmesg.delta.log"
+            path.write_text(
+                "nodrop_bpf: WARNING: original stack corruption\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(CHECKER.ValidationError):
+                CHECKER.validate_evidence(fixture.root)
+
+    def test_watermark_proof_with_drop_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Fixture(Path(tmp))
+            path = fixture.root / "raw/watermark/threads-1/verification.json"
+            proof = json.loads(path.read_text(encoding="utf-8"))
+            proof["conservation"]["drops"] = 1
+            path.write_text(json.dumps(proof) + "\n", encoding="utf-8")
             with self.assertRaises(CHECKER.ValidationError):
                 CHECKER.validate_evidence(fixture.root)
 

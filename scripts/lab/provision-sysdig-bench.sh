@@ -17,11 +17,34 @@ SYSDIG_DRIVER_PATCH_UPSTREAM_COMMIT="eb2c1a3146edd68cac9df7939196594b6c4abb5e"
 SYSDIG_DRIVER_PATCH_TARGET="driver/ppm_events_public.h"
 SYSDIG_DRIVER_PATCH_PREIMAGE_SHA256="9a01a449ef5b4f606093fd46ce4ac1ebc9ce8c787c97da2a90fe56639a9fadb1"
 SYSDIG_DRIVER_PATCH_RESULT_SHA256="c8ea4f395af2fd43e993c4c50ccb0f5da289e8d68f7d8e2b1addc6f8bf4c60fe"
-MANIFEST_SCHEMA="nodrop.benchmark.sysdig-provision/v1"
+MANIFEST_SCHEMA="nodrop.benchmark.sysdig-provision/v2"
+NODROP_BUILD_INPUTS_SCHEMA="nodrop.benchmark.nodrop-build-inputs/v1"
+NODROP_BUILD_INPUTS_ARCHITECTURE="x86_64"
+MUSL_VERSION="1.2.3"
+MUSL_ARCHIVE_NAME="musl-${MUSL_VERSION}.tar.gz"
+MUSL_ARCHIVE_URL="https://musl.libc.org/releases/${MUSL_ARCHIVE_NAME}"
+MUSL_ARCHIVE_SHA256="7d5b0b6062521e4627e099e4c9dc8248d32a30285e959b7eecaa780cf8cfd4a4"
+MUSL_ARCHIVE_BYTES="1058642"
+MUSL_BUNDLE_PATH="inputs/${MUSL_ARCHIVE_NAME}"
+LUA_VERSION="5.4.6"
+LUA_ARCHIVE_NAME="lua-${LUA_VERSION}.tar.gz"
+LUA_ARCHIVE_URL="https://www.lua.org/ftp/${LUA_ARCHIVE_NAME}"
+LUA_ARCHIVE_SHA256="7d5ea1b9cb6aa0b59ca3dde1c6adcb57ef83a1ba8e5432c0ecd06bf439b3ad88"
+LUA_ARCHIVE_BYTES="363329"
+LUA_BUNDLE_PATH="inputs/${LUA_ARCHIVE_NAME}"
+GETMUSL_RECIPE_RELATIVE_PATH="scripts/getmusl.sh"
+GETLUA_RECIPE_RELATIVE_PATH="scripts/getlua.sh"
+MATERIALIZER_RELATIVE_PATH="scripts/lab/install-nodrop-build-deps.py"
+NETWORK_RETRY_ATTEMPTS="3"
+NETWORK_RETRY_BACKOFF_SEC="2"
 BUILD_WORKDIR=""
 BUILD_OUTPUT_STAGE=""
+BUILD_NETWORK_LOG_DIR=""
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SYSDIG_DRIVER_PATCH_PATH="${ROOT_DIR}/${SYSDIG_DRIVER_PATCH_RELATIVE_PATH}"
+GETMUSL_RECIPE_PATH="${ROOT_DIR}/${GETMUSL_RECIPE_RELATIVE_PATH}"
+GETLUA_RECIPE_PATH="${ROOT_DIR}/${GETLUA_RECIPE_RELATIVE_PATH}"
+MATERIALIZER_PATH="${ROOT_DIR}/${MATERIALIZER_RELATIVE_PATH}"
 
 cleanup()
 {
@@ -30,6 +53,10 @@ cleanup()
 	fi
 	if [[ -n "${BUILD_OUTPUT_STAGE}" && -d "${BUILD_OUTPUT_STAGE}" ]]; then
 		rm -rf -- "${BUILD_OUTPUT_STAGE}"
+	fi
+	if [[ -n "${BUILD_NETWORK_LOG_DIR}" && -d "${BUILD_NETWORK_LOG_DIR}" ]]; then
+		printf 'sysdig benchmark provision: retained failed network attempt logs: %s\n' \
+			"${BUILD_NETWORK_LOG_DIR}" >&2
 	fi
 }
 trap cleanup EXIT
@@ -65,18 +92,162 @@ require_positive_integer()
 	[[ "${value}" =~ ^[1-9][0-9]*$ ]] || die "${label} must be a positive integer"
 }
 
+require_regular_recipe()
+{
+	local label="$1"
+	local path="$2"
+
+	[[ -f "${path}" && ! -L "${path}" ]] || \
+		die "missing regular ${label} recipe: ${path}"
+}
+
+is_retryable_network_failure()
+{
+	local log_path="$1"
+
+	grep -Eiq -- \
+		'curl:[[:space:]]*\((5|6|7|18|28|35|52|55|56|92)\)|status_code[=:][[:space:]]*(5|6|7|18|28|35|52|55|56|92)([^0-9]|$)|status:[[:space:]]*\[(5|6|7|18|28|35|52|55|56|92)(;|\])|SSL connect error|Could not resolve (host|proxy)|Failed to connect|Connection (reset by peer|timed out|refused)|Operation timed out|Timeout was reached|Recv failure|Send failure|Failure when receiving data from the peer|OpenSSL SSL_connect|GnuTLS recv error|RPC failed; (curl|HTTP)|early EOF|remote end hung up unexpectedly|HTTP/2 stream .* was not closed cleanly|The requested URL returned error: (408|425|429|5[0-9][0-9])|HTTP/[0-9.]+ (408|425|429|5[0-9][0-9])' \
+		"${log_path}"
+}
+
+run_network_retry()
+{
+	local label="$1"
+	local log_dir="$2"
+	shift 2
+	local attempt command_rc tee_rc log_path
+	local -a pipeline_status
+
+	[[ "${label}" =~ ^[a-z0-9-]+$ ]] || die "invalid network retry label: ${label}"
+	[[ -d "${log_dir}" && ! -L "${log_dir}" ]] || \
+		die "network retry log directory is not a real directory: ${log_dir}"
+	(($# > 0)) || die "network retry command is empty"
+	for ((attempt = 1; attempt <= NETWORK_RETRY_ATTEMPTS; attempt++)); do
+		log_path="${log_dir}/${label}.attempt-${attempt}.log"
+		[[ ! -e "${log_path}" ]] || \
+			die "network retry log already exists: ${log_path}"
+		if {
+			printf 'provision-network-step=%s attempt=%d/%d command=' \
+				"${label}" "${attempt}" "${NETWORK_RETRY_ATTEMPTS}"
+			printf '%q ' "$@"
+			printf '\n'
+			"$@"
+		} 2>&1 | tee -- "${log_path}"; then
+			pipeline_status=("${PIPESTATUS[@]}")
+		else
+			pipeline_status=("${PIPESTATUS[@]}")
+		fi
+		command_rc="${pipeline_status[0]}"
+		tee_rc="${pipeline_status[1]}"
+		if ((tee_rc != 0)); then
+			printf 'provision-network-step=%s attempt=%d/%d log-write-failed rc=%d\n' \
+				"${label}" "${attempt}" "${NETWORK_RETRY_ATTEMPTS}" \
+				"${tee_rc}" >&2
+			return "${tee_rc}"
+		fi
+		if ((command_rc == 0)); then
+			printf 'provision-network-step=%s attempt=%d/%d result=success\n' \
+				"${label}" "${attempt}" "${NETWORK_RETRY_ATTEMPTS}" | \
+				tee -a -- "${log_path}" >&2
+			return 0
+		fi
+		printf 'provision-network-step=%s attempt=%d/%d result=failed rc=%d\n' \
+			"${label}" "${attempt}" "${NETWORK_RETRY_ATTEMPTS}" \
+			"${command_rc}" | tee -a -- "${log_path}" >&2
+		if ! is_retryable_network_failure "${log_path}"; then
+			printf 'provision-network-step=%s attempt=%d/%d retry=no reason=non-network\n' \
+				"${label}" "${attempt}" "${NETWORK_RETRY_ATTEMPTS}" | \
+				tee -a -- "${log_path}" >&2
+			return "${command_rc}"
+		fi
+		if ((attempt == NETWORK_RETRY_ATTEMPTS)); then
+			printf 'provision-network-step=%s attempt=%d/%d retry=no reason=exhausted\n' \
+				"${label}" "${attempt}" "${NETWORK_RETRY_ATTEMPTS}" | \
+				tee -a -- "${log_path}" >&2
+			return "${command_rc}"
+		fi
+		printf 'provision-network-step=%s attempt=%d/%d retry=yes backoff_sec=%d\n' \
+			"${label}" "${attempt}" "${NETWORK_RETRY_ATTEMPTS}" \
+			"${NETWORK_RETRY_BACKOFF_SEC}" | tee -a -- "${log_path}" >&2
+		sleep "${NETWORK_RETRY_BACKOFF_SEC}"
+	done
+	die "network retry loop ended unexpectedly: ${label}"
+}
+
+clone_sysdig_source()
+{
+	local destination="$1"
+
+	[[ -n "${BUILD_WORKDIR}" && "${destination}" == "${BUILD_WORKDIR}/"* ]] || \
+		die "refusing to replace Git destination outside the provision workdir"
+	if [[ -e "${destination}" || -L "${destination}" ]]; then
+		rm -rf -- "${destination}" || return 1
+	fi
+	[[ ! -e "${destination}" && ! -L "${destination}" ]] || return 1
+	git clone --quiet --depth 1 --branch "${SYSDIG_VERSION}" \
+		"${SYSDIG_REPOSITORY}" "${destination}"
+}
+
+download_archive_once()
+{
+	local url="$1"
+	local output="$2"
+
+	[[ -n "${BUILD_WORKDIR}" && "${output}" == "${BUILD_WORKDIR}/"* ]] || \
+		die "refusing to replace an archive outside the provision workdir"
+	rm -f -- "${output}" || return 1
+	[[ ! -e "${output}" && ! -L "${output}" ]] || return 1
+	curl --disable --fail --location --proto '=https' --proto-redir '=https' \
+		--tlsv1.2 --silent --show-error \
+		--connect-timeout 20 --max-time 180 \
+		--output "${output}" "${url}"
+}
+
+download_pinned_archive()
+{
+	local label="$1"
+	local url="$2"
+	local output="$3"
+	local expected_sha256="$4"
+	local expected_bytes="$5"
+	local actual_sha256 actual_bytes
+
+	[[ ! -e "${output}" ]] || die "${label} archive output already exists: ${output}"
+	[[ -n "${BUILD_NETWORK_LOG_DIR}" && -d "${BUILD_NETWORK_LOG_DIR}" ]] || \
+		die "network attempt log directory is unavailable for ${label}"
+	run_network_retry "${label,,}-archive" "${BUILD_NETWORK_LOG_DIR}" \
+		download_archive_once "${url}" "${output}"
+	[[ -f "${output}" && ! -L "${output}" ]] || \
+		die "downloaded ${label} archive is not a regular file"
+	actual_sha256="$(sha256_file "${output}")"
+	actual_bytes="$(stat -c '%s' -- "${output}")"
+	[[ "${actual_sha256}" == "${expected_sha256}" ]] || \
+		die "downloaded ${label} archive digest mismatch"
+	[[ "${actual_bytes}" == "${expected_bytes}" ]] || \
+		die "downloaded ${label} archive size mismatch"
+}
+
 verify_bundle()
 {
 	local bundle="$1"
 	local manifest="${bundle}/manifest.json"
+	local getmusl_sha256 getlua_sha256 materializer_sha256
 
 	require_command python3
 	require_command sha256sum
 	require_command modinfo
+	[[ "$(uname -m)" == "${NODROP_BUILD_INPUTS_ARCHITECTURE}" ]] || \
+		die "Sysdig provision is supported only on ${NODROP_BUILD_INPUTS_ARCHITECTURE}"
 	[[ -f "${SYSDIG_DRIVER_PATCH_PATH}" && ! -L "${SYSDIG_DRIVER_PATCH_PATH}" ]] || \
 		die "missing regular Sysdig driver compatibility patch: ${SYSDIG_DRIVER_PATCH_PATH}"
 	[[ "$(sha256_file "${SYSDIG_DRIVER_PATCH_PATH}")" == "${SYSDIG_DRIVER_PATCH_SHA256}" ]] || \
 		die "Sysdig driver compatibility patch digest mismatch"
+	require_regular_recipe "musl bootstrap" "${GETMUSL_RECIPE_PATH}"
+	require_regular_recipe "Lua bootstrap" "${GETLUA_RECIPE_PATH}"
+	require_regular_recipe "offline build dependency materializer" "${MATERIALIZER_PATH}"
+	getmusl_sha256="$(sha256_file "${GETMUSL_RECIPE_PATH}")"
+	getlua_sha256="$(sha256_file "${GETLUA_RECIPE_PATH}")"
+	materializer_sha256="$(sha256_file "${MATERIALIZER_PATH}")"
 	[[ -d "${bundle}" && ! -L "${bundle}" ]] || die "bundle is not a real directory: ${bundle}"
 	[[ -f "${manifest}" && ! -L "${manifest}" ]] || die "missing regular manifest: ${manifest}"
 	python3 - "${bundle}" "${manifest}" "${MANIFEST_SCHEMA}" \
@@ -93,7 +264,18 @@ verify_bundle()
 		"${SYSDIG_DRIVER_PATCH_UPSTREAM_COMMIT}" \
 		"${SYSDIG_DRIVER_PATCH_TARGET}" \
 		"${SYSDIG_DRIVER_PATCH_PREIMAGE_SHA256}" \
-		"${SYSDIG_DRIVER_PATCH_RESULT_SHA256}" <<'PY'
+		"${SYSDIG_DRIVER_PATCH_RESULT_SHA256}" \
+		"${NODROP_BUILD_INPUTS_SCHEMA}" \
+		"${NODROP_BUILD_INPUTS_ARCHITECTURE}" \
+		"${MUSL_BUNDLE_PATH}" "${MUSL_VERSION}" \
+		"${MUSL_ARCHIVE_URL}" "${MUSL_ARCHIVE_SHA256}" \
+		"${MUSL_ARCHIVE_BYTES}" \
+		"${LUA_BUNDLE_PATH}" "${LUA_VERSION}" \
+		"${LUA_ARCHIVE_URL}" "${LUA_ARCHIVE_SHA256}" \
+		"${LUA_ARCHIVE_BYTES}" \
+		"${GETMUSL_RECIPE_RELATIVE_PATH}" "${getmusl_sha256}" \
+		"${GETLUA_RECIPE_RELATIVE_PATH}" "${getlua_sha256}" \
+		"${MATERIALIZER_RELATIVE_PATH}" "${materializer_sha256}" <<'PY'
 import hashlib
 import json
 import os
@@ -122,16 +304,49 @@ import sys
     driver_patch_target,
     driver_patch_preimage_sha256,
     driver_patch_result_sha256,
+    build_inputs_schema,
+    build_inputs_architecture,
+    musl_path,
+    musl_version,
+    musl_url,
+    musl_sha256,
+    musl_bytes,
+    lua_path,
+    lua_version,
+    lua_url,
+    lua_sha256,
+    lua_bytes,
+    getmusl_path,
+    getmusl_sha256,
+    getlua_path,
+    getlua_sha256,
+    materializer_path,
+    materializer_sha256,
 ) = sys.argv[1:]
+musl_bytes = int(musl_bytes)
+lua_bytes = int(lua_bytes)
 bundle = Path(bundle_path).resolve(strict=True)
 manifest_file = Path(manifest_path)
-names = sorted(
-    str(child.relative_to(bundle))
-    for child in bundle.rglob("*")
-    if child.is_file() or child.is_symlink()
-)
-expected_names = [
+files = []
+directories = []
+for child in bundle.rglob("*"):
+    relative = str(child.relative_to(bundle))
+    if child.is_symlink():
+        raise SystemExit(f"Sysdig provision bundle contains a symlink: {relative}")
+    if child.is_dir():
+        directories.append(relative)
+    elif child.is_file():
+        files.append(relative)
+    else:
+        raise SystemExit(
+            f"Sysdig provision bundle contains a non-regular entry: {relative}"
+        )
+files.sort()
+directories.sort()
+expected_files = [
+    lua_path,
     "manifest.json",
+    musl_path,
     "scap.ko",
     "sysdig",
     "workloads/nginx",
@@ -140,8 +355,13 @@ expected_names = [
     "workloads/redis-server",
     "workloads/wrk",
 ]
-if names != expected_names:
-    raise SystemExit(f"unexpected Sysdig provision bundle contents: {names}")
+expected_files.sort()
+expected_directories = ["inputs", "workloads", "workloads/nginx-html"]
+if files != expected_files or directories != expected_directories:
+    raise SystemExit(
+        "unexpected Sysdig provision bundle contents: "
+        f"files={files} directories={directories}"
+    )
 try:
     manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
 except (OSError, json.JSONDecodeError) as exc:
@@ -163,7 +383,7 @@ if manifest.get("kernel_release") != kernel:
 expected_manifest_fields = {
     "schema", "version", "source_repository", "source_commit",
     "modern_bpf_enabled", "kernel_release", "binary", "kmod", "inputs",
-    "workloads", "dependencies", "source_dependencies",
+    "workloads", "dependencies", "source_dependencies", "nodrop_build_inputs",
 }
 if set(manifest) != expected_manifest_fields:
     raise SystemExit("unexpected Sysdig provision manifest field set")
@@ -189,6 +409,52 @@ expected_source_dependencies = {
 }
 if manifest.get("source_dependencies") != expected_source_dependencies:
     raise SystemExit("Sysdig provision source dependency identity is not pinned")
+expected_build_inputs = {
+    "schema": build_inputs_schema,
+    "architecture": build_inputs_architecture,
+    "archives": {
+        "musl": {
+            "path": musl_path,
+            "version": musl_version,
+            "url": musl_url,
+            "sha256": musl_sha256,
+            "bytes": musl_bytes,
+        },
+        "lua": {
+            "path": lua_path,
+            "version": lua_version,
+            "url": lua_url,
+            "sha256": lua_sha256,
+            "bytes": lua_bytes,
+        },
+    },
+    "recipes": {
+        "getmusl": {"path": getmusl_path, "sha256": getmusl_sha256},
+        "getlua": {"path": getlua_path, "sha256": getlua_sha256},
+        "materializer": {
+            "path": materializer_path,
+            "sha256": materializer_sha256,
+        },
+    },
+}
+if manifest.get("nodrop_build_inputs") != expected_build_inputs:
+    raise SystemExit("NoDrop offline build input identity is not pinned")
+for label, expected in expected_build_inputs["archives"].items():
+    relative = Path(expected["path"])
+    if relative.is_absolute() or any(part in ("", ".", "..") for part in relative.parts):
+        raise SystemExit(f"NoDrop {label} archive path is unsafe")
+    archive = (bundle / relative).resolve(strict=True)
+    try:
+        archive.relative_to(bundle)
+    except ValueError as exc:
+        raise SystemExit(f"NoDrop {label} archive escapes the bundle") from exc
+    metadata = archive.stat()
+    if not archive.is_file() or archive.is_symlink():
+        raise SystemExit(f"NoDrop {label} archive is not a regular file")
+    if metadata.st_size != expected["bytes"] or metadata.st_size <= 0:
+        raise SystemExit(f"NoDrop {label} archive size mismatch")
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != expected["sha256"]:
+        raise SystemExit(f"NoDrop {label} archive digest mismatch")
 expected_inputs = {
     "nginx_archive": (
         "benchmark/nginx/nginx-1.21.1.tar.gz",
@@ -367,6 +633,8 @@ if (
         "Sysdig kernel module vermagic is not valid for the active Guest"
     )
 PY
+	python3 "${MATERIALIZER_PATH}" verify \
+		--bundle "${bundle}" --manifest "${manifest}"
 }
 
 build_bundle()
@@ -376,6 +644,7 @@ build_bundle()
 	local workdir source build_dir sysdig_bin kmod_file kernel_release stage
 	local driver_source_root driver_source_parent driver_header driver_build_header
 	local nginx_source nginx_data_source wrk_source redis_source
+	local musl_archive lua_archive network_log_dir network_evidence_dir
 
 	require_positive_integer jobs "${jobs}"
 	if command -v apt-get >/dev/null 2>&1; then
@@ -385,13 +654,18 @@ build_bundle()
 			libpcre3-dev libssl-dev libtool linux-headers-"$(uname -r)" perl \
 			patch pkg-config unzip xz-utils zlib1g-dev
 	fi
-	for command in cmake git install ldd make modinfo patch python3 sha256sum stat tar unzip; do
+	for command in cmake curl git grep install ldd make modinfo patch python3 sha256sum sleep stat tar tee unzip; do
 		require_command "${command}"
 	done
+	[[ "$(uname -m)" == "${NODROP_BUILD_INPUTS_ARCHITECTURE}" ]] || \
+		die "Sysdig provision is supported only on ${NODROP_BUILD_INPUTS_ARCHITECTURE}"
 	[[ -f "${SYSDIG_DRIVER_PATCH_PATH}" && ! -L "${SYSDIG_DRIVER_PATCH_PATH}" ]] || \
 		die "missing regular Sysdig driver compatibility patch: ${SYSDIG_DRIVER_PATCH_PATH}"
 	[[ "$(sha256_file "${SYSDIG_DRIVER_PATCH_PATH}")" == "${SYSDIG_DRIVER_PATCH_SHA256}" ]] || \
 		die "Sysdig driver compatibility patch digest mismatch"
+	require_regular_recipe "musl bootstrap" "${GETMUSL_RECIPE_PATH}"
+	require_regular_recipe "Lua bootstrap" "${GETLUA_RECIPE_PATH}"
+	require_regular_recipe "offline build dependency materializer" "${MATERIALIZER_PATH}"
 	[[ ! -e "${output}" ]] || die "output already exists: ${output}"
 	for archive in \
 		"${ROOT_DIR}/benchmark/nginx/nginx-1.21.1.tar.gz" \
@@ -405,18 +679,36 @@ build_bundle()
 	BUILD_WORKDIR="${workdir}"
 	source="${workdir}/sysdig"
 	build_dir="${workdir}/build"
+	musl_archive="${workdir}/${MUSL_ARCHIVE_NAME}"
+	lua_archive="${workdir}/${LUA_ARCHIVE_NAME}"
 	kernel_release="$(uname -r)"
 	stage="$(dirname "${output}")/.$(basename "${output}").pending-$$"
+	network_log_dir="$(dirname "${output}")/.$(basename "${output}").network-attempts-$$"
+	network_evidence_dir="${output}.network-attempts"
 	[[ ! -e "${stage}" ]] || die "output staging path already exists: ${stage}"
-	mkdir -p -- "${stage}/workloads/nginx-html"
+	[[ ! -e "${network_log_dir}" ]] || \
+		die "network attempt log path already exists: ${network_log_dir}"
+	[[ ! -e "${network_evidence_dir}" && ! -L "${network_evidence_dir}" ]] || \
+		die "network attempt evidence path already exists: ${network_evidence_dir}"
+	mkdir -p -- "${stage}/inputs" "${stage}/workloads/nginx-html"
+	mkdir -p -- "${network_log_dir}"
 	BUILD_OUTPUT_STAGE="${stage}"
+	BUILD_NETWORK_LOG_DIR="${network_log_dir}"
 
-	git clone --quiet --depth 1 --branch "${SYSDIG_VERSION}" \
-		"${SYSDIG_REPOSITORY}" "${source}"
+	download_pinned_archive "musl" "${MUSL_ARCHIVE_URL}" \
+		"${musl_archive}" "${MUSL_ARCHIVE_SHA256}" "${MUSL_ARCHIVE_BYTES}"
+	download_pinned_archive "Lua" "${LUA_ARCHIVE_URL}" \
+		"${lua_archive}" "${LUA_ARCHIVE_SHA256}" "${LUA_ARCHIVE_BYTES}"
+	install -m 0644 -- "${musl_archive}" "${stage}/${MUSL_BUNDLE_PATH}"
+	install -m 0644 -- "${lua_archive}" "${stage}/${LUA_BUNDLE_PATH}"
+
+	run_network_retry "git-clone" "${network_log_dir}" \
+		clone_sysdig_source "${source}"
 	[[ "$(git -C "${source}" rev-parse HEAD)" == "${SYSDIG_COMMIT}" ]] || \
 		die "tag ${SYSDIG_VERSION} did not resolve to ${SYSDIG_COMMIT}"
 
-	cmake -Wno-dev -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+	run_network_retry "cmake-configure" "${network_log_dir}" \
+		cmake -Wno-dev -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
 		-S "${source}" -B "${build_dir}" \
 		-DCMAKE_BUILD_TYPE=Release \
 		-DSYSDIG_VERSION="${SYSDIG_VERSION}" \
@@ -440,13 +732,15 @@ build_bundle()
 		< "${SYSDIG_DRIVER_PATCH_PATH}"
 	[[ "$(sha256_file "${driver_header}")" == "${SYSDIG_DRIVER_PATCH_RESULT_SHA256}" ]] || \
 		die "Sysdig driver compatibility patch result mismatch"
-	cmake -S "${source}" -B "${build_dir}"
+	run_network_retry "cmake-reconfigure" "${network_log_dir}" \
+		cmake -S "${source}" -B "${build_dir}"
 	driver_build_header="${build_dir}/driver/src/ppm_events_public.h"
 	[[ -f "${driver_build_header}" && ! -L "${driver_build_header}" ]] || \
 		die "configured Sysdig driver header is missing: ${driver_build_header}"
 	[[ "$(sha256_file "${driver_build_header}")" == "${SYSDIG_DRIVER_PATCH_RESULT_SHA256}" ]] || \
 		die "configured Sysdig driver header did not include the compatibility patch"
-	cmake --build "${build_dir}" --target sysdig driver -j"${jobs}"
+	run_network_retry "cmake-build" "${network_log_dir}" \
+		cmake --build "${build_dir}" --target sysdig driver -j"${jobs}"
 	[[ "$(sha256_file "${driver_build_header}")" == "${SYSDIG_DRIVER_PATCH_RESULT_SHA256}" ]] || \
 		die "built Sysdig driver header drifted from the patched source"
 
@@ -513,7 +807,18 @@ build_bundle()
 		"${SYSDIG_DRIVER_PATCH_UPSTREAM_COMMIT}" \
 		"${SYSDIG_DRIVER_PATCH_TARGET}" \
 		"${SYSDIG_DRIVER_PATCH_PREIMAGE_SHA256}" \
-		"${SYSDIG_DRIVER_PATCH_RESULT_SHA256}" <<'PY'
+		"${SYSDIG_DRIVER_PATCH_RESULT_SHA256}" \
+		"${NODROP_BUILD_INPUTS_SCHEMA}" \
+		"${NODROP_BUILD_INPUTS_ARCHITECTURE}" \
+		"${MUSL_BUNDLE_PATH}" "${MUSL_VERSION}" \
+		"${MUSL_ARCHIVE_URL}" "${MUSL_ARCHIVE_SHA256}" \
+		"${MUSL_ARCHIVE_BYTES}" \
+		"${LUA_BUNDLE_PATH}" "${LUA_VERSION}" \
+		"${LUA_ARCHIVE_URL}" "${LUA_ARCHIVE_SHA256}" \
+		"${LUA_ARCHIVE_BYTES}" \
+		"${GETMUSL_RECIPE_RELATIVE_PATH}" \
+		"${GETLUA_RECIPE_RELATIVE_PATH}" \
+		"${MATERIALIZER_RELATIVE_PATH}" <<'PY'
 import hashlib
 import json
 import os
@@ -542,7 +847,24 @@ import sys
     driver_patch_target,
     driver_patch_preimage_sha256,
     driver_patch_result_sha256,
+    build_inputs_schema,
+    build_inputs_architecture,
+    musl_path,
+    musl_version,
+    musl_url,
+    musl_sha256,
+    musl_bytes,
+    lua_path,
+    lua_version,
+    lua_url,
+    lua_sha256,
+    lua_bytes,
+    getmusl_path,
+    getlua_path,
+    materializer_path,
 ) = sys.argv[1:]
+musl_bytes = int(musl_bytes)
+lua_bytes = int(lua_bytes)
 path = Path(output)
 bundle = Path(bundle_text)
 root = Path(root_text)
@@ -578,6 +900,31 @@ def input_archive(relative, expected_sha):
         "path": relative,
         "sha256": digest,
         "bytes": candidate.stat().st_size,
+    }
+
+def pinned_build_archive(relative, version, url, expected_sha, expected_bytes):
+    candidate = bundle / relative
+    if not candidate.is_file() or candidate.is_symlink():
+        raise SystemExit(f"NoDrop build archive is not a regular file: {relative}")
+    digest = sha256_file(candidate)
+    size = candidate.stat().st_size
+    if digest != expected_sha or size != expected_bytes:
+        raise SystemExit(f"NoDrop build archive identity mismatch: {relative}")
+    return {
+        "path": relative,
+        "version": version,
+        "url": url,
+        "sha256": digest,
+        "bytes": size,
+    }
+
+def recipe(relative):
+    candidate = root / relative
+    if not candidate.is_file() or candidate.is_symlink():
+        raise SystemExit(f"NoDrop build recipe is not a regular file: {relative}")
+    return {
+        "path": relative,
+        "sha256": sha256_file(candidate),
     }
 
 def command_version(command):
@@ -633,6 +980,31 @@ temporary.write_text(
                     ),
                 },
             },
+            "nodrop_build_inputs": {
+                "schema": build_inputs_schema,
+                "architecture": build_inputs_architecture,
+                "archives": {
+                    "musl": pinned_build_archive(
+                        musl_path,
+                        musl_version,
+                        musl_url,
+                        musl_sha256,
+                        musl_bytes,
+                    ),
+                    "lua": pinned_build_archive(
+                        lua_path,
+                        lua_version,
+                        lua_url,
+                        lua_sha256,
+                        lua_bytes,
+                    ),
+                },
+                "recipes": {
+                    "getmusl": recipe(getmusl_path),
+                    "getlua": recipe(getlua_path),
+                    "materializer": recipe(materializer_path),
+                },
+            },
             "inputs": {
                 "nginx_archive": input_archive(
                     "benchmark/nginx/nginx-1.21.1.tar.gz",
@@ -675,7 +1047,9 @@ temporary.write_text(
 os.replace(temporary, path)
 PY
 	verify_bundle "${stage}"
-	mv -- "${stage}" "${output}"
+	mv -T -- "${network_log_dir}" "${network_evidence_dir}"
+	BUILD_NETWORK_LOG_DIR=""
+	mv -T -- "${stage}" "${output}"
 	BUILD_OUTPUT_STAGE=""
 	rm -rf -- "${workdir}"
 	BUILD_WORKDIR=""

@@ -42,7 +42,7 @@ BENCH_WRITE_ACCEPTED_BASELINE="${BENCH_WRITE_ACCEPTED_BASELINE:-}"
 BENCH_GOVERNOR="${BENCH_GOVERNOR:-performance}"
 SYSDIG_VERSION="${SYSDIG_VERSION:-0.41.4}"
 SYSDIG_COMMIT="${SYSDIG_COMMIT:-7f09646f010f257f3854bc7a6cfbf432c85897d3}"
-SYSDIG_BENCH_ARTIFACT_DIR="${SYSDIG_BENCH_ARTIFACT_DIR:-${LAB_ROOT}/artifacts/nodrop_bpf/sysdig/${SYSDIG_VERSION}-${SYSDIG_COMMIT}/${VM}}"
+SYSDIG_BENCH_ARTIFACT_DIR="${SYSDIG_BENCH_ARTIFACT_DIR:-${LAB_ROOT}/artifacts/nodrop_bpf/sysdig/${SYSDIG_VERSION}-${SYSDIG_COMMIT}/provision-v2/${VM}}"
 SYSDIG_BENCH_MIN_FREE_GB="${SYSDIG_BENCH_MIN_FREE_GB:-14}"
 SYSDIG_BENCH_SMOKE_MODES="${SYSDIG_BENCH_SMOKE_MODES:-}"
 SYSDIG_BENCH_SMOKE_WORKLOADS="${SYSDIG_BENCH_SMOKE_WORKLOADS:-}"
@@ -121,8 +121,10 @@ source_snapshot_sha256=""
 guest_source_snapshot_sha256=""
 source_provenance_sha256=""
 baseline_input_host=""
+baseline_input_is_catalog=0
 baseline_output_host=""
 baseline_catalog_host=""
+lua_accepted_run_catalog_host=""
 guest_baseline_input=""
 guest_baseline_output=""
 baseline_stage_host=""
@@ -131,6 +133,11 @@ baseline_existing_target=""
 baseline_promotion_attempted=0
 baseline_promoted_by_run=0
 baseline_stage_owned_by_run=0
+accepted_run_stage_host=""
+accepted_run_promote_target=""
+accepted_run_promotion_attempted=0
+accepted_run_promoted_by_run=0
+accepted_run_stage_owned_by_run=0
 formal_acceptance_committed=0
 post_accept_housekeeping_in_progress=0
 post_accept_housekeeping_interrupted=0
@@ -184,7 +191,6 @@ sysdig_artifact_bundle_guest=""
 sysdig_artifact_manifest_host=""
 sysdig_artifacts_validated=0
 sysdig_publish_stage=""
-guest_dependency_cache=""
 guest_egress_remote_path=""
 guest_egress_installed=0
 guest_egress_handoff_verified=0
@@ -696,6 +702,10 @@ if [[ "${ACTION}" == "lua-bench" ]]; then
 		echo "formal lua benchmark cannot leave a failed VM running" >&2
 		exit 2
 	}
+	[[ "${SOURCE_DIRTY}" == "0" ]] || {
+		echo "formal lua benchmark requires a clean source worktree" >&2
+		exit 2
+	}
 fi
 
 if [[ "${ACTION}" == "sysdig-bench-formal" ]]; then
@@ -861,6 +871,18 @@ payload = {
         name: value["sha256"]
         for name, value in sorted(manifest["inputs"].items())
     },
+    "nodrop_build_input_sha256": {
+        name: value["sha256"]
+        for name, value in sorted(
+            manifest["nodrop_build_inputs"]["archives"].items()
+        )
+    },
+    "nodrop_build_recipe_sha256": {
+        name: value["sha256"]
+        for name, value in sorted(
+            manifest["nodrop_build_inputs"]["recipes"].items()
+        )
+    },
 }
 Path(output_path).write_text(
     json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
@@ -905,6 +927,7 @@ if [[ "${formal_benchmark}" == "1" ]]; then
 	fi
 	if [[ "${ACTION}" == "lua-bench" ]]; then
 		default_baseline="${LAB_ROOT}/baselines/nodrop_bpf/${VM}/lua-overhead"
+		lua_accepted_run_catalog_host="${default_baseline}/accepted-runs"
 		if [[ -n "${BENCH_ACCEPTED_BASELINE}" ]]; then
 			baseline_input_host="$(realpath -m "${BENCH_ACCEPTED_BASELINE}")"
 		fi
@@ -912,7 +935,9 @@ if [[ "${formal_benchmark}" == "1" ]]; then
 			baseline_output_host="$(realpath -m "${BENCH_WRITE_ACCEPTED_BASELINE}")"
 		elif [[ -z "${BENCH_ACCEPTED_BASELINE}" ]]; then
 			baseline_catalog_host="${default_baseline}"
-			if [[ -d "${baseline_catalog_host}" ]]; then
+			if [[ -d "${baseline_catalog_host}/series" || \
+			      ( -f "${baseline_catalog_host}/manifest.json" && \
+			        -f "${baseline_catalog_host}/summary.tsv" ) ]]; then
 				baseline_input_host="${baseline_catalog_host}"
 			fi
 		fi
@@ -924,6 +949,7 @@ if [[ "${formal_benchmark}" == "1" ]]; then
 				exit 1
 			}
 			if [[ -d "${baseline_input_host}/series" ]]; then
+				baseline_input_is_catalog=1
 				baseline_count=0
 				while IFS= read -r manifest; do
 					python3 "${ROOT_DIR}/scripts/lab/validate-benchmark-baseline.py" \
@@ -944,11 +970,7 @@ if [[ "${formal_benchmark}" == "1" ]]; then
 			echo "accepted baseline path already exists and will not be overwritten: ${baseline_output_host}" >&2
 			exit 1
 		fi
-		if [[ -n "${baseline_catalog_host}" ]]; then
-			baseline_disk_path="${baseline_catalog_host}/series"
-		elif [[ -n "${baseline_output_host}" ]]; then
-			baseline_disk_path="${baseline_output_host}"
-		fi
+		baseline_disk_path="${default_baseline}"
 	else
 		baseline_catalog_host="$(realpath -m \
 			"${LAB_ROOT}/baselines/nodrop_bpf/${VM}/sysdig-comparison")"
@@ -1131,6 +1153,11 @@ PY
 	if [[ "${formal_benchmark_suite}" == "sysdig-comparison" && \
 	      "${SOURCE_DIRTY}" != "0" ]]; then
 		echo "formal Sysdig benchmark source became dirty before snapshot creation" >&2
+		exit 1
+	fi
+	if [[ "${formal_benchmark_suite}" == "lua-overhead" && \
+	      "${SOURCE_DIRTY}" != "0" ]]; then
+		echo "formal Lua benchmark source became dirty before snapshot creation" >&2
 		exit 1
 	fi
 	source_provenance_sha256="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["state_sha256"])' "${SOURCE_PROVENANCE_BEFORE}")"
@@ -1695,6 +1722,13 @@ discard_pending_baseline()
 	fi
 	baseline_stage_host=""
 	baseline_stage_owned_by_run=0
+	if [[ "${accepted_run_stage_owned_by_run:-0}" == "1" &&
+	      -n "${accepted_run_stage_host:-}" &&
+	      -d "${accepted_run_stage_host}" ]]; then
+		rm -rf -- "${accepted_run_stage_host}"
+	fi
+	accepted_run_stage_host=""
+	accepted_run_stage_owned_by_run=0
 }
 
 stage_baseline_runner_evidence()
@@ -1777,22 +1811,45 @@ rollback_promoted_baseline()
 	local owned=0
 
 	[[ "${formal_acceptance_committed}" != "1" ]] || return 0
-	[[ -n "${baseline_promote_target}" ]] || return 0
-	if [[ "${baseline_promoted_by_run}" == "1" ]]; then
-		owned=1
-	elif [[ "${baseline_promotion_attempted}" == "1" &&
-	        -n "${baseline_stage_host}" && ! -e "${baseline_stage_host}" &&
-	        -f "${baseline_promote_target}/runner-attestation.json" &&
-	        -f "${RUNNER_ATTESTATION_JSON}" ]] && \
-	     cmp -s "${baseline_promote_target}/runner-attestation.json" \
-		"${RUNNER_ATTESTATION_JSON}"; then
-		owned=1
+	if [[ -n "${baseline_promote_target}" ]]; then
+		if [[ "${baseline_promoted_by_run}" == "1" ]]; then
+			owned=1
+		elif [[ "${baseline_promotion_attempted}" == "1" &&
+		        -n "${baseline_stage_host}" && ! -e "${baseline_stage_host}" &&
+		        -f "${baseline_promote_target}/runner-attestation.json" &&
+		        -f "${RUNNER_ATTESTATION_JSON}" ]] && \
+		     cmp -s "${baseline_promote_target}/runner-attestation.json" \
+			"${RUNNER_ATTESTATION_JSON}"; then
+			owned=1
+		fi
 	fi
 	if [[ "${owned}" == "1" ]]; then
 		printf 'rolling back baseline promoted by failed run: %s\n' \
 			"${baseline_promote_target}" >>"${LOG_DIR}/runner.log"
 		rm -rf -- "${baseline_promote_target}"
 		baseline_promoted_by_run=0
+	fi
+
+	owned=0
+	if [[ "${formal_acceptance_committed}" != "1" &&
+	      -n "${accepted_run_promote_target:-}" ]]; then
+		if [[ "${accepted_run_promoted_by_run:-0}" == "1" ]]; then
+			owned=1
+		elif [[ "${accepted_run_promotion_attempted:-0}" == "1" &&
+		        -n "${accepted_run_stage_host:-}" &&
+		        ! -e "${accepted_run_stage_host}" &&
+		        -f "${accepted_run_promote_target}/runner-attestation.json" &&
+		        -f "${RUNNER_ATTESTATION_JSON}" ]] && \
+		     cmp -s "${accepted_run_promote_target}/runner-attestation.json" \
+			"${RUNNER_ATTESTATION_JSON}"; then
+			owned=1
+		fi
+	fi
+	if [[ "${owned}" == "1" ]]; then
+		printf 'rolling back accepted Lua run promoted by failed run: %s\n' \
+			"${accepted_run_promote_target}" >>"${LOG_DIR}/runner.log"
+		rm -rf -- "${accepted_run_promote_target}"
+		accepted_run_promoted_by_run=0
 	fi
 }
 
@@ -2233,13 +2290,6 @@ PY
 			>"${LOG_DIR}/benchmark-environment-validation.log"
 fi
 
-if [[ "${ACTION}" == "sysdig-bench-formal" ]]; then
-	guest_dependency_cache="/tmp/nodrop-bpf-build-deps-${RUN_ID}"
-	run_bounded_ssh formal-dependency-preserve "${REMOTE_LONG_TIMEOUT_SEC}" \
-		"set -eu; test -f '${REMOTE_DIR}/monitor/musl.specs'; test -f '${REMOTE_DIR}/musl/lib/libc.a'; test -f '${REMOTE_DIR}/lua/lua.h'; test -f '${REMOTE_DIR}/lua/lapi.c'; rm -rf '${guest_dependency_cache}'; mkdir -p '${guest_dependency_cache}/monitor'; cp -a '${REMOTE_DIR}/musl' '${guest_dependency_cache}/musl'; cp -a '${REMOTE_DIR}/lua' '${guest_dependency_cache}/lua'; cp -a '${REMOTE_DIR}/monitor/musl.specs' '${guest_dependency_cache}/monitor/musl.specs'" \
-		>"${LOG_DIR}/guest-formal-dependency-preserve.log" 2>&1
-fi
-
 run_bounded_ssh remote-parent-create "${REMOTE_SHORT_TIMEOUT_SEC}" \
 	"mkdir -p '$(dirname "${REMOTE_DIR}")'"
 if [[ "${formal_benchmark}" == "1" ]]; then
@@ -2280,11 +2330,6 @@ PY
 	guest_source_incoming="${REMOTE_DIR}.incoming-${RUN_ID}"
 	run_bounded_ssh source-snapshot-install "${REMOTE_LONG_TIMEOUT_SEC}" \
 		"rm -rf '${guest_source_incoming}'; mkdir -p '${guest_source_incoming}'; tar -xf '${guest_source_archive}' -C '${guest_source_incoming}'; rm -rf '${REMOTE_DIR}'; mv '${guest_source_incoming}' '${REMOTE_DIR}'; rm -f '${guest_source_archive}'; printf '%s\n' '${source_snapshot_sha256}' > '${REMOTE_DIR}/.source-snapshot.sha256'"
-	if [[ "${ACTION}" == "sysdig-bench-formal" ]]; then
-		run_bounded_ssh formal-dependency-restore "${REMOTE_LONG_TIMEOUT_SEC}" \
-			"set -eu; test -d '${guest_dependency_cache}/musl'; test -d '${guest_dependency_cache}/lua'; test -f '${guest_dependency_cache}/monitor/musl.specs'; mkdir -p '${REMOTE_DIR}/monitor'; mv '${guest_dependency_cache}/musl' '${REMOTE_DIR}/musl'; mv '${guest_dependency_cache}/lua' '${REMOTE_DIR}/lua'; mv '${guest_dependency_cache}/monitor/musl.specs' '${REMOTE_DIR}/monitor/musl.specs'; rm -rf '${guest_dependency_cache}'" \
-			>"${LOG_DIR}/guest-formal-dependency-restore.log" 2>&1
-	fi
 else
 	run_bounded_ssh remote-source-create "${REMOTE_SHORT_TIMEOUT_SEC}" \
 		"mkdir -p '${REMOTE_DIR}'"
@@ -2297,11 +2342,8 @@ else
 fi
 run_bounded_ssh remote-result-create "${REMOTE_SHORT_TIMEOUT_SEC}" \
 	"mkdir -p '${REMOTE_DIR}/lab-results/${RUN_ID}'"
-if [[ "${ACTION}" == "sysdig-bench-formal" ]]; then
-	run_bounded_ssh formal-dependency-check "${REMOTE_SHORT_TIMEOUT_SEC}" \
-		"cd '${REMOTE_DIR}' && test -f monitor/musl.specs && test -f musl/lib/libc.a && test -f lua/lua.h && test -f lua/lapi.c" \
-		>"${LOG_DIR}/guest-bootstrap.log" 2>&1
-else
+if [[ "${ACTION}" != "sysdig-bench-smoke" && \
+      "${ACTION}" != "sysdig-bench-formal" ]]; then
 	run_bounded_ssh bootstrap-musl "${REMOTE_LONG_TIMEOUT_SEC}" \
 		"cd '${REMOTE_DIR}' && if test ! -f monitor/musl.specs || test ! -f musl/lib/libc.a; then bash scripts/getmusl.sh '${REMOTE_DIR}'; fi" \
 		>"${LOG_DIR}/guest-bootstrap.log" 2>&1
@@ -2369,16 +2411,45 @@ PY
 	guest_egress_installed=1
 	echo "guest_egress_isolation=active" >>"${LOG_DIR}/runner.log"
 fi
+guest_build_dependency_evidence=""
+if [[ "${ACTION}" == "sysdig-bench-smoke" || \
+      "${ACTION}" == "sysdig-bench-formal" ]]; then
+	build_dependency_evidence_class="smoke"
+	build_dependency_source_sha256="$(printf '0%.0s' {1..64})"
+	if [[ "${ACTION}" == "sysdig-bench-formal" ]]; then
+		build_dependency_evidence_class="formal"
+		build_dependency_source_sha256="${source_snapshot_sha256}"
+	fi
+	guest_build_dependency_evidence="${remote_result}/build-dependency-materialization.json"
+	run_bounded_ssh build-dependency-target-reset "${REMOTE_SHORT_TIMEOUT_SEC}" \
+		"set -eu; cd '${REMOTE_DIR}'; test -d monitor && test ! -L monitor; for path in musl lua; do test ! -L \"\${path}\"; test ! -e \"\${path}\" || test -d \"\${path}\"; done; test ! -L monitor/musl.specs; test ! -e monitor/musl.specs || test -f monitor/musl.specs; rm -rf -- musl lua; rm -f -- monitor/musl.specs"
+	run_bounded_ssh build-dependency-install "${REMOTE_LONG_TIMEOUT_SEC}" \
+		"set -eu; cd '${REMOTE_DIR}'; python3 scripts/lab/install-nodrop-build-deps.py install --bundle '${sysdig_artifact_bundle_guest}' --manifest '${sysdig_artifact_bundle_guest}/manifest.json' --root '${REMOTE_DIR}' --evidence '${guest_build_dependency_evidence}' --run-id '${RUN_ID}' --source-snapshot-sha256 '${build_dependency_source_sha256}' --provision-manifest-sha256 '${host_sysdig_manifest_sha}' --evidence-class '${build_dependency_evidence_class}' --jobs \"\$(nproc)\"" \
+		>"${LOG_DIR}/guest-build-dependency-install.log" 2>&1
+	run_bounded_ssh build-dependency-verify "${REMOTE_LONG_TIMEOUT_SEC}" \
+		"set -eu; cd '${REMOTE_DIR}'; python3 scripts/lab/install-nodrop-build-deps.py verify-install --bundle '${sysdig_artifact_bundle_guest}' --manifest '${sysdig_artifact_bundle_guest}/manifest.json' --root '${REMOTE_DIR}' --evidence '${guest_build_dependency_evidence}' --run-id '${RUN_ID}' --source-snapshot-sha256 '${build_dependency_source_sha256}' --provision-manifest-sha256 '${host_sysdig_manifest_sha}' --evidence-class '${build_dependency_evidence_class}'" \
+		>"${LOG_DIR}/guest-build-dependency-verify.log" 2>&1
+fi
 if [[ -n "${baseline_input_host}" ]]; then
 	guest_baseline_input="${remote_result}/accepted-baseline-input"
-	run_bounded_ssh baseline-input-create "${REMOTE_SHORT_TIMEOUT_SEC}" \
-		"mkdir -p '${guest_baseline_input}'"
-	run_bounded_rsync baseline-input "${REMOTE_TRANSFER_TIMEOUT_SEC}" \
-		-a -e "${RSYNC_SSH}" "${baseline_input_host}/" \
-		"${GUEST_USER}@${VM_IP}:${guest_baseline_input}/" \
-		>>"${LOG_DIR}/rsync.log" 2>&1
+	if [[ "${baseline_input_is_catalog}" == "1" ]]; then
+		run_bounded_ssh baseline-input-create "${REMOTE_SHORT_TIMEOUT_SEC}" \
+			"mkdir -p '${guest_baseline_input}/series'"
+		run_bounded_rsync baseline-input "${REMOTE_TRANSFER_TIMEOUT_SEC}" \
+			-a -e "${RSYNC_SSH}" "${baseline_input_host}/series/" \
+			"${GUEST_USER}@${VM_IP}:${guest_baseline_input}/series/" \
+			>>"${LOG_DIR}/rsync.log" 2>&1
+	else
+		run_bounded_ssh baseline-input-create "${REMOTE_SHORT_TIMEOUT_SEC}" \
+			"mkdir -p '${guest_baseline_input}'"
+		run_bounded_rsync baseline-input "${REMOTE_TRANSFER_TIMEOUT_SEC}" \
+			-a -e "${RSYNC_SSH}" "${baseline_input_host}/" \
+			"${GUEST_USER}@${VM_IP}:${guest_baseline_input}/" \
+			>>"${LOG_DIR}/rsync.log" 2>&1
+	fi
 fi
-if [[ -n "${baseline_output_host}" || -n "${baseline_catalog_host}" ]]; then
+if [[ -n "${baseline_output_host}" || -n "${baseline_catalog_host}" || \
+      "${formal_benchmark_suite}" == "lua-overhead" ]]; then
 	guest_baseline_output="${remote_result}/accepted-baseline-output"
 fi
 runtime_duration="${DURATION_SEC}"
@@ -2387,16 +2458,20 @@ if [[ "${ACTION}" == "demo-runtime" ]]; then
 fi
 noise_restore_env=""
 egress_isolation_env=""
+build_dependency_env=""
 if [[ "${deferred_noise_restore}" == "1" ]]; then
-	noise_restore_env="NODROP_BPF_NOISE_RESTORE_MODE='host-clean-snapshot' NODROP_BPF_RUN_ID='${RUN_ID}' NODROP_BPF_NOISE_RESTORE_OWNER='${RUN_ID}' NODROP_BPF_VM_SNAPSHOT='${VM_SNAPSHOT}' "
+	noise_restore_env="NODROP_BPF_NOISE_RESTORE_MODE='host-clean-snapshot' NODROP_BPF_NOISE_RESTORE_OWNER='${RUN_ID}' NODROP_BPF_VM_SNAPSHOT='${VM_SNAPSHOT}' "
 	guest_noise_remote_path="${remote_result}/bench/guest-noise-control.json"
 fi
 if [[ "${ACTION}" == "sysdig-bench-formal" ]]; then
 	egress_isolation_env="NODROP_BPF_EGRESS_ISOLATION_EVIDENCE='${guest_egress_remote_path}' "
 fi
-remote_command="cd '${REMOTE_DIR}' && sudo -E env PATH=\"\$PATH\" NODROP_BPF_GUEST_MARKER='${MARKER}' NODROP_BPF_SOURCE_COMMIT='${SOURCE_COMMIT}' NODROP_BPF_SOURCE_DIRTY='${SOURCE_DIRTY}' NODROP_BPF_SOURCE_SNAPSHOT_SHA256='${source_snapshot_sha256}' NODROP_BPF_VM_NAME='${VM}' ${noise_restore_env}${egress_isolation_env}BUILD_DIR=build-vm BUILD_TYPE='${BUILD_TYPE}' TARGET_UID='${TARGET_UID}' DURATION_SEC='${runtime_duration}' MONITOR_MT_ROUNDS='${MONITOR_MT_ROUNDS}' MONITOR_MT_WRITES='${MONITOR_MT_WRITES}' MONITOR_MT_TIMEOUT_SEC='${MONITOR_MT_TIMEOUT_SEC}' MONITOR_MT_READY_TIMEOUT_SEC='${MONITOR_MT_READY_TIMEOUT_SEC}' WATERMARK_TIMEOUT_SEC='${WATERMARK_TIMEOUT_SEC}' WATERMARK_READY_TIMEOUT_SEC='${WATERMARK_READY_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC}' ARMED_STOP_PROBE_CALLS='${ARMED_STOP_PROBE_CALLS}' ARMED_STOP_TIMEOUT_SEC='${ARMED_STOP_TIMEOUT_SEC}' ARMED_STOP_READY_TIMEOUT_SEC='${ARMED_STOP_READY_TIMEOUT_SEC}' DEMO_HOLD_SEC='${DEMO_HOLD_SEC}' ALLOW_MODULE_RELOAD='${ALLOW_MODULE_RELOAD}' FALCO_VERSION='${FALCO_VERSION}' SYSDIG_VERSION='${SYSDIG_VERSION}' SYSDIG_COMMIT='${SYSDIG_COMMIT}' SYSDIG_BENCH_SMOKE_MODES='${SYSDIG_BENCH_SMOKE_MODES}' SYSDIG_BENCH_SMOKE_WORKLOADS='${SYSDIG_BENCH_SMOKE_WORKLOADS}' SYSDIG_BENCH_ARTIFACT_DIR='${sysdig_artifact_bundle_guest}' BENCH_REPEATS='${BENCH_REPEATS}' BENCH_SEED='${BENCH_SEED}' BENCH_OUT='${remote_result}/bench' BENCH_SMOKE_OUT='${remote_result}/bench-smoke' BENCH_HOST_ENVIRONMENT='${guest_host_environment}' BENCH_ACCEPTED_BASELINE='${guest_baseline_input}' BENCH_WRITE_ACCEPTED_BASELINE='${guest_baseline_output}' make '${guest_target}'"
+if [[ -n "${guest_build_dependency_evidence}" ]]; then
+	build_dependency_env="NODROP_BPF_BUILD_DEPENDENCY_EVIDENCE='${guest_build_dependency_evidence}' "
+fi
+remote_command="cd '${REMOTE_DIR}' && sudo -E env PATH=\"\$PATH\" NODROP_BPF_GUEST_MARKER='${MARKER}' NODROP_BPF_RUN_ID='${RUN_ID}' NODROP_BPF_SOURCE_COMMIT='${SOURCE_COMMIT}' NODROP_BPF_SOURCE_DIRTY='${SOURCE_DIRTY}' NODROP_BPF_SOURCE_SNAPSHOT_SHA256='${source_snapshot_sha256}' NODROP_BPF_VM_NAME='${VM}' ${noise_restore_env}${egress_isolation_env}${build_dependency_env}BUILD_DIR=build-vm BUILD_TYPE='${BUILD_TYPE}' TARGET_UID='${TARGET_UID}' DURATION_SEC='${runtime_duration}' MONITOR_MT_ROUNDS='${MONITOR_MT_ROUNDS}' MONITOR_MT_WRITES='${MONITOR_MT_WRITES}' MONITOR_MT_TIMEOUT_SEC='${MONITOR_MT_TIMEOUT_SEC}' MONITOR_MT_READY_TIMEOUT_SEC='${MONITOR_MT_READY_TIMEOUT_SEC}' WATERMARK_TIMEOUT_SEC='${WATERMARK_TIMEOUT_SEC}' WATERMARK_READY_TIMEOUT_SEC='${WATERMARK_READY_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC}' ARMED_STOP_PROBE_CALLS='${ARMED_STOP_PROBE_CALLS}' ARMED_STOP_TIMEOUT_SEC='${ARMED_STOP_TIMEOUT_SEC}' ARMED_STOP_READY_TIMEOUT_SEC='${ARMED_STOP_READY_TIMEOUT_SEC}' DEMO_HOLD_SEC='${DEMO_HOLD_SEC}' ALLOW_MODULE_RELOAD='${ALLOW_MODULE_RELOAD}' FALCO_VERSION='${FALCO_VERSION}' SYSDIG_VERSION='${SYSDIG_VERSION}' SYSDIG_COMMIT='${SYSDIG_COMMIT}' SYSDIG_BENCH_SMOKE_MODES='${SYSDIG_BENCH_SMOKE_MODES}' SYSDIG_BENCH_SMOKE_WORKLOADS='${SYSDIG_BENCH_SMOKE_WORKLOADS}' SYSDIG_BENCH_ARTIFACT_DIR='${sysdig_artifact_bundle_guest}' BENCH_REPEATS='${BENCH_REPEATS}' BENCH_SEED='${BENCH_SEED}' BENCH_OUT='${remote_result}/bench' BENCH_SMOKE_OUT='${remote_result}/bench-smoke' BENCH_HOST_ENVIRONMENT='${guest_host_environment}' BENCH_ACCEPTED_BASELINE='${guest_baseline_input}' BENCH_WRITE_ACCEPTED_BASELINE='${guest_baseline_output}' make '${guest_target}'"
 if [[ -n "${guest_proxy_url}" ]]; then
-		remote_command="cd '${REMOTE_DIR}' && sudo -E env PATH=\"\$PATH\" HTTP_PROXY='${guest_proxy_url}' HTTPS_PROXY='${guest_proxy_url}' http_proxy='${guest_proxy_url}' https_proxy='${guest_proxy_url}' NO_PROXY='127.0.0.1,localhost' no_proxy='127.0.0.1,localhost' NODROP_BPF_GUEST_MARKER='${MARKER}' NODROP_BPF_SOURCE_COMMIT='${SOURCE_COMMIT}' NODROP_BPF_SOURCE_DIRTY='${SOURCE_DIRTY}' NODROP_BPF_SOURCE_SNAPSHOT_SHA256='${source_snapshot_sha256}' NODROP_BPF_VM_NAME='${VM}' ${noise_restore_env}${egress_isolation_env}BUILD_DIR=build-vm BUILD_TYPE='${BUILD_TYPE}' TARGET_UID='${TARGET_UID}' DURATION_SEC='${runtime_duration}' MONITOR_MT_ROUNDS='${MONITOR_MT_ROUNDS}' MONITOR_MT_WRITES='${MONITOR_MT_WRITES}' MONITOR_MT_TIMEOUT_SEC='${MONITOR_MT_TIMEOUT_SEC}' MONITOR_MT_READY_TIMEOUT_SEC='${MONITOR_MT_READY_TIMEOUT_SEC}' WATERMARK_TIMEOUT_SEC='${WATERMARK_TIMEOUT_SEC}' WATERMARK_READY_TIMEOUT_SEC='${WATERMARK_READY_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC}' ARMED_STOP_PROBE_CALLS='${ARMED_STOP_PROBE_CALLS}' ARMED_STOP_TIMEOUT_SEC='${ARMED_STOP_TIMEOUT_SEC}' ARMED_STOP_READY_TIMEOUT_SEC='${ARMED_STOP_READY_TIMEOUT_SEC}' DEMO_HOLD_SEC='${DEMO_HOLD_SEC}' ALLOW_MODULE_RELOAD='${ALLOW_MODULE_RELOAD}' FALCO_VERSION='${FALCO_VERSION}' SYSDIG_VERSION='${SYSDIG_VERSION}' SYSDIG_COMMIT='${SYSDIG_COMMIT}' SYSDIG_BENCH_SMOKE_MODES='${SYSDIG_BENCH_SMOKE_MODES}' SYSDIG_BENCH_SMOKE_WORKLOADS='${SYSDIG_BENCH_SMOKE_WORKLOADS}' SYSDIG_BENCH_ARTIFACT_DIR='${sysdig_artifact_bundle_guest}' BENCH_REPEATS='${BENCH_REPEATS}' BENCH_SEED='${BENCH_SEED}' BENCH_OUT='${remote_result}/bench' BENCH_SMOKE_OUT='${remote_result}/bench-smoke' BENCH_HOST_ENVIRONMENT='${guest_host_environment}' BENCH_ACCEPTED_BASELINE='${guest_baseline_input}' BENCH_WRITE_ACCEPTED_BASELINE='${guest_baseline_output}' make '${guest_target}'"
+		remote_command="cd '${REMOTE_DIR}' && sudo -E env PATH=\"\$PATH\" HTTP_PROXY='${guest_proxy_url}' HTTPS_PROXY='${guest_proxy_url}' http_proxy='${guest_proxy_url}' https_proxy='${guest_proxy_url}' NO_PROXY='127.0.0.1,localhost' no_proxy='127.0.0.1,localhost' NODROP_BPF_GUEST_MARKER='${MARKER}' NODROP_BPF_RUN_ID='${RUN_ID}' NODROP_BPF_SOURCE_COMMIT='${SOURCE_COMMIT}' NODROP_BPF_SOURCE_DIRTY='${SOURCE_DIRTY}' NODROP_BPF_SOURCE_SNAPSHOT_SHA256='${source_snapshot_sha256}' NODROP_BPF_VM_NAME='${VM}' ${noise_restore_env}${egress_isolation_env}${build_dependency_env}BUILD_DIR=build-vm BUILD_TYPE='${BUILD_TYPE}' TARGET_UID='${TARGET_UID}' DURATION_SEC='${runtime_duration}' MONITOR_MT_ROUNDS='${MONITOR_MT_ROUNDS}' MONITOR_MT_WRITES='${MONITOR_MT_WRITES}' MONITOR_MT_TIMEOUT_SEC='${MONITOR_MT_TIMEOUT_SEC}' MONITOR_MT_READY_TIMEOUT_SEC='${MONITOR_MT_READY_TIMEOUT_SEC}' WATERMARK_TIMEOUT_SEC='${WATERMARK_TIMEOUT_SEC}' WATERMARK_READY_TIMEOUT_SEC='${WATERMARK_READY_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC}' ARMED_STOP_PROBE_CALLS='${ARMED_STOP_PROBE_CALLS}' ARMED_STOP_TIMEOUT_SEC='${ARMED_STOP_TIMEOUT_SEC}' ARMED_STOP_READY_TIMEOUT_SEC='${ARMED_STOP_READY_TIMEOUT_SEC}' DEMO_HOLD_SEC='${DEMO_HOLD_SEC}' ALLOW_MODULE_RELOAD='${ALLOW_MODULE_RELOAD}' FALCO_VERSION='${FALCO_VERSION}' SYSDIG_VERSION='${SYSDIG_VERSION}' SYSDIG_COMMIT='${SYSDIG_COMMIT}' SYSDIG_BENCH_SMOKE_MODES='${SYSDIG_BENCH_SMOKE_MODES}' SYSDIG_BENCH_SMOKE_WORKLOADS='${SYSDIG_BENCH_SMOKE_WORKLOADS}' SYSDIG_BENCH_ARTIFACT_DIR='${sysdig_artifact_bundle_guest}' BENCH_REPEATS='${BENCH_REPEATS}' BENCH_SEED='${BENCH_SEED}' BENCH_OUT='${remote_result}/bench' BENCH_SMOKE_OUT='${remote_result}/bench-smoke' BENCH_HOST_ENVIRONMENT='${guest_host_environment}' BENCH_ACCEPTED_BASELINE='${guest_baseline_input}' BENCH_WRITE_ACCEPTED_BASELINE='${guest_baseline_output}' make '${guest_target}'"
 fi
 
 if [[ "${ACTION}" == "demo-showcase" ]]; then
@@ -2673,10 +2748,8 @@ if [[ "${run_rc}" -eq 0 && "${formal_benchmark}" == "1" ]]; then
 		--collected-run "${formal_result_source}"
 		"${SOURCE_COMMIT}" "${SOURCE_DIRTY}"
 	)
-	if [[ -n "${baseline_output_host}" || -n "${baseline_catalog_host}" ]]; then
-		baseline_source="${LOG_DIR}/guest-results/accepted-baseline-output"
-		collected_args+=("${baseline_source}")
-	fi
+	baseline_source="${LOG_DIR}/guest-results/accepted-baseline-output"
+	collected_args+=("${baseline_source}")
 	if ! baseline_fingerprint="$(
 		python3 "${ROOT_DIR}/scripts/lab/validate-benchmark-baseline.py" \
 			"${collected_args[@]}"
@@ -2684,9 +2757,16 @@ if [[ "${run_rc}" -eq 0 && "${formal_benchmark}" == "1" ]]; then
 		echo "formal run result collection or staged baseline is incomplete" | \
 			tee -a "${LOG_DIR}/runner.log" >&2
 		run_rc=75
-	else
-		guest_results_collected=1
-		if run_bounded_command host-artifact-validation local \
+		else
+			guest_results_collected=1
+			accepted_run_promote_target="${lua_accepted_run_catalog_host}/${SOURCE_COMMIT}/${RUN_ID}"
+			if [[ -e "${accepted_run_promote_target}" ||
+			      -L "${accepted_run_promote_target}" ]]; then
+				echo "accepted Lua run path already exists and will not be overwritten: ${accepted_run_promote_target}" | \
+					tee -a "${LOG_DIR}/runner.log" >&2
+				run_rc=75
+			fi
+			if run_bounded_command host-artifact-validation local \
 			"${RAW_HOUSEKEEPING_TIMEOUT_SEC}" \
 			python3 "${ROOT_DIR}/scripts/lab/validate-benchmark-baseline.py" \
 			--validate-artifacts "${formal_result_source}" \
@@ -2823,8 +2903,23 @@ fi
 
 if [[ "${run_rc}" -eq 0 && "${formal_benchmark}" == "1" && \
       "${formal_benchmark_suite}" == "lua-overhead" ]]; then
+	accepted_run_stage_candidate="$(dirname "${accepted_run_promote_target}")/.${accepted_run_promote_target##*/}.pending-${RUN_ID}"
+	if run_managed_command accepted-run-stage \
+		python3 "${ROOT_DIR}/scripts/lab/validate-benchmark-baseline.py" \
+			--stage "${baseline_source}" "${accepted_run_promote_target}" \
+			"${accepted_run_stage_candidate}" >/dev/null && \
+	   [[ -d "${accepted_run_stage_candidate}" && \
+	      ! -L "${accepted_run_stage_candidate}" ]]; then
+		accepted_run_stage_host="${accepted_run_stage_candidate}"
+		accepted_run_stage_owned_by_run=1
+	else
+		echo "failed to create runner-owned pending accepted Lua run" | \
+			tee -a "${LOG_DIR}/runner.log" >&2
+		run_rc=75
+	fi
+
 	if [[ -n "${baseline_promote_target}" &&
-	      -z "${baseline_existing_target}" ]]; then
+	      -z "${baseline_existing_target}" && "${run_rc}" -eq 0 ]]; then
 		baseline_stage_candidate="$(dirname "${baseline_promote_target}")/.${baseline_promote_target##*/}.pending-${RUN_ID}"
 		if run_managed_command baseline-stage \
 			python3 "${ROOT_DIR}/scripts/lab/validate-benchmark-baseline.py" \
@@ -2841,22 +2936,17 @@ if [[ "${run_rc}" -eq 0 && "${formal_benchmark}" == "1" && \
 	fi
 
 	if [[ "${run_rc}" -eq 0 ]]; then
-		if [[ -n "${baseline_stage_host}" ]]; then
-			attestation_bundle="${baseline_stage_host}"
-			attestation_bundle_ephemeral=0
-			if ! stage_baseline_runner_evidence "${attestation_bundle}"; then
-				echo "failed to copy runner evidence into pending baseline" | \
-					tee -a "${LOG_DIR}/runner.log" >&2
-				run_rc=75
-			fi
-		else
-			attestation_bundle="${CURRENT_ATTESTATION_BUNDLE}"
-			attestation_bundle_ephemeral=1
-			if ! prepare_current_attestation_bundle; then
-				echo "failed to prepare current runner attestation bundle" | \
-					tee -a "${LOG_DIR}/runner.log" >&2
-				run_rc=75
-			fi
+		attestation_bundle="${accepted_run_stage_host}"
+		attestation_bundle_ephemeral=0
+		if ! stage_baseline_runner_evidence "${attestation_bundle}"; then
+			echo "failed to copy runner evidence into pending accepted Lua run" | \
+				tee -a "${LOG_DIR}/runner.log" >&2
+			run_rc=75
+		elif [[ -n "${baseline_stage_host}" ]] && \
+		     ! stage_baseline_runner_evidence "${baseline_stage_host}"; then
+			echo "failed to copy runner evidence into pending regression baseline" | \
+				tee -a "${LOG_DIR}/runner.log" >&2
+			run_rc=75
 		fi
 	fi
 fi
@@ -3048,6 +3138,35 @@ elif [[ "${run_rc}" -eq 0 && "${formal_benchmark_suite}" == "lua-overhead" && \
         -n "${baseline_existing_target}" ]]; then
 	printf 'accepted_baseline_matched=%s\n' "${baseline_existing_target}" | \
 		tee -a "${LOG_DIR}/runner.log"
+fi
+
+if [[ "${run_rc}" -eq 0 && "${formal_benchmark_suite}" == "lua-overhead" && \
+      -n "${accepted_run_stage_host}" ]]; then
+	accepted_run_promotion_attempted=1
+	: >"${BASELINE_PROMOTION_OUTPUT}"
+	if run_managed_command accepted-run-promote \
+		python3 "${ROOT_DIR}/scripts/lab/validate-benchmark-baseline.py" \
+			--accepted-run-promote "${accepted_run_stage_host}" \
+			"${accepted_run_promote_target}" "${RUNNER_ATTESTATION_JSON}" \
+			>"${BASELINE_PROMOTION_OUTPUT}"; then
+		promote_rc=0
+		accepted_run_promoted_by_run=1
+		accepted_run_stage_owned_by_run=0
+	else
+		promote_rc=$?
+	fi
+	if [[ "${promote_rc}" -ne 0 ]]; then
+		run_rc=76
+	else
+		promoted_fingerprint=""
+		IFS= read -r promoted_fingerprint <"${BASELINE_PROMOTION_OUTPUT}" || run_rc=76
+		if [[ "${promoted_fingerprint}" != "${baseline_fingerprint}" ]]; then
+			run_rc=76
+		else
+			printf 'accepted_lua_run=%s\n' "${accepted_run_promote_target}" | \
+				tee -a "${LOG_DIR}/runner.log"
+		fi
+	fi
 fi
 
 if [[ "${run_rc}" -eq 0 && "${formal_benchmark}" == "1" ]]; then

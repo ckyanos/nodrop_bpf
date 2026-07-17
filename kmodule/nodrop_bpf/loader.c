@@ -8,6 +8,7 @@
 #include <linux/fs_struct.h>
 #include <linux/delay.h>
 #include <linux/mman.h>
+#include <linux/overflow.h>
 #include <linux/vmalloc.h>
 
 #include "nodrop.h"
@@ -32,6 +33,13 @@ static uint64_t monitor_phdr_vaddr;
 #define MAPPING_NEXT        1
 #define MAPPING_FINISH      2
 #define MAPPING_NOTFOUND    3
+
+struct nod_bootstrap_layout {
+    uint64_t random_addr;
+    uint64_t stack_info_addr;
+    uint64_t arg_start;
+    uint64_t initial_sp;
+};
 
 static int
 get_monitor_addr(struct vm_area_struct const * const vma, void *arg)
@@ -116,11 +124,14 @@ create_stack_with_red_zone(unsigned long addr, unsigned long size,
 {
     unsigned long stack_begin;
     unsigned long stack_addr;
-    unsigned long total_size = size + PAGE_SIZE + PAGE_SIZE;
+    unsigned long total_size;
     unsigned long prefer_addr = addr;
 
     *reservation_addr = 0;
     *reservation_len = 0;
+    if (check_add_overflow(size, PAGE_SIZE, &total_size) ||
+        check_add_overflow(total_size, PAGE_SIZE, &total_size))
+        return -EOVERFLOW;
     if (prefer_addr > PAGE_SIZE)
         prefer_addr -= PAGE_SIZE;
 
@@ -129,17 +140,97 @@ create_stack_with_red_zone(unsigned long addr, unsigned long size,
     if (BAD_ADDR(stack_begin))
         return stack_begin;
 
+    *reservation_addr = stack_begin;
+    *reservation_len = total_size;
+
     stack_addr = stack_begin + PAGE_SIZE;
     addr = vm_mmap(NULL, stack_addr, size, PROT_READ | PROT_WRITE,
                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, 0);
     if (BAD_ADDR(addr) || addr != stack_addr) {
-        vm_munmap(stack_begin, total_size);
-        return BAD_ADDR(addr) ? addr : -EFAULT;
+        int cleanup_ret = vm_munmap(stack_begin, total_size);
+        unsigned long ret = BAD_ADDR(addr) ? addr : -EFAULT;
+
+        if (!cleanup_ret) {
+            *reservation_addr = 0;
+            *reservation_len = 0;
+        } else {
+            ret = cleanup_ret;
+        }
+        return ret;
     }
 
-    *reservation_addr = stack_begin;
-    *reservation_len = total_size;
     return stack_addr;
+}
+
+static bool stack_layout_sub(uint64_t *cursor, uint64_t stack_start,
+                             uint64_t amount)
+{
+    if (!cursor || *cursor < stack_start || amount > *cursor - stack_start)
+        return false;
+    *cursor -= amount;
+    return true;
+}
+
+static int calculate_bootstrap_layout(const struct nod_stack_info *stack_info,
+                                      int argc, char *argv[],
+                                      struct nod_bootstrap_layout *layout)
+{
+    const uint64_t aux_words = 11 * 2;
+    const uint64_t envc = 0;
+    uint64_t cursor;
+    uint64_t frame_words;
+    uint64_t frame_bytes;
+    uint64_t aux_bytes;
+    uint64_t frame_total;
+    uint64_t frame_end;
+    int i;
+
+    if (!stack_info || !layout || !argv || argc < 1 || argc > 7 ||
+        !stack_info->stack_start ||
+        stack_info->stack_start >= stack_info->stack_end)
+        return -EINVAL;
+
+    cursor = stack_info->stack_end;
+    if (!stack_layout_sub(&cursor, stack_info->stack_start,
+                          sizeof(void *)) ||
+        !stack_layout_sub(&cursor, stack_info->stack_start, 16))
+        return -E2BIG;
+    layout->random_addr = cursor;
+
+    if (!stack_layout_sub(&cursor, stack_info->stack_start,
+                          sizeof(*stack_info)))
+        return -E2BIG;
+    layout->stack_info_addr = cursor;
+
+    for (i = argc - 1; i >= 0; --i) {
+        size_t len;
+
+        if (!argv[i])
+            return -EINVAL;
+        len = strlen(argv[i]) + 1;
+        if (!stack_layout_sub(&cursor, stack_info->stack_start, len))
+            return -E2BIG;
+    }
+    layout->arg_start = cursor;
+
+    frame_words = (argc + 1) + (envc + 1) + 1 + 1;
+    if (check_mul_overflow(aux_words, (uint64_t)sizeof(elf_addr_t),
+                           &aux_bytes) ||
+        check_mul_overflow(frame_words, (uint64_t)sizeof(elf_addr_t),
+                           &frame_bytes) ||
+        check_add_overflow(frame_bytes, aux_bytes, &frame_total) ||
+        !stack_layout_sub(&cursor, stack_info->stack_start, aux_bytes) ||
+        !stack_layout_sub(&cursor, stack_info->stack_start, frame_bytes))
+        return -E2BIG;
+
+    cursor &= ~15ULL;
+    if (cursor < stack_info->stack_start ||
+        check_add_overflow(cursor, frame_total, &frame_end) ||
+        frame_end > layout->arg_start)
+        return -E2BIG;
+
+    layout->initial_sp = cursor;
+    return 0;
 }
 
 static int
@@ -151,36 +242,35 @@ plan_separated_stack(struct nod_stack_info *stack_info,
                      int argc,
                      char *argv[])
 {
-#define STACK_ROUND_LOCAL(sp, items)  ((elf_addr_t __user *)(((uint64_t)((sp) - (items))) & ~15UL))
-#define STACK_ADD_LOCAL(sp, items)    ((elf_addr_t __user *)(sp) - (items))
-#define STACK_ALLOC_LOCAL(sp, len)    ({ (sp) -= (len); sp; })
-    const int aux_items = 11 * 2;
-    const int envc = 0;
-    int i, items;
-    uint64_t p;
+    struct nod_bootstrap_layout layout;
+    uint64_t stack_start;
+    int ret;
 
     *stack_info_addr = 0;
     *target_sp = 0;
-    p = create_stack_with_red_zone(0, NOD_MONITOR_STACK_SIZE,
-                                   reservation_addr, reservation_len);
-    if (BAD_ADDR(p))
-        return (int)p;
+    stack_start = create_stack_with_red_zone(0, NOD_MONITOR_STACK_SIZE,
+                                             reservation_addr,
+                                             reservation_len);
+    if (BAD_ADDR(stack_start))
+        return (int)stack_start;
 
-    stack_info->stack_start = p;
-    stack_info->stack_end = p + NOD_MONITOR_STACK_SIZE;
-    p = stack_info->stack_end - sizeof(void *);
+    stack_info->stack_start = stack_start;
+    stack_info->stack_end = stack_start + NOD_MONITOR_STACK_SIZE;
+    ret = calculate_bootstrap_layout(stack_info, argc, argv, &layout);
+    if (ret) {
+        int cleanup_ret = vm_munmap(*reservation_addr, *reservation_len);
 
-    p = STACK_ALLOC_LOCAL(p, 16);
-    *stack_info_addr = p = STACK_ALLOC_LOCAL(p, sizeof(*stack_info));
+        if (!cleanup_ret) {
+            *reservation_addr = 0;
+            *reservation_len = 0;
+            stack_info->stack_start = 0;
+            stack_info->stack_end = 0;
+        }
+        return ret;
+    }
 
-    for (i = argc - 1; i >= 0; --i)
-        p = STACK_ALLOC_LOCAL(p, strlen(argv[i]) + 1);
-
-    /* create_bootstrap_tbls() deliberately supplies an empty environment.
-     * Plan the separated stack against that exact contract instead of the
-     * target process's original mm->env range. */
-    items = (argc + 1) + (envc + 1) + 1 + 1;
-    *target_sp = (uint64_t)STACK_ROUND_LOCAL(STACK_ADD_LOCAL(p, aux_items), items);
+    *stack_info_addr = layout.stack_info_addr;
+    *target_sp = layout.initial_sp;
     return 0;
 }
 
@@ -189,41 +279,49 @@ create_bootstrap_tbls(struct elfhdr *exec,
                       uint64_t load_addr,
                       uint64_t phdr_addr,
                       uint64_t interp_load_addr,
-                      const struct pt_regs *regs,
                       const struct nod_stack_info *stack_info,
                       uint64_t *bootstrap_stack_info_addr,
                       uint64_t *target_sp,
                       int argc,
                       char *argv[])
 {
-#define STACK_ROUND_BOOT(sp, items)  ((elf_addr_t __user *)(((uint64_t)((sp) - (items))) & ~15UL))
-#define STACK_ADD_BOOT(sp, items)    ((elf_addr_t __user *)(sp) - (items))
-#define STACK_ALLOC_BOOT(sp, len)    ({ (sp) -= (len); sp; })
-    int i, envc, elf_info_idx, items;
-    uint64_t p, arg_start, original_rsp;
+    struct nod_bootstrap_layout layout;
+    int i, elf_info_idx;
+    uint64_t p, arg_start;
     unsigned char k_rand_bytes[16];
     elf_addr_t __user *sp;
     elf_addr_t __user *u_rand_bytes;
     elf_addr_t *elf_info = NULL;
+    int ret;
 
-    p = original_rsp = regs->sp;
+    *bootstrap_stack_info_addr = 0;
+    *target_sp = 0;
+    ret = calculate_bootstrap_layout(stack_info, argc, argv, &layout);
+    if (ret)
+        return ret;
+    if (stack_info->stack_addr != layout.initial_sp ||
+        stack_info->stack_info_addr != layout.stack_info_addr)
+        return -ESTALE;
 
     get_random_bytes(k_rand_bytes, sizeof(k_rand_bytes));
-    u_rand_bytes = (elf_addr_t __user *)STACK_ALLOC_BOOT(p, sizeof(k_rand_bytes));
+    u_rand_bytes = (elf_addr_t __user *)(unsigned long)layout.random_addr;
     if (copy_to_user(u_rand_bytes, k_rand_bytes, sizeof(k_rand_bytes)))
         goto err;
 
-    *bootstrap_stack_info_addr = p = STACK_ALLOC_BOOT(p, sizeof(*stack_info));
+    p = layout.stack_info_addr;
     if (copy_to_user((char __user *)p, stack_info, sizeof(*stack_info)))
         goto err;
 
     for (i = argc - 1; i >= 0; --i) {
         int len = strlen(argv[i]) + 1;
-        p = STACK_ALLOC_BOOT(p, len);
+
+        p -= len;
         if (copy_to_user((char __user *)p, argv[i], len))
             goto err;
     }
-    arg_start = p;
+    arg_start = layout.arg_start;
+    if (p != arg_start)
+        goto err;
 
 #define INSERT_BOOT_AUX(id, val) \
     do { \
@@ -247,12 +345,7 @@ create_bootstrap_tbls(struct elfhdr *exec,
     INSERT_BOOT_AUX(AT_RANDOM, (elf_addr_t)(unsigned long)u_rand_bytes);
     INSERT_BOOT_AUX(AT_NULL, 0);
 
-    envc = 0;
-
-    items = (argc + 1) + (envc + 1) + 1 + 1;
-    sp = STACK_ADD_BOOT(p, elf_info_idx);
-    sp = STACK_ROUND_BOOT(sp, items);
-    *target_sp = (unsigned long)sp;
+    sp = (elf_addr_t __user *)(unsigned long)layout.initial_sp;
 
     if (__put_user(argc + 1, sp++))
         goto err;
@@ -263,7 +356,7 @@ create_bootstrap_tbls(struct elfhdr *exec,
         arg_start += strlen(argv[i]) + 1;
     }
 
-    if (put_user((elf_addr_t)*bootstrap_stack_info_addr, sp++))
+    if (put_user((elf_addr_t)layout.stack_info_addr, sp++))
         goto err;
 
     if (put_user(0, sp++))
@@ -275,11 +368,14 @@ create_bootstrap_tbls(struct elfhdr *exec,
     if (copy_to_user(sp, elf_info, elf_info_idx * sizeof(elf_addr_t)))
         goto err;
 
+    *bootstrap_stack_info_addr = layout.stack_info_addr;
+    *target_sp = layout.initial_sp;
     vfree(elf_info);
     return NOD_SUCCESS;
 
 err:
-    *target_sp = original_rsp;
+    *bootstrap_stack_info_addr = 0;
+    *target_sp = 0;
     if (elf_info)
         vfree(elf_info);
     return -EFAULT;
@@ -565,6 +661,50 @@ static bool monitor_range_owned(struct mm_struct *mm, unsigned long addr,
     return owned;
 }
 
+static bool monitor_stack_layout_owned(struct nod_proc_info *p)
+{
+    struct vm_area_struct *low_guard;
+    struct vm_area_struct *stack;
+    struct vm_area_struct *high_guard;
+    unsigned long stack_start;
+    unsigned long stack_end;
+    unsigned long reservation_end;
+    unsigned long expected_reservation_end;
+    bool owned = false;
+
+    if (!p || !p->mm || !p->monitor_stack_addr ||
+        p->monitor_stack_len != NOD_MONITOR_STACK_SIZE + 2 * PAGE_SIZE ||
+        check_add_overflow(p->monitor_stack_addr, p->monitor_stack_len,
+                           &reservation_end) ||
+        check_add_overflow(p->monitor_stack_addr, PAGE_SIZE, &stack_start) ||
+        check_add_overflow(stack_start, NOD_MONITOR_STACK_SIZE, &stack_end) ||
+        check_add_overflow(stack_end, PAGE_SIZE, &expected_reservation_end) ||
+        expected_reservation_end != reservation_end)
+        return false;
+
+    mmap_read_lock(p->mm);
+    low_guard = find_vma(p->mm, p->monitor_stack_addr);
+    stack = find_vma(p->mm, stack_start);
+    high_guard = find_vma(p->mm, stack_end);
+    if (!low_guard || !stack || !high_guard ||
+        low_guard->vm_start > p->monitor_stack_addr ||
+        low_guard->vm_end != stack_start || low_guard->vm_file ||
+        (low_guard->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)) ||
+        stack->vm_start != stack_start || stack->vm_end != stack_end ||
+        stack->vm_file || (stack->vm_flags & VM_SHARED) ||
+        (stack->vm_flags & (VM_READ | VM_WRITE)) != (VM_READ | VM_WRITE) ||
+        (stack->vm_flags & VM_EXEC) ||
+        high_guard->vm_start != stack_end ||
+        high_guard->vm_end < reservation_end || high_guard->vm_file ||
+        (high_guard->vm_flags & (VM_READ | VM_WRITE | VM_EXEC)))
+        goto out;
+    owned = true;
+
+out:
+    mmap_read_unlock(p->mm);
+    return owned;
+}
+
 static bool monitor_entry_owned(struct mm_struct *mm, unsigned long entry)
 {
     struct vm_area_struct *vma;
@@ -592,12 +732,16 @@ static int nod_validate_monitor_mappings(struct nod_proc_info *p)
         (p->monitor_interp_addr &&
          !monitor_range_owned(p->mm, p->monitor_interp_addr,
                               p->monitor_interp_len, filp_interpreter, false)) ||
-        !monitor_range_owned(p->mm, p->monitor_stack_addr,
-                             p->monitor_stack_len, NULL, true) ||
+        !monitor_stack_layout_owned(p) ||
+        p->monitor_stack_len != NOD_MONITOR_STACK_SIZE + 2 * PAGE_SIZE ||
+        p->stack.stack_start != p->monitor_stack_addr + PAGE_SIZE ||
+        p->stack.stack_end != p->stack.stack_start + NOD_MONITOR_STACK_SIZE ||
         p->stack_addr < p->stack.stack_start ||
         p->stack_addr >= p->stack.stack_end ||
+        (p->stack_addr & 15) != 0 ||
         p->stack_info_addr < p->stack.stack_start ||
-        p->stack_info_addr >= p->stack.stack_end) {
+        p->stack_info_addr >= p->stack.stack_end ||
+        p->stack_info_addr > p->stack.stack_end - sizeof(p->stack)) {
         runtime_set_last_error(-ESTALE);
         runtime_set_invariant_violation(true);
         return -ESTALE;
@@ -618,8 +762,10 @@ nod_unmap_monitor_mappings(struct nod_proc_info *p)
 
     ret = 0;
     if (p->monitor_stack_addr &&
-        !monitor_range_owned(p->mm, p->monitor_stack_addr,
-                             p->monitor_stack_len, NULL, true)) {
+        ((p->stack.stack_start && !monitor_stack_layout_owned(p)) ||
+         (!p->stack.stack_start &&
+          !monitor_range_owned(p->mm, p->monitor_stack_addr,
+                               p->monitor_stack_len, NULL, true)))) {
         ret = -ESTALE;
         vpr_warn("refusing to unmap replaced monitor stack at %lx+%lx\n",
                  p->monitor_stack_addr, p->monitor_stack_len);
@@ -839,9 +985,9 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
                                           &p->monitor_stack_addr,
                                           &p->monitor_stack_len,
                                           argc, argv);
+            stack_created = p->monitor_stack_addr && p->monitor_stack_len;
             if (retval != NOD_SUCCESS)
                 goto out;
-            stack_created = true;
         }
         p->stack.stack_addr = p->stack_addr;
         p->stack.stack_info_addr = p->stack_info_addr;
@@ -851,7 +997,7 @@ nod_load_monitor_regs(struct nod_proc_info *p, struct pt_regs *regs)
             goto out;
 
         retval = create_bootstrap_tbls(&monitor_elf_ex, p->load_addr, phdr_addr,
-                                       p->interp_load_addr, regs, &p->stack,
+                                       p->interp_load_addr, &p->stack,
                                        &active_stack_info_addr, &active_sp,
                                        argc, argv);
         if (retval != NOD_SUCCESS)
@@ -896,16 +1042,19 @@ out:
                                               p->monitor_stack_len,
                                               "stack rollback");
 
-        if (cleanup_ret)
+        if (cleanup_ret) {
             vpr_warn("monitor stack rollback incomplete (%d)\n", cleanup_ret);
-        p->monitor_stack_addr = 0;
-        p->monitor_stack_len = 0;
-        p->stack.stack_start = 0;
-        p->stack.stack_end = 0;
-        p->stack.stack_addr = 0;
-        p->stack.stack_info_addr = 0;
-        p->stack_addr = 0;
-        p->stack_info_addr = 0;
+            runtime_set_invariant_violation(true);
+        } else {
+            p->monitor_stack_addr = 0;
+            p->monitor_stack_len = 0;
+            p->stack.stack_start = 0;
+            p->stack.stack_end = 0;
+            p->stack.stack_addr = 0;
+            p->stack.stack_info_addr = 0;
+            p->stack_addr = 0;
+            p->stack_info_addr = 0;
+        }
     }
     vpr_err("cannot transfer logging buffer (%d), tail=%u nevents=%llu flags=0x%lx status=%d\n",
             retval,

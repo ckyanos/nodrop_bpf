@@ -233,7 +233,7 @@ class EvidenceFixture:
             "sysdig_provision": {
                 "evidence": "sysdig-provision.json",
                 "sha256": "e" * 64,
-                "schema": "nodrop.benchmark.sysdig-provision/v1",
+                "schema": "nodrop.benchmark.sysdig-provision/v2",
                 "version": "0.41.4",
                 "source_commit": "7f09646f010f257f3854bc7a6cfbf432c85897d3",
             },
@@ -524,6 +524,30 @@ class PublicResultsTests(unittest.TestCase):
             "通过完整认证的正式 benchmark series",
             (self.fixture.output / "README.zh-CN.md").read_text(),
         )
+
+    def test_publish_accepts_nested_lua_run_from_the_same_source_commit(self) -> None:
+        commit = "1" * 40
+        run_id = "20260715T000000Z-f0ff224"
+        nested = (
+            self.fixture.root
+            / "lua-overhead"
+            / "accepted-runs"
+            / commit
+            / run_id
+        )
+        nested.parent.mkdir(parents=True)
+        self.fixture.internal.rename(nested)
+        self.fixture.internal = nested
+
+        self.fixture.publish()
+
+        environment = json.loads(
+            (self.fixture.output / "environment.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            environment["internal_overhead"]["source"]["commit"], commit
+        )
+        self.assertTrue((self.fixture.output / "internal-overhead/summary.tsv").is_file())
 
     def test_publish_uses_canonical_complete_acceptance_functions(self) -> None:
         validator = mock.Mock()

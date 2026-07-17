@@ -86,6 +86,7 @@ void nodrop_xstate_case_prepare(
 	test_case->length = length;
 	test_case->calls = calls;
 	test_case->last_result = -1;
+	test_case->stack_guard_bytes = NOD_STACK_GUARD_BYTES;
 }
 
 static int equal_u16(const uint8_t *left, const uint8_t *right,
@@ -115,7 +116,9 @@ int nodrop_xstate_case_valid(const struct nodrop_xstate_case *test_case)
 
 	if(test_case->calls == 0 || test_case->pattern > 1 ||
 	   test_case->calls_completed != test_case->calls ||
-	   test_case->last_result != (int64_t)test_case->length) {
+	   test_case->last_result != (int64_t)test_case->length ||
+	   test_case->stack_guard_bytes != NOD_STACK_GUARD_BYTES ||
+	   test_case->stack_guard_mismatches != 0) {
 		return 0;
 	}
 	if(!equal_u16(before, after, NOD_FXSAVE_FCW_OFFSET) ||
@@ -197,6 +200,8 @@ void nodrop_xstate_report(FILE *stream, const char *phase,
 	fprintf(stream,
 		"xstate phase=%s worker=%u tid=%ld pattern=%u avx=%s "
 		"result=%" PRId64 " calls=%" PRIu64 " completed=%" PRIu64
+		" stack_guard_bytes=%" PRIu64
+		" stack_guard_mismatches=%" PRIu64
 		" status=%s fcw_before=%04x fcw_after=%04x "
 		"fsw_before=%04x fsw_after=%04x ftw_before=%02x "
 		"ftw_after=%02x mxcsr_before=%08x mxcsr_after=%08x "
@@ -204,7 +209,8 @@ void nodrop_xstate_report(FILE *stream, const char *phase,
 		phase, worker, (long)tid, test_case->pattern,
 		test_case->avx ? "supported" : "unsupported",
 		test_case->last_result, test_case->calls,
-		test_case->calls_completed, valid ? "pass" : "fail",
+		test_case->calls_completed, test_case->stack_guard_bytes,
+		test_case->stack_guard_mismatches, valid ? "pass" : "fail",
 		(unsigned int)load_u16(before + NOD_FXSAVE_FCW_OFFSET),
 		(unsigned int)load_u16(after + NOD_FXSAVE_FCW_OFFSET),
 		(unsigned int)load_u16(before + NOD_FXSAVE_FSW_OFFSET),

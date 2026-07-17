@@ -14,6 +14,12 @@ nodrop_xstate_syscall_case:
 	pushq %r15
 	movq %rdi, %rbx
 	fxsave64 NOD_XSTATE_OFF_ORIGINAL_FXSAVE(%rbx)
+	movq $NOD_STACK_GUARD_BYTES, NOD_XSTATE_OFF_STACK_GUARD_BYTES(%rbx)
+	movq $0, NOD_XSTATE_OFF_STACK_GUARD_MISMATCHES(%rbx)
+	leaq -NOD_STACK_GUARD_BYTES(%rsp), %rdi
+	movq $NOD_STACK_GUARD_QWORDS, %rcx
+	movabsq $0x6e6f64726f707374, %rax
+	rep stosq
 
 	movl NOD_XSTATE_OFF_PATTERN(%rbx), %eax
 	testl %eax, %eax
@@ -127,6 +133,18 @@ nodrop_xstate_syscall_case:
 
 .Lsnapshot_after:
 	movq %r13, NOD_XSTATE_OFF_CALLS_COMPLETED(%rbx)
+	xorq %r9, %r9
+	leaq -NOD_STACK_GUARD_BYTES(%rsp), %rdi
+	movq $NOD_STACK_GUARD_QWORDS, %rcx
+	movabsq $0x6e6f64726f707374, %rax
+.Lstack_guard_loop:
+	cmpq %rax, (%rdi)
+	je .Lstack_guard_next
+	incq %r9
+.Lstack_guard_next:
+	addq $8, %rdi
+	loop .Lstack_guard_loop
+	movq %r9, NOD_XSTATE_OFF_STACK_GUARD_MISMATCHES(%rbx)
 	cmpl $0, NOD_XSTATE_OFF_AVX(%rbx)
 	jne .Lsnapshot_after_avx
 	fxsave64 NOD_XSTATE_OFF_AFTER_FXSAVE(%rbx)

@@ -129,7 +129,11 @@ make sysdig-bench VM=nodrop-compare-68 \
 
 Lua 套件在保持原始采集范围和 `.buf` 流不变的前提下，对比仅运行 workload、原始采集、Lua 计数和分析选择四种执行模式。Sysdig 套件在 `baseline`、`nodrop-global`、`sysdig-kmod` 和 `sysdig-modern-bpf` 之间固定 system-global scope、snaplen 80、原生未压缩输出、共同 workload 矩阵和 common-event oracle。Debug Guest 只用于功能回归；正式测量必须使用对应的固定性能 Guest。详见[性能测试](benchmarking.zh-CN.md)。
 
+Sysdig provision v2 bundle 必须包含固定的 musl/Lua monitor 构建归档和受版本控制的配方哈希。对比 smoke 与 formal 都必须从已验证 bundle materialize 这些依赖；formal 必须在 egress isolation 生效后执行，并保留 `build-dependency-materialization.json`。测试必须拒绝 traversal、link、特殊或重复 archive member、配方/归档漂移、缺失的 materialization 证据、输出树漂移，以及任何恢复 snapshot 依赖保留或网络 bootstrap 的路径。
+
 Lua 套件要求每种模式一次 warm-up、带 seed 的平衡顺序、正式运行十次记录、保留可见失败行，并分别统计 raw/analysis 字节。结果报告 P50/P95/P99 和 CV；吞吐或 producer throughput CV 超过 5%，或 latency-P99 CV 超过 10%时，整组结果均不可判定。
+
+正式 Lua 运行要求 source tree 为 clean。完整 Host/Guest 验收通过后，Runner 会把精确 16 文件 bundle 原子保存在 `lua-overhead/accepted-runs/<full-source-commit>/<run-id>/`；现有 `series/<environment-fingerprint>/` 仍是唯一的 regression baseline 输入。测试必须证明 `accepted-runs/` 不会被 regression 选择扫描，多次 accepted run 不会替换 series，并且 acceptance committed 前的失败或中断会删除本次 run 的 pending 或已晋升路径。
 
 ### Lua Benchmark 证据门禁
 

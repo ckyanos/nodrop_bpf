@@ -21,7 +21,12 @@
 #define NOD_XSTATE_OFF_CALLS 2088
 #define NOD_XSTATE_OFF_LAST_RESULT 2096
 #define NOD_XSTATE_OFF_CALLS_COMPLETED 2104
-#define NOD_XSTATE_CASE_BYTES 2112
+#define NOD_XSTATE_OFF_STACK_GUARD_BYTES 2112
+#define NOD_XSTATE_OFF_STACK_GUARD_MISMATCHES 2120
+#define NOD_XSTATE_CASE_BYTES 2176
+
+#define NOD_STACK_GUARD_BYTES 128
+#define NOD_STACK_GUARD_QWORDS (NOD_STACK_GUARD_BYTES / 8)
 
 #ifndef __ASSEMBLER__
 
@@ -55,6 +60,8 @@ struct nodrop_xstate_case {
 	uint64_t calls;
 	int64_t last_result;
 	uint64_t calls_completed;
+	uint64_t stack_guard_bytes;
+	uint64_t stack_guard_mismatches;
 };
 
 _Static_assert(sizeof(struct nodrop_xstate_snapshot) ==
@@ -100,6 +107,12 @@ _Static_assert(offsetof(struct nodrop_xstate_case, last_result) ==
 _Static_assert(offsetof(struct nodrop_xstate_case, calls_completed) ==
 	       NOD_XSTATE_OFF_CALLS_COMPLETED,
 	       "completed offset changed");
+_Static_assert(offsetof(struct nodrop_xstate_case, stack_guard_bytes) ==
+	       NOD_XSTATE_OFF_STACK_GUARD_BYTES,
+	       "stack guard byte-count offset changed");
+_Static_assert(offsetof(struct nodrop_xstate_case, stack_guard_mismatches) ==
+	       NOD_XSTATE_OFF_STACK_GUARD_MISMATCHES,
+	       "stack guard mismatch offset changed");
 _Static_assert(sizeof(struct nodrop_xstate_case) == NOD_XSTATE_CASE_BYTES,
 	       "xstate case layout changed");
 _Static_assert(alignof(struct nodrop_xstate_case) == 64,

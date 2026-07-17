@@ -5174,6 +5174,16 @@ class EvidenceTests(unittest.TestCase):
             catalog = root / "catalog"
             old = catalog / "series" / ("c" * 64)
             old.mkdir(parents=True)
+            current_run = (
+                catalog
+                / "accepted-runs"
+                / ("f" * 40)
+                / "20260715T000000Z-f0ff224"
+            )
+            current_run.mkdir(parents=True)
+            (current_run / "not-a-regression-baseline.txt").write_text(
+                "ignored by series selection\n", encoding="utf-8"
+            )
             write_tsv(
                 old / "summary.tsv",
                 SUMMARY_COLUMNS,
@@ -5215,7 +5225,13 @@ class EvidenceTests(unittest.TestCase):
                     accepted_baseline=str(catalog),
                 )
             )
-            suite._validate_accepted_baseline = lambda _root: "c" * 64
+            validated_roots = []
+
+            def validate_only_series(candidate):
+                validated_roots.append(candidate)
+                return "c" * 64
+
+            suite._validate_accepted_baseline = validate_only_series
             suite.manifest["environment_fingerprint"] = "d" * 64
             comparisons = suite.build_comparisons(
                 [
@@ -5233,6 +5249,8 @@ class EvidenceTests(unittest.TestCase):
             ]
             self.assertTrue(rows)
             self.assertTrue(all(row["result"] == "new-series" for row in rows))
+            self.assertEqual(set(validated_roots), {old})
+            self.assertNotIn(current_run, validated_roots)
 
     def test_accepted_baseline_copies_guest_noise_and_suite_settle_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -21,9 +21,9 @@ CAPABILITY_RE = re.compile(
     re.MULTILINE,
 )
 READY_WATERMARK_RE = re.compile(
-    r"^ready pid=(\d+) threads=2 phases=2 buffer_size=\d+ "
+    r"^ready pid=(\d+) threads=(1|2) phases=2 buffer_size=\d+ "
     r"write_event_bytes=136 writes_per_phase=(\d+) payload_bytes=80 "
-    r"tids=(\d+),(\d+)$",
+    r"tids=([0-9]+(?:,[0-9]+)?)$",
     re.MULTILINE,
 )
 READY_STOP_RE = re.compile(
@@ -54,6 +54,12 @@ LUA_COUNTER_FIELDS = (
     "lua_events_processed",
     "lua_results_emitted",
     *LUA_ERROR_FIELDS,
+)
+DMESG_BAD_RE = re.compile(
+    r"Oops|BUG|WARNING|WARN|invalid opcode|segfault|general protection|"
+    r"kernel panic|RCU stall|verifier|invalid access|stack bounds|"
+    r"unbounded loop|invalid mem size",
+    re.IGNORECASE,
 )
 
 
@@ -120,6 +126,8 @@ def validate_record(values: dict[str, str], *, avx: str) -> dict[str, object]:
         "result",
         "calls",
         "completed",
+        "stack_guard_bytes",
+        "stack_guard_mismatches",
         "status",
     }
     required.update(f"{component}_{side}" for component in HEX_LENGTHS for side in ("before", "after"))
@@ -133,15 +141,27 @@ def validate_record(values: dict[str, str], *, avx: str) -> dict[str, object]:
     tid = positive_integer(values, "tid")
     calls = positive_integer(values, "calls")
     completed = nonnegative_integer(values, "completed")
+    stack_guard_bytes = positive_integer(values, "stack_guard_bytes")
+    stack_guard_mismatches = nonnegative_integer(
+        values, "stack_guard_mismatches"
+    )
     result = signed_integer(values, "result")
     if worker not in (0, 1) or pattern != worker:
         raise ValidationError(
             f"worker/pattern mismatch: worker={worker} pattern={pattern}"
         )
-    if values["status"] != "pass" or completed != calls or result <= 0:
+    if (
+        values["status"] != "pass"
+        or completed != calls
+        or result <= 0
+        or stack_guard_bytes != 128
+        or stack_guard_mismatches != 0
+    ):
         raise ValidationError(
             "sentinel execution failed: "
-            f"status={values['status']} calls={calls} completed={completed} result={result}"
+            f"status={values['status']} calls={calls} completed={completed} "
+            f"result={result} stack_guard_bytes={stack_guard_bytes} "
+            f"stack_guard_mismatches={stack_guard_mismatches}"
         )
     if values["avx"] != avx:
         raise ValidationError(
@@ -240,20 +260,33 @@ def validate_watermark(path: Path) -> dict[str, object]:
     avx, records, text = parse_target_log(path)
     ready = READY_WATERMARK_RE.search(text)
     if ready is None:
-        raise ValidationError(f"two-thread watermark ready marker missing: {path}")
-    writes_per_phase = int(ready.group(2))
-    tids = (int(ready.group(3)), int(ready.group(4)))
+        raise ValidationError(f"watermark ready marker missing: {path}")
+    threads = int(ready.group(2))
+    writes_per_phase = int(ready.group(3))
+    tids = tuple(int(value) for value in ready.group(4).split(","))
+    if len(tids) != threads:
+        raise ValidationError(
+            f"watermark ready TID count mismatch: threads={threads} tids={tids}"
+        )
     by_key = {(str(record["phase"]), int(record["worker"])): record for record in records}
-    expected = {(f"watermark-{phase}", worker) for phase in (1, 2) for worker in (0, 1)}
+    expected = {
+        (f"watermark-{phase}", worker)
+        for phase in (1, 2)
+        for worker in range(threads)
+    }
     if set(by_key) != expected or len(records) != len(expected):
         raise ValidationError(
             f"watermark sentinel matrix mismatch: expected={sorted(expected)} saw={sorted(by_key)}"
         )
     for phase in (1, 2):
-        phase_records = [by_key[(f"watermark-{phase}", worker)] for worker in (0, 1)]
-        require_cross_thread_isolation(
-            phase_records, avx=avx, label=f"watermark-{phase}"
-        )
+        phase_records = [
+            by_key[(f"watermark-{phase}", worker)]
+            for worker in range(threads)
+        ]
+        if threads == 2:
+            require_cross_thread_isolation(
+                phase_records, avx=avx, label=f"watermark-{phase}"
+            )
         for worker, record in enumerate(phase_records):
             if record["tid"] != tids[worker]:
                 raise ValidationError(
@@ -263,12 +296,17 @@ def validate_watermark(path: Path) -> dict[str, object]:
                 raise ValidationError(
                     f"watermark worker {worker} syscall result/count mismatch: {record}"
                 )
-    for worker in (0, 1):
+    for worker in range(threads):
         if by_key[("watermark-1", worker)]["fingerprint"] != by_key[("watermark-2", worker)]["fingerprint"]:
             raise ValidationError(
                 f"watermark worker {worker} pattern changed between handoffs"
             )
-    return {"avx": avx, "records": len(records), "tids": list(tids)}
+    return {
+        "avx": avx,
+        "threads": threads,
+        "records": len(records),
+        "tids": list(tids),
+    }
 
 
 def validate_stop(path: Path) -> dict[str, object]:
@@ -313,6 +351,40 @@ def load_status(path: Path) -> dict[str, object]:
     if not isinstance(status, dict):
         raise ValidationError(f"status is not an object: {path}")
     return status
+
+
+def validate_dmesg(path: Path) -> None:
+    text = require_file(path, "dmesg delta").read_text(
+        encoding="utf-8", errors="replace"
+    )
+    match = DMESG_BAD_RE.search(text)
+    if match is not None:
+        raise ValidationError(
+            f"dmesg contains disallowed runtime evidence {match.group(0)!r}: {path}"
+        )
+
+
+def validate_watermark_proof(path: Path) -> None:
+    try:
+        proof = json.loads(
+            require_file(path, "watermark conservation proof").read_text(
+                encoding="utf-8"
+            )
+        )
+    except json.JSONDecodeError as exc:
+        raise ValidationError(f"invalid watermark proof {path}: {exc}") from exc
+    conservation = proof.get("conservation") if isinstance(proof, dict) else None
+    if (
+        not isinstance(proof, dict)
+        or proof.get("schema") != "nodrop.watermark.verification/v1"
+        or proof.get("result") != "pass"
+        or proof.get("producer_write_conservation") is not True
+        or not isinstance(conservation, dict)
+        or conservation.get("all_layers_equal") is not True
+        or conservation.get("drops") != 0
+        or conservation.get("invariant_violations") != 0
+    ):
+        raise ValidationError(f"watermark conservation proof failed: {path}")
 
 
 def validate_mode_status(path: Path, mode: str) -> None:
@@ -417,14 +489,15 @@ def validate_evidence(evidence_root: Path) -> dict[str, object]:
         mode_root = evidence_root / mode
         watermark_root = mode_root / "watermark"
         stop_root = mode_root / "armed-stop"
-        watermark = validate_watermark(
-            watermark_root / "threads-2" / "target.log"
-        )
         stop = validate_stop(stop_root / "target.log")
-        observed_avx.update((str(watermark["avx"]), str(stop["avx"])))
-        validate_mode_status(
-            watermark_root / "threads-2" / "status.phase1.json", mode
-        )
+        observed_avx.add(str(stop["avx"]))
+        for threads in (1, 2):
+            thread_root = watermark_root / f"threads-{threads}"
+            watermark = validate_watermark(thread_root / "target.log")
+            observed_avx.add(str(watermark["avx"]))
+            validate_mode_status(thread_root / "status.phase1.json", mode)
+            validate_watermark_proof(thread_root / "verification.json")
+            cases[f"{mode}-watermark-{threads}"] = watermark
         if mode == "raw":
             validate_mode_status(stop_root / "status.armed.json", mode)
         else:
@@ -434,18 +507,13 @@ def validate_evidence(evidence_root: Path) -> dict[str, object]:
             )
         parse_lifecycle(watermark_root / "lifecycle.txt")
         parse_lifecycle(stop_root / "lifecycle.env")
-        require_file(watermark_root / "dmesg.delta.log", "watermark dmesg delta")
-        require_file(stop_root / "dmesg.delta.log", "STOP dmesg delta")
-        require_file(
-            watermark_root / "threads-2" / "verification.json",
-            "watermark conservation proof",
-        )
-        cases[f"{mode}-watermark"] = watermark
+        validate_dmesg(watermark_root / "dmesg.delta.log")
+        validate_dmesg(stop_root / "dmesg.delta.log")
         cases[f"{mode}-stop"] = stop
     if len(observed_avx) != 1:
         raise ValidationError(f"AVX capability changed across cases: {observed_avx}")
     return {
-        "schema": "nodrop.xstate.sentinel/v1",
+        "schema": "nodrop.xstate.sentinel/v2",
         "status": "pass",
         "avx": next(iter(observed_avx)),
         "cases": cases,
@@ -465,7 +533,7 @@ def main() -> int:
         print(f"FAIL: {exc}")
         return 1
     print(
-        "PASS: x87/MXCSR/XMM"
+        "PASS: original-stack guard and x87/MXCSR/XMM"
         + ("/YMM" if proof["avx"] == "supported" else " (YMM unsupported)")
         + " preserved across raw/Lua watermark and STOP handoffs"
     )

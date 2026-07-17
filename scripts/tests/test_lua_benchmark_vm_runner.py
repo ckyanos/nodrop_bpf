@@ -1590,6 +1590,23 @@ def write_sysdig_provision_bundle(root: Path) -> Path:
         "source_dependencies": json.loads(
             json.dumps(validator.SYSDIG_SOURCE_DEPENDENCIES)
         ),
+        "nodrop_build_inputs": {
+            "schema": validator.NODROP_BUILD_INPUTS_SCHEMA,
+            "architecture": validator.NODROP_BUILD_INPUTS_ARCHITECTURE,
+            "archives": {
+                name: {
+                    **json.loads(json.dumps(value)),
+                    "bytes": 1,
+                }
+                for name, value in validator.NODROP_BUILD_INPUT_ARCHIVES.items()
+            },
+            "recipes": {
+                name: {"path": path, "sha256": str(index) * 64}
+                for index, (name, path) in enumerate(
+                    validator.NODROP_BUILD_INPUT_RECIPES.items(), start=1
+                )
+            },
+        },
         "inputs": {
             name: {"path": path, "sha256": digest, "bytes": 1}
             for name, (path, digest) in validator.SYSDIG_PROVISION_INPUTS.items()
@@ -1609,8 +1626,8 @@ def write_sysdig_provision_bundle(root: Path) -> Path:
             "libc": "libc fixture",
         },
     }
-    write_json(root / "manifest.json", manifest)
-    return root / "manifest.json"
+    write_json(root / "provision.fixture.json", manifest)
+    return root / "provision.fixture.json"
 
 
 def write_sysdig_host_evidence(
@@ -1862,6 +1879,46 @@ def write_sysdig_formal_fixture(
     provision = json.loads(provision_path.read_text(encoding="utf-8"))
     (result / "sysdig-provision.json").write_bytes(provision_path.read_bytes())
     provision_sha = file_sha256(result / "sysdig-provision.json")
+    build_dependency_materialization = {
+        "schema": (
+            "nodrop.benchmark.nodrop-build-dependency-materialization/v1"
+        ),
+        "status": "installed",
+        "run_id": "20260715T000000Z-f0ff224",
+        "evidence_class": "formal",
+        "source_snapshot_sha256": "b" * 64,
+        "provision_manifest_sha256": provision_sha,
+        "architecture": "x86_64",
+        "install_layout": "repository-root",
+        "inputs": {
+            name: {"sha256": value["sha256"], "bytes": value["bytes"]}
+            for name, value in sorted(
+                provision["nodrop_build_inputs"]["archives"].items()
+            )
+        },
+        "recipes": provision["nodrop_build_inputs"]["recipes"],
+        "outputs": {
+            "musl": {
+                "tree_sha256": "4" * 64,
+                "file_count": 2,
+                "bytes": 2,
+                "libc_a_sha256": "5" * 64,
+            },
+            "lua": {
+                "tree_sha256": "6" * 64,
+                "file_count": 3,
+                "bytes": 3,
+                "lua_h_sha256": "7" * 64,
+                "lapi_c_sha256": "8" * 64,
+                "linit_c_sha256": "9" * 64,
+            },
+            "musl_specs_sha256": "a" * 64,
+        },
+    }
+    write_json(
+        result / "build-dependency-materialization.json",
+        build_dependency_materialization,
+    )
     environment = sysdig_formal_environment()
     noise = sysdig_guest_noise_evidence()
     write_json(result / "guest-noise-control.json", noise)
@@ -1957,6 +2014,11 @@ def write_sysdig_formal_fixture(
         "sysdig_provision": validator.sysdig_provision_fingerprint_identity(
             provision, provision_sha
         ),
+        "build_dependency_materialization": (
+            validator.sysdig_build_dependency_fingerprint_identity(
+                build_dependency_materialization
+            )
+        ),
     }
     fingerprint = validator.canonical_sha256(fingerprint_payload)
     rows: list[dict[str, object]] = []
@@ -1976,6 +2038,10 @@ def write_sysdig_formal_fixture(
         return entry
 
     record(result / "sysdig-provision.json", "sysdig-provision")
+    record(
+        result / "build-dependency-materialization.json",
+        "build-dependency-materialization",
+    )
     record(result / "guest-egress-isolation.json", "guest-egress-isolation")
     schedules = [("warmup", 0)] + [
         ("measured", index) for index in range(1, validator.SYSDIG_REPEATS + 1)
@@ -2579,6 +2645,11 @@ def write_sysdig_formal_fixture(
             "version": validator.SYSDIG_VERSION,
             "source_commit": validator.SYSDIG_COMMIT,
         },
+        "build_dependency_materialization": {
+            "evidence": "build-dependency-materialization.json",
+            "sha256": json_sha256(build_dependency_materialization),
+            "identity": build_dependency_materialization,
+        },
         "cgroup_v2": {"available": True},
         "host_environment": environment,
         "environment": guest_environment,
@@ -2633,6 +2704,37 @@ def write_sysdig_formal_fixture(
 
 
 class LuaBenchmarkVmRunnerTests(unittest.TestCase):
+    def test_sysdig_build_dependency_fingerprint_is_stable_per_environment(self) -> None:
+        evidence = {
+            "schema": (
+                "nodrop.benchmark.nodrop-build-dependency-materialization/v1"
+            ),
+            "status": "installed",
+            "run_id": "20260715T000000Z-abcdef0",
+            "evidence_class": "formal",
+            "source_snapshot_sha256": "1" * 64,
+            "provision_manifest_sha256": "2" * 64,
+            "architecture": "x86_64",
+            "install_layout": "repository-root",
+            "inputs": {"musl": {"sha256": "3" * 64, "bytes": 1}},
+            "recipes": {"materializer": {"path": "fixture", "sha256": "4" * 64}},
+            "outputs": {"musl_specs_sha256": "5" * 64},
+        }
+        first = validator.sysdig_build_dependency_fingerprint_identity(evidence)
+        replay = copy.deepcopy(evidence)
+        replay["run_id"] = "20260716T000000Z-bcdef01"
+        replay["source_snapshot_sha256"] = "6" * 64
+        self.assertEqual(
+            first,
+            validator.sysdig_build_dependency_fingerprint_identity(replay),
+        )
+        changed = copy.deepcopy(evidence)
+        changed["outputs"]["musl_specs_sha256"] = "7" * 64
+        self.assertNotEqual(
+            first,
+            validator.sysdig_build_dependency_fingerprint_identity(changed),
+        )
+
     def test_host_cpu_shield_plan_uses_logical_complement_and_records_smt(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -3849,6 +3951,67 @@ else:
                 validator.accepted_baseline_fingerprint(target / "manifest.json"),
                 "a" * 64,
             )
+
+    def test_clean_formal_run_promotes_to_exact_commit_and_run_id_path(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "guest-output"
+            source.mkdir()
+            environment = formal_environment()
+            write_guest_baseline_files(source, environment)
+            run_id = "20260715T000000Z-f0ff224"
+            target = (
+                root
+                / "lua-overhead"
+                / "accepted-runs"
+                / ("f" * 40)
+                / run_id
+            )
+            stage = validator.stage_baseline(source, target)
+            write_host_baseline_evidence(stage, environment)
+            attestation_path = root / "runner-attestation.json"
+            write_json(attestation_path, runner_attestation(stage, environment))
+
+            self.assertEqual(
+                validator.promote_staged_accepted_run(
+                    stage, target, attestation_path
+                ),
+                "a" * 64,
+            )
+            self.assertEqual(validator.accepted_run_fingerprint(target), "a" * 64)
+            self.assertEqual(
+                {path.name for path in target.iterdir()},
+                validator.ACCEPTED_BASELINE_FILES,
+            )
+            self.assertEqual(len(list(target.iterdir())), 16)
+
+            wrong_run = target.parent / "20260715T000001Z-f0ff224"
+            with self.assertRaisesRegex(
+                validator.ValidationError, "attested run ID"
+            ):
+                validator.validate_accepted_run_target(
+                    wrong_run,
+                    target / "manifest.json",
+                    target / "runner-attestation.json",
+                )
+
+            dirty_source = root / "dirty-source"
+            dirty_source.mkdir()
+            write_guest_baseline_files(dirty_source, environment, dirty=True)
+            dirty_attestation = root / "dirty-attestation.json"
+            write_json(
+                dirty_attestation,
+                {
+                    **runner_attestation(target, environment),
+                    "run_id": run_id,
+                },
+            )
+            with self.assertRaisesRegex(validator.ValidationError, "clean source"):
+                validator.validate_accepted_run_target(
+                    target,
+                    dirty_source / "manifest.json",
+                    dirty_attestation,
+                )
 
     def test_runner_attestation_rejects_every_bound_evidence_tamper(self) -> None:
         tampered_files = (
@@ -5172,6 +5335,54 @@ cleanup_rc=$?
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep\n")
 
+    def test_uncommitted_accepted_run_is_rolled_back_but_committed_run_is_kept(
+        self,
+    ) -> None:
+        source = (ROOT / "scripts/lab/run-vm.sh").read_text(encoding="utf-8")
+        rollback_start = source.index("\nrollback_promoted_baseline()\n") + 1
+        rollback_end = source.index("\non_exit()\n", rollback_start)
+        rollback_function = source[rollback_start:rollback_end]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log_dir = root / "logs"
+            log_dir.mkdir()
+            attestation = root / "runner-attestation.json"
+            attestation.write_text("accepted\n", encoding="utf-8")
+            target = root / "accepted-run"
+            target.mkdir()
+            (target / "runner-attestation.json").write_bytes(attestation.read_bytes())
+            script = (
+                "set -euo pipefail\n"
+                + rollback_function
+                + f"\nLOG_DIR={str(log_dir)!r}\n"
+                + f"RUNNER_ATTESTATION_JSON={str(attestation)!r}\n"
+                + "formal_acceptance_committed=0\n"
+                + "baseline_promote_target=''\n"
+                + "baseline_promoted_by_run=0\n"
+                + "baseline_promotion_attempted=0\n"
+                + "baseline_stage_host=''\n"
+                + f"accepted_run_promote_target={str(target)!r}\n"
+                + "accepted_run_promoted_by_run=1\n"
+                + "accepted_run_promotion_attempted=1\n"
+                + "accepted_run_stage_host=''\n"
+                + "rollback_promoted_baseline\n"
+                + f"test ! -e {str(target)!r}\n"
+                + f"mkdir {str(target)!r}\n"
+                + f"cp {str(attestation)!r} {str(target / 'runner-attestation.json')!r}\n"
+                + "formal_acceptance_committed=1\n"
+                + "accepted_run_promoted_by_run=1\n"
+                + "rollback_promoted_baseline\n"
+                + f"test -d {str(target)!r}\n"
+            )
+            proc = subprocess.run(
+                ["bash", "-c", script],
+                text=True,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
     def test_bounded_remote_timeout_returns_to_restoration_path(self) -> None:
         source = (ROOT / "scripts/lab/run-vm.sh").read_text(encoding="utf-8")
         start = source.index("\nrun_managed_command()\n") + 1
@@ -5325,6 +5536,12 @@ check_selection sysdig-bench-smoke "sysdig-kmod'bad" io_pwrite_6s 2
         self.assertIn('formal lua benchmark requires VM=nodrop-perf-68', source)
         self.assertIn('formal lua benchmark requires VM_SNAPSHOT=clean', source)
         self.assertIn('formal lua benchmark requires BENCH_GOVERNOR=performance', source)
+        self.assertIn(
+            'formal lua benchmark requires a clean source worktree', source
+        )
+        self.assertIn(
+            'formal Lua benchmark source became dirty before snapshot creation', source
+        )
         self.assertIn('Guest noise-control smoke requires VM=nodrop-perf-68', source)
         self.assertIn('Guest noise-control smoke requires VM_SNAPSHOT=clean', source)
         self.assertIn(
@@ -5409,6 +5626,15 @@ check_selection sysdig-bench-smoke "sysdig-kmod'bad" io_pwrite_6s 2
         self.assertIn("renameat2", validator_source)
         self.assertIn("validate_exact_file_set", validator_source)
         self.assertEqual(source.count('rm -rf -- "${baseline_promote_target}"'), 1)
+        self.assertEqual(
+            source.count('rm -rf -- "${accepted_run_promote_target}"'), 1
+        )
+        self.assertIn('/accepted-runs"', source)
+        self.assertIn(
+            'accepted_run_promote_target="${lua_accepted_run_catalog_host}/${SOURCE_COMMIT}/${RUN_ID}"',
+            source,
+        )
+        self.assertIn("--accepted-run-promote", source)
 
         cleanup_function_at = source.index("\ncleanup()\n")
         pre_restore_at = source.index(
@@ -5465,14 +5691,33 @@ check_selection sysdig-bench-smoke "sysdig-kmod'bad" io_pwrite_6s 2
         guest_action_at = source.index(
             "run_bounded_ssh_run guest-action", before_workload_gate_at
         )
+        source_install_at = source.index(
+            "run_bounded_ssh source-snapshot-install", vm_start_at
+        )
+        bundle_verify_at = source.index(
+            "run_bounded_ssh sysdig-artifact-verify", source_install_at
+        )
+        egress_install_at = source.index(
+            "run_bounded_ssh formal-egress-install", bundle_verify_at
+        )
+        dependency_install_at = source.index(
+            "run_bounded_ssh build-dependency-install", egress_install_at
+        )
         after_workload_gate_at = source.index(
             "require_no_other_active_vms after-workload", guest_action_at
         )
         self.assertLess(preflight_vm_gate_at, shield_apply_at)
         self.assertLess(shield_apply_at, vm_start_at)
         self.assertLess(vm_start_at, before_workload_gate_at)
+        self.assertLess(source_install_at, bundle_verify_at)
+        self.assertLess(bundle_verify_at, egress_install_at)
+        self.assertLess(egress_install_at, dependency_install_at)
+        self.assertLess(dependency_install_at, guest_action_at)
         self.assertLess(before_workload_gate_at, guest_action_at)
         self.assertLess(guest_action_at, after_workload_gate_at)
+        self.assertNotIn("formal-dependency-preserve", source)
+        self.assertNotIn("formal-dependency-restore", source)
+        self.assertNotIn("guest_dependency_cache", source)
 
         collected_at = source.rindex("--collected-run")
         stage_at = source.rindex("--stage")
@@ -5633,16 +5878,27 @@ check_selection sysdig-bench-smoke "sysdig-kmod'bad" io_pwrite_6s 2
             self.assertEqual(completed_cli.stdout.strip(), fingerprint)
             attestation = evidence / "runner-attestation.json"
             run_id = "20260715T000000Z-f0ff224"
-            self.assertEqual(
-                validator.write_sysdig_runner_attestation(
-                    attestation,
-                    result,
-                    provision,
-                    evidence,
-                    run_id,
-                ),
-                fingerprint,
+            fixture_provision = (
+                validator.validate_sysdig_provision_manifest_contract(
+                    json.loads(provision.read_text(encoding="utf-8")),
+                    expected_kernel="6.8.0-124-generic",
+                )
             )
+            with mock.patch.object(
+                validator,
+                "validate_sysdig_provision_bundle",
+                return_value=fixture_provision,
+            ):
+                self.assertEqual(
+                    validator.write_sysdig_runner_attestation(
+                        attestation,
+                        result,
+                        provision,
+                        evidence,
+                        run_id,
+                    ),
+                    fingerprint,
+                )
             artifact = json.loads(
                 (result / "artifact_manifest.json").read_text(encoding="utf-8")
             )

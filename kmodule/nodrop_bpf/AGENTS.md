@@ -18,6 +18,13 @@ make smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
 scripts/tests/nodrop_bpf_kfunc_selfcheck.sh
 ```
 
+`nodrop_bpf_kfunc_selfcheck.sh` is Guest-only and requires an already loaded
+module. Never invoke it directly on the physical Host and never load the
+module there to satisfy this check. Run it only inside a runner-owned
+disposable Guest phase; if the selected VM target does not expose that phase,
+record it as not separately run and rely only on the VM-backed runtime gates
+that actually completed.
+
 Capture the matching dmesg interval and report final module state.
 
 ## Related Development Record

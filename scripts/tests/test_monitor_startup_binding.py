@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -14,6 +15,13 @@ STARTUP_SOURCE = ROOT / "monitor/src/startup.c"
 XSTATE_SOURCE = ROOT / "monitor/src/xstate_x86_64.S"
 MONITOR_CMAKE = ROOT / "monitor/CMakeLists.txt"
 MONITOR_LINKER = ROOT / "monitor/script_x86-64.ld"
+BUILD_DIR = Path(os.environ.get("BUILD_DIR", "build"))
+if not BUILD_DIR.is_absolute():
+    BUILD_DIR = ROOT / BUILD_DIR
+STARTUP_OBJECT = BUILD_DIR / "monitor/CMakeFiles/monitor.dir/src/startup.c.o"
+REQUIRE_BUILT_STARTUP_OBJECT = (
+    os.environ.get("NODROP_REQUIRE_BUILT_STARTUP_OBJECT") == "1"
+)
 
 
 def function_body(source: str, signature: str) -> str:
@@ -35,6 +43,11 @@ class MonitorStartupBindingTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.source = STARTUP_SOURCE.read_text(encoding="utf-8")
         cls.start = function_body(cls.source, "nod_start_main(int argc")
+        cls.startup_fail = function_body(cls.source, "nod_startup_fail(void)")
+        cls.bootstrap = function_body(
+            cls.source, "static int\nnod_bootstrap_stack_valid(size_t *sp"
+        )
+        cls.entry = function_body(cls.source, "hidden void _start_c")
 
     def test_policy_query_immediately_follows_monitor_fd_open(self) -> None:
         bind = re.search(
@@ -96,6 +109,163 @@ class MonitorStartupBindingTests(unittest.TestCase):
             restore,
             r"(?<![A-Za-z0-9_])ioctl\s*\([^;]*NOD_IOCTL_RESTORE_CONTEXT",
         )
+
+    def test_entry_requires_the_prebuilt_separated_stack(self) -> None:
+        self.assertNotIn("nod_prepare_separated_stack", self.source)
+        self.assertIn("initial_sp != stack->stack_addr", self.bootstrap)
+        self.assertIn("info_addr != stack->stack_info_addr", self.bootstrap)
+        self.assertIn("live_sp < stack->stack_start", self.bootstrap)
+        self.assertIn("live_sp >= stack->stack_end", self.bootstrap)
+        self.assertEqual(
+            self.entry.count("nod_bootstrap_stack_valid(sp, argc, argv, &stack)"),
+            2,
+        )
+        self.assertLess(
+            self.entry.rindex("nod_bootstrap_stack_valid(sp, argc, argv, &stack)"),
+            self.entry.index("__libc_start_main("),
+        )
+
+    def test_first_stack_validation_precedes_unrelocated_state_access(self) -> None:
+        first_validation = self.entry.index(
+            "nod_bootstrap_stack_valid(sp, argc, argv, &stack)"
+        )
+        for marker in (
+            "__info.fsbase",
+            "nod_start_main(argc, argv, argv + argc + 1)",
+            "for (i = argc + 1; argv[i]; i++);",
+            "size_t *auxv",
+            "for (i = 0; auxv[i]; i += 2)",
+            "rel = (void *) (base + dyn[DT_REL]);",
+            "rel = (void *) (base + dyn[DT_RELA]);",
+        ):
+            self.assertLess(first_validation, self.entry.index(marker), marker)
+
+    def test_pre_relocation_validation_failure_uses_raw_exit_syscall(self) -> None:
+        first_validation = self.entry.index(
+            "nod_bootstrap_stack_valid(sp, argc, argv, &stack)"
+        )
+        first_unrelocated_access = self.entry.index("__info.fsbase")
+        failure_path = self.entry[first_validation:first_unrelocated_access]
+
+        self.assertIn("nod_startup_fail();", failure_path)
+        self.assertNotIn("ASSERT_EXIT", failure_path)
+        self.assertNotIn("perror", failure_path)
+        self.assertNotRegex(failure_path, r"(?<!_)syscall\s*\(")
+
+        self.assertIn("always_inline, noreturn", self.source)
+        self.assertIn('register long nr __asm__("rax") = SYS_exit;', self.startup_fail)
+        self.assertIn('register long code __asm__("rdi") = -1;', self.startup_fail)
+        self.assertIn('__asm__ volatile("syscall"', self.startup_fail)
+        self.assertNotRegex(self.startup_fail, r"(?<!_)syscall\s*\(")
+
+    def test_startup_fail_and_all_entry_exit_edges_are_terminal(self) -> None:
+        self.assertIn(r'"\n\tud2"', self.startup_fail)
+        self.assertIn('"rcx", "r11", "cc", "memory"', self.startup_fail)
+        self.assertIn("__builtin_unreachable();", self.startup_fail)
+
+        self.assertEqual(self.entry.count("nod_startup_fail();"), 4)
+        self.assertNotIn("syscall(SYS_exit", self.entry)
+        self.assertNotIn("for(;;)", self.entry)
+
+        first_validation = self.entry.index(
+            "nod_bootstrap_stack_valid(sp, argc, argv, &stack)"
+        )
+        first_state_access = self.entry.index("__info.fsbase")
+        self.assertIn(
+            "nod_startup_fail();",
+            self.entry[first_validation:first_state_access],
+        )
+
+        fast_path = self.entry[
+            self.entry.index("if (likely(__info.fsbase != 0))") :
+            self.entry.index("for (i = argc + 1; argv[i]; i++);")
+        ]
+        self.assertLess(
+            fast_path.index("nod_start_main("),
+            fast_path.index("nod_startup_fail();"),
+        )
+
+        second_validation = self.entry.rindex(
+            "nod_bootstrap_stack_valid(sp, argc, argv, &stack)"
+        )
+        libc_start = self.entry.index("__libc_start_main(")
+        self.assertIn(
+            "nod_startup_fail();",
+            self.entry[second_validation:libc_start],
+        )
+        tail = self.entry[libc_start:]
+        self.assertLess(
+            tail.index("__libc_start_main("), tail.index("nod_startup_fail();")
+        )
+        self.assertEqual(tail.count("nod_startup_fail();"), 1)
+
+    def test_built_pre_relocation_validator_has_no_got_or_libc_call(self) -> None:
+        if not STARTUP_OBJECT.is_file():
+            if REQUIRE_BUILT_STARTUP_OBJECT:
+                self.fail(f"required built startup object is unavailable: {STARTUP_OBJECT}")
+            self.skipTest("built startup object is unavailable")
+        if STARTUP_OBJECT.stat().st_mtime_ns < STARTUP_SOURCE.stat().st_mtime_ns:
+            if REQUIRE_BUILT_STARTUP_OBJECT:
+                self.fail(f"built startup object predates startup source: {STARTUP_OBJECT}")
+            self.skipTest("built startup object predates startup source")
+
+        entry = subprocess.run(
+            [
+                "objdump",
+                "-drwC",
+                "-M",
+                "intel",
+                "--disassemble=_start_c",
+                str(STARTUP_OBJECT),
+            ],
+            check=True,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ).stdout
+        validator = subprocess.run(
+            [
+                "objdump",
+                "-drwC",
+                "-M",
+                "intel",
+                "--disassemble=nod_bootstrap_stack_valid",
+                str(STARTUP_OBJECT),
+            ],
+            check=True,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        ).stdout
+
+        self.assertIn("<_start_c>:", entry)
+        self.assertIn("<nod_bootstrap_stack_valid>:", validator)
+        pre_info = entry[: entry.index("__info")]
+        calls = [line for line in pre_info.splitlines() if re.search(r"\bcall\b", line)]
+        self.assertTrue(calls, "pre-relocation path must validate the stack")
+        self.assertTrue(
+            all("<nod_bootstrap_stack_valid>" in line for line in calls),
+            f"unexpected pre-relocation call(s): {calls}",
+        )
+        self.assertIn("syscall", pre_info)
+        self.assertNotRegex(pre_info, r"R_X86_64_(?:[^\s]*GOT[^\s]*|PLT32)")
+        self.assertNotRegex(validator, r"(?m)^\s*[0-9a-f]+:.*\bcall\b")
+        self.assertNotRegex(validator, r"R_X86_64_(?:[^\s]*GOT[^\s]*|PLT32)")
+
+        instruction_lines = [
+            line
+            for line in entry.splitlines()
+            if re.match(r"^\s*[0-9a-f]+:\s+(?:[0-9a-f]{2}\s+)+", line)
+        ]
+        syscall_indexes = [
+            index
+            for index, line in enumerate(instruction_lines)
+            if re.search(r"\bsyscall\b", line)
+        ]
+        self.assertEqual(len(syscall_indexes), 3)
+        for index in syscall_indexes:
+            self.assertLess(index + 1, len(instruction_lines))
+            self.assertRegex(instruction_lines[index + 1], r"\bud2\b")
 
 
 class MonitorXstateBoundaryTests(unittest.TestCase):
