@@ -52,6 +52,10 @@ make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
 
 The target runs a deterministic multi-process, multi-thread workload, prints Grafana access or tunnel information, holds the display for the requested interval, and then restores containers, module/BPF state, taint expectations, and VM state. Ctrl-C follows the same cleanup path.
 
+![Live NoDrop BPF Analysis dashboard](../assets/nodrop-bpf-analysis.png)
+
+This real dashboard was captured after `SHOWCASE READY` in disposable `kmod-noble-68`. It demonstrates live aggregation and visible zero-loss/analysis-health gates only; it is not benchmark or publication evidence.
+
 ## Services and Dashboards
 
 | Service or view | URL or path |

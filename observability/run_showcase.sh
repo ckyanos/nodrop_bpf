@@ -329,7 +329,7 @@ persist_evidence()
 	mkdir -p "${EVIDENCE_DIR}"
 	for name in status.json health.json snapshot.json analysis.metrics capture.metrics \
 		verify.log verify.err settle-state.json raw-buf-manifest.tsv \
-		analysis-jsonl-manifest.tsv; do
+		analysis-jsonl-manifest.tsv live-check.log live-check.err; do
 		source="${tmpdir}/${name}"
 		[[ -f "${source}" ]] || continue
 		cp -a "${source}" "${EVIDENCE_DIR}/${phase}-${name}"
@@ -588,19 +588,52 @@ verify_live_safety()
 	local min_results_emitted="$2"
 	local min_valid_records="$3"
 	local min_window_start_ns="$4"
-	local pid
+	local pid attempt max_attempts=3
+	local check_log="${tmpdir}/live-check.log"
+	local check_err="${tmpdir}/live-check.err"
 
-	for pid in "${workload_pids[@]}"; do
-		kill -0 "${pid}" >/dev/null 2>&1 || return 1
+	for ((attempt = 1; attempt <= max_attempts; ++attempt)); do
+		for pid in "${workload_pids[@]}"; do
+			kill -0 "${pid}" >/dev/null 2>&1 || return 1
+		done
+
+		fetch_showcase_state || return 1
+		: >"${check_log}"
+		: >"${check_err}"
+		if python3 "${ROOT_DIR}/scripts/tests/check_showcase_live.py" \
+			--state-dir "${tmpdir}" \
+			--min-exit-flush "${min_exit_flush}" \
+			--min-results-emitted "${min_results_emitted}" \
+			--min-valid-records "${min_valid_records}" \
+			--min-window-start-ns "${min_window_start_ns}" \
+			>"${check_log}" 2>"${check_err}"; then
+			if ((attempt > 1)); then
+				echo "OK: live showcase reconciled an in-flight layer counter after $((attempt - 1)) retry(s)"
+			fi
+			cat "${check_log}"
+			return 0
+		fi
+
+		# `seen` is incremented before `emitted` while an event is built and
+		# submitted. The control status reads a one-second stats-file projection,
+		# so retries cross that refresh boundary. Retry only this exact transient
+		# diagnostic; every drop, invariant, health, freshness, or progress failure
+		# remains immediate.
+		if ! grep -Fq 'FAIL: live layer conservation failed: ' "${check_err}"; then
+			cat "${check_err}" >&2
+			return 1
+		fi
+		if ((attempt == 1)); then
+			persist_evidence live-transient-inflight
+		fi
+		if ((attempt < max_attempts)); then
+			sleep 1.1
+		fi
 	done
 
-	fetch_showcase_state || return 1
-	python3 "${ROOT_DIR}/scripts/tests/check_showcase_live.py" \
-		--state-dir "${tmpdir}" \
-		--min-exit-flush "${min_exit_flush}" \
-		--min-results-emitted "${min_results_emitted}" \
-		--min-valid-records "${min_valid_records}" \
-		--min-window-start-ns "${min_window_start_ns}"
+	cat "${check_err}" >&2
+	persist_evidence live-inflight-timeout
+	return 1
 }
 
 capture_display_baseline()

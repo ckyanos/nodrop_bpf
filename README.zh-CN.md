@@ -90,6 +90,10 @@ make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
 
 Sidecar 只读取 analysis JSONL。即使 sidecar 停止，采集和原始 `.buf` 输出也会继续运行。
 
+![一次性 Guest 中的 NoDrop BPF 分析面板](docs/assets/nodrop-bpf-analysis.zh-CN.png)
+
+_截图来自一次性 `kmod-noble-68` 中的 `SHOWCASE READY` 阶段。红色高频面板是分析策略告警；无丢失 gate、Lua 就绪、新鲜度、降级、非法行和 Lua 错误均保持显式可见。这是功能 Demo 证据，不是性能结果。_
+
 ## 快速开始
 
 构建环境需要 x86-64 Linux、与目标内核匹配的 headers、kernel BTF、Clang/LLVM、CMake、bpftool 和递归 Git submodule。

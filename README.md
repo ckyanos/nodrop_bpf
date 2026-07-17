@@ -90,6 +90,10 @@ make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
 
 The sidecar reads analysis JSONL only. If it stops, capture and raw `.buf` output continue unchanged.
 
+![NoDrop BPF Analysis dashboard in the disposable Guest](docs/assets/nodrop-bpf-analysis.png)
+
+_Captured after `SHOWCASE READY` in disposable `kmod-noble-68`. The red high-rate panel is an analysis-policy alert; the lossless gate, Lua readiness, freshness, degradation, invalid-line, and Lua-error panels remain explicit. This is functional Demo evidence, not a performance result._
+
 ## Quick start
 
 Requirements include x86-64 Linux, matching kernel headers, kernel BTF, Clang/LLVM, CMake, bpftool, and recursive Git submodules.

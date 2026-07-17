@@ -293,6 +293,20 @@ class RuntimeAcceptanceTimingTests(unittest.TestCase):
         self.assertIn("check_showcase_live.py", live)
         self.assertIn('--state-dir "${tmpdir}"', live)
         self.assertIn("nodrop_analysis_scope_recent_high_rate", checker)
+        self.assertIn("max_attempts=3", live)
+        self.assertIn("live-transient-inflight", live)
+        self.assertIn("live-inflight-timeout", live)
+        self.assertIn("grep -Fq 'FAIL: live layer conservation failed: '", live)
+        self.assertIn("sleep 1.1", live)
+        attempts = re.search(r"max_attempts=(\d+)", live)
+        interval = re.search(r"sleep ([0-9]+(?:\.[0-9]+)?)", live)
+        self.assertIsNotNone(attempts)
+        self.assertIsNotNone(interval)
+        assert attempts is not None and interval is not None
+        self.assertGreater(
+            (int(attempts.group(1)) - 1) * float(interval.group(1)),
+            1.0,
+        )
         self.assertNotIn('status_json="$(nodrop_bpf status --json)"', live)
         self.assertNotIn('snapshot_json="$(curl', live)
 

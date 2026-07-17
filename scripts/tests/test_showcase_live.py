@@ -141,6 +141,21 @@ class ShowcaseLiveCheckerTests(unittest.TestCase):
                 },
             )
 
+    def test_single_snapshot_layer_gap_remains_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            state_dir = Path(temporary)
+            self._write_fixture(state_dir)
+            status_path = state_dir / "status.json"
+            status = json.loads(status_path.read_text(encoding="utf-8"))
+            status["ebpf_seen"] = status["ebpf_emitted"] + 1
+            status_path.write_text(json.dumps(status), encoding="utf-8")
+
+            with self.assertRaisesRegex(
+                AssertionError,
+                r"live layer conservation failed: ebpf_seen=101 ebpf_emitted=100",
+            ):
+                self._verify(state_dir)
+
     def test_exit_batch_accepts_new_complete_high_rate_before_latest_partial(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             state_dir = Path(temporary)

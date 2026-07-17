@@ -52,6 +52,10 @@ make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
 
 该目标运行确定性的多进程、多线程 workload，打印 Grafana 访问或 tunnel 信息，在指定时长内保持展示，然后恢复 containers、模块/BPF 状态、taint 预期和 VM 状态。Ctrl-C 也会进入相同的清理路径。
 
+![NoDrop BPF 实时分析面板](../assets/nodrop-bpf-analysis.zh-CN.png)
+
+这张真实 dashboard 截取自一次性 `kmod-noble-68` 的 `SHOWCASE READY` 阶段，只用于展示实时聚合以及显式的无丢失/分析健康 gate；它不是 benchmark 或公开发布证据。
+
 ## 服务与面板
 
 | 服务或视图 | URL 或路径 |
