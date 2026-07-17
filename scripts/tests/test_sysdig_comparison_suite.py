@@ -83,6 +83,38 @@ class SysdigComparisonParserTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "run ID"):
             suite.guest_egress_nft_script("not-a-run", ssh)
 
+    def test_guest_egress_structural_digest_excludes_live_counter_values(self):
+        document = {
+            "nftables": [
+                {"metainfo": {"version": "1.0.9"}},
+                {
+                    "counter": {
+                        "family": "inet",
+                        "table": "nodrop_bench_offline",
+                        "name": "blocked_ipv4",
+                        "bytes": 73,
+                        "packets": 1,
+                    }
+                },
+                {"rule": {"comment": "reject-other-ipv4", "expr": []}},
+            ]
+        }
+        with mock.patch.object(suite, "_nft_json", return_value=document):
+            normalized = suite._nft_stateless_ruleset()
+        counter = normalized["nftables"][1]["counter"]
+        self.assertNotIn("bytes", counter)
+        self.assertNotIn("packets", counter)
+        self.assertEqual(document["nftables"][1]["counter"]["packets"], 1)
+        changed = json.loads(json.dumps(document))
+        changed["nftables"][1]["counter"]["bytes"] = 7300
+        changed["nftables"][1]["counter"]["packets"] = 100
+        with mock.patch.object(suite, "_nft_json", return_value=changed):
+            normalized_changed = suite._nft_stateless_ruleset()
+        self.assertEqual(
+            suite._canonical_json_sha256(normalized),
+            suite._canonical_json_sha256(normalized_changed),
+        )
+
     def test_smoke_records_egress_isolation_as_explicitly_not_required(self):
         with tempfile.TemporaryDirectory() as temp:
             runner = suite.SysdigComparisonSuite.__new__(

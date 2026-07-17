@@ -115,6 +115,8 @@ Provision contract v2 还携带构建 NoDrop monitor 所需的固定 musl 1.2.3 
 
 离线是强制执行的运行时属性，不是基于 artifact 已预下载的假设。源码和不可变 bundle 传输完成后，正式 Host runner 会在 Guest 中安装专用、fail-closed 的 `inet` nftables output chain。它只放行 loopback，以及到精确 SSH 管理 peer 的 established/related 流量；其余 IPv4 和 IPv6 数据包都会经过命名 counter 后被拒绝。安装必须通过基于 counter 增量的阻断 probe；live ruleset 会在 handoff 前以及最后一个 Guest 命令中再次验证，并一直保留到 Host 还原 `clean` snapshot。`guest-egress-isolation.json` 与 `guest-egress-isolation.pre-handoff.json` 会进入 Sysdig fingerprint 和 attestation；smoke 只记录 `not-required-smoke`，不能宣称具备正式隔离。
 
+Ruleset digest 会绑定 table、chain、rule、comment、handle 和 counter 身份，但不包含命名 counter 的实时 packet/byte 数值。这些数值在出现被阻断流量时本就应增长，并会作为独立的单调证据校验，因此后台被拒绝的数据包不会被误判为 ruleset 结构变化。
+
 NoDrop `.buf` 和 Sysdig `.scap` 保持各自原生格式。原始文件字节和 cgroup 文件系统 I/O 是有效成本指标，但不能证明编码效率。NoDrop 与 Sysdig 的内部事件定义也不同，因此各自报告，不能合并成跨工具 success ratio。
 
 CPU 必须结合 workload 和 collector 总量解读。NoDrop monitor 在生产线程中执行，成本计入 workload cgroup；Sysdig 采集主要在 daemon 中执行，成本计入 collector cgroup。因此，只比较 collector CPU 不是公平的跨工具结论。

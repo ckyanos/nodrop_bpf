@@ -11,6 +11,7 @@ the first failed formal capture is retained for diagnosis and stops the suite.
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import grp
 import hashlib
@@ -1055,15 +1056,25 @@ def _nft_json(arguments: Sequence[str]) -> Dict[str, object]:
 
 
 def _nft_stateless_ruleset() -> Dict[str, object]:
-    return _nft_json(
-        [
-            "--stateless",
-            "list",
-            "table",
-            EGRESS_TABLE_FAMILY,
-            EGRESS_TABLE_NAME,
-        ]
+    document = copy.deepcopy(
+        _nft_json(
+            [
+                "--stateless",
+                "list",
+                "table",
+                EGRESS_TABLE_FAMILY,
+                EGRESS_TABLE_NAME,
+            ]
+        )
     )
+    for entry in document["nftables"]:
+        if not isinstance(entry, dict):
+            continue
+        counter = entry.get("counter")
+        if isinstance(counter, dict):
+            counter.pop("bytes", None)
+            counter.pop("packets", None)
+    return document
 
 
 def _nft_counter_packets(name: str) -> int:
