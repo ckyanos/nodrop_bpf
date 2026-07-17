@@ -116,6 +116,8 @@ Any nonzero drop category or invariant failure violates the lossless contract. P
 
 Exit status `75` means the collector has closed new admission but an already-armed syscall or teardown phase is still pending. Preserve the state file and inspect the collector log, live `status --json`, armed/drain evidence, and the configured `completion_receipt` path in state. Do not send SIGKILL, delete state, unload the module, or start a replacement collector. Release the blocked syscall or resolve the reported teardown error, then retry the same stop command. Success requires a matching run ID/PID-start identity, a valid receipt, conserved eBPF/threadlet counters, one stop flush, and live `enabled=0`, `runtime_state=DISABLED`, `gate=0`, and `active_threads=0`.
 
+For the Sysdig comparison Guest, `rsyslog.service` and `systemd-timesyncd.service` are intentionally quiesced before all four modes, while `syslog.socket` remains present. A `passive-pending` drain involving an unexpected background daemon is evidence to preserve and investigate; do not add a broad signal or wake workaround. Check `guest-noise-control.json` for the authenticated two-service policy and use the suite's exact live-restore or clean-snapshot path. This benchmark-only boundary does not imply that an arbitrary production daemon can be stopped within a fixed deadline.
+
 ## Benchmark Is Inconclusive or Not Comparable
 
 ```bash

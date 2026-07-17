@@ -1285,7 +1285,10 @@ class GuestNoiseControlTests(unittest.TestCase):
             control = GuestNoiseControl(
                 Path(tmp) / "guest-noise-control.json",
                 required=True,
-                quiesce_service_units=("systemd-timesyncd.service",),
+                quiesce_service_units=(
+                    "systemd-timesyncd.service",
+                    "rsyslog.service",
+                ),
             )
             states = {
                 "custom.timer": noise_unit_state("custom.timer"),
@@ -1301,6 +1304,11 @@ class GuestNoiseControlTests(unittest.TestCase):
                     active_state="active",
                     sub_state="running",
                 ),
+                "rsyslog.service": noise_unit_state(
+                    "rsyslog.service",
+                    active_state="active",
+                    sub_state="running",
+                ),
             }
             with mock.patch.object(
                 control, "_list_timer_units", return_value=["custom.timer"]
@@ -1313,7 +1321,11 @@ class GuestNoiseControlTests(unittest.TestCase):
 
             self.assertEqual(
                 control.quiesce_service_units,
-                ["systemd-timesyncd.service"],
+                ["rsyslog.service", "systemd-timesyncd.service"],
+            )
+            self.assertEqual(
+                control.before["rsyslog.service"]["active_state"],
+                "active",
             )
             self.assertEqual(
                 control.before["systemd-timesyncd.service"]["active_state"],
@@ -1321,18 +1333,23 @@ class GuestNoiseControlTests(unittest.TestCase):
             )
             self.assertEqual(
                 control.fingerprint_contract()["quiesce_service_units"],
-                ["systemd-timesyncd.service"],
+                ["rsyslog.service", "systemd-timesyncd.service"],
             )
-            fingerprint_state = control.fingerprint_contract()[
+            fingerprint_states = control.fingerprint_contract()[
                 "quiesce_service_states"
-            ]["systemd-timesyncd.service"]
-            self.assertEqual(fingerprint_state["active_state"], "active")
-            self.assertNotIn(
-                "active_enter_timestamp_monotonic", fingerprint_state
+            ]
+            self.assertEqual(
+                set(fingerprint_states),
+                {"rsyslog.service", "systemd-timesyncd.service"},
             )
+            for fingerprint_state in fingerprint_states.values():
+                self.assertEqual(fingerprint_state["active_state"], "active")
+                self.assertNotIn(
+                    "active_enter_timestamp_monotonic", fingerprint_state
+                )
             self.assertEqual(
                 control.evidence["policy"]["quiesce_service_units"],
-                ["systemd-timesyncd.service"],
+                ["rsyslog.service", "systemd-timesyncd.service"],
             )
 
     def test_quiesce_service_overlap_with_timer_trigger_fails_closed(self):
@@ -2961,15 +2978,24 @@ class GuestNoiseControlTests(unittest.TestCase):
             control = GuestNoiseControl(
                 Path(tmp) / "guest-noise-control.json",
                 required=True,
-                quiesce_service_units=("systemd-timesyncd.service",),
+                quiesce_service_units=(
+                    "rsyslog.service",
+                    "systemd-timesyncd.service",
+                ),
             )
-            before = noise_unit_state(
-                "systemd-timesyncd.service",
-                active_state="active",
-                sub_state="running",
-            )
-            masked = masked_noise_unit_state("systemd-timesyncd.service")
-            control.before = {"systemd-timesyncd.service": before}
+            before = {
+                unit: noise_unit_state(
+                    unit,
+                    active_state="active",
+                    sub_state="running",
+                )
+                for unit in control.quiesce_service_units
+            }
+            masked = {
+                unit: masked_noise_unit_state(unit)
+                for unit in control.quiesce_service_units
+            }
+            control.before = before
             completed = subprocess.CompletedProcess([], 0, "", "")
             with mock.patch.object(
                 control, "_systemctl", return_value=completed
@@ -2981,9 +3007,9 @@ class GuestNoiseControlTests(unittest.TestCase):
                 control,
                 "_capture_units",
                 side_effect=[
-                    {"systemd-timesyncd.service": masked},
-                    {"systemd-timesyncd.service": before},
-                    {"systemd-timesyncd.service": before},
+                    masked,
+                    before,
+                    before,
                 ],
             ), mock.patch(
                 "lua_overhead_suite.time.sleep", return_value=None
@@ -2992,30 +3018,15 @@ class GuestNoiseControlTests(unittest.TestCase):
                 self.assertEqual(control.restore(), [])
 
             commands = [call.args for call in systemctl.call_args_list]
-            self.assertIn(
-                (
-                    "mask",
-                    "--runtime",
-                    "--",
-                    "systemd-timesyncd.service",
-                ),
-                commands,
-            )
-            self.assertIn(
-                ("stop", "--", "systemd-timesyncd.service"), commands
-            )
-            self.assertIn(
-                (
-                    "unmask",
-                    "--runtime",
-                    "--",
-                    "systemd-timesyncd.service",
-                ),
-                commands,
-            )
-            self.assertIn(
-                ("start", "--", "systemd-timesyncd.service"), commands
-            )
+            for unit in control.quiesce_service_units:
+                self.assertIn(
+                    ("mask", "--runtime", "--", unit), commands
+                )
+                self.assertIn(("stop", "--", unit), commands)
+                self.assertIn(
+                    ("unmask", "--runtime", "--", unit), commands
+                )
+                self.assertIn(("start", "--", unit), commands)
             self.assertTrue(control.evidence["restore"]["exact_match"])
 
     def test_restore_waits_through_query_error_and_pending_job_until_exact(self):
@@ -3382,18 +3393,18 @@ class GuestNoiseControlTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             control, states, activity = self._ready_deferred_control(root)
-            control.quiesce_service_units = ["systemd-timesyncd.service"]
-            control.before["systemd-timesyncd.service"] = noise_unit_state(
+            control.quiesce_service_units = [
+                "rsyslog.service",
                 "systemd-timesyncd.service",
-                active_state="active",
-                sub_state="running",
-            )
-            control.created_runtime_masks.append(
-                "systemd-timesyncd.service"
-            )
-            states["systemd-timesyncd.service"] = masked_noise_unit_state(
-                "systemd-timesyncd.service"
-            )
+            ]
+            for unit in control.quiesce_service_units:
+                control.before[unit] = noise_unit_state(
+                    unit,
+                    active_state="active",
+                    sub_state="running",
+                )
+                control.created_runtime_masks.append(unit)
+                states[unit] = masked_noise_unit_state(unit)
             marker = write_deferred_marker(root)
             with mock.patch.dict(
                 os.environ,
@@ -3409,9 +3420,10 @@ class GuestNoiseControlTests(unittest.TestCase):
             selected = control.evidence["handoff"]["selected_units"]
             self.assertEqual(
                 selected["quiesce_services"],
-                ["systemd-timesyncd.service"],
+                ["rsyslog.service", "systemd-timesyncd.service"],
             )
-            self.assertIn("systemd-timesyncd.service", selected["all"])
+            for unit in control.quiesce_service_units:
+                self.assertIn(unit, selected["all"])
             summary = control.manifest_summary()
             self.assertTrue(summary["handoff"]["selected_units_valid"])
             self.assertTrue(summary["handoff_ready"])

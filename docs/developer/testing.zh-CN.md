@@ -147,6 +147,8 @@ Lua 套件要求每种模式一次 warm-up、带 seed 的平衡顺序、正式�
 
 每个 Redis 对比 case 都必须在四个模式中证明同一生命周期：在 workload cgroup 中启动 Redis，在 collector 启动前认证 ready，在采集期间执行业务请求，重新认证并停止精确的 Redis leader，证明其 case-owned Unix socket 已消失，最后才停止 collector。Readiness 证明要求 `TGID == PID`、精确 workload cgroup、稳定的 process/executable 身份，以及由 root 所有且权限精确为 `0700` 的 listener。正式执行还要求独立的 Redis-ready 文件系统 quiet 门禁在采集前达到 settled；smoke 必须保留明确的 `skipped-smoke` 证据，不能宣称执行了该门禁。
 
+Sysdig 套件有固定的采集前噪声合同：记录、runtime-mask 并停止 `rsyslog.service` 与 `systemd-timesyncd.service`，同时保持 `syslog.socket` 不变。四种对比模式都使用相同的 inactive 服务状态。Smoke 必须恢复两个服务并证明 takeover projection 精确一致；正式运行必须保持 mask 封存，直到 Host 恢复 `clean` snapshot。服务条目缺失、多余或被篡改都属于合同失败。这个受控 Guest 边界排除了已知会无限期阻塞 drain 的 rsyslog；它不会扩大产品 wake 策略，也不承诺任意活跃 daemon 都能 bounded stop。
+
 正式 Redis row 的 CPU total/user/system 和 I/O 值必须使用 `redis-benchmark` 业务命令紧邻前后的 cgroup 差值；`memory.peak` 必须使用业务结束后的绝对值。前后 sample 和 row 语义都是必需证据，不能用完整 service 生命周期 cgroup 总量替代这些业务窗口字段。
 
 NoDrop stop pending 必须把 enter/exit armed-map 证据与 queued same-thread task-work 完成分开。Armed map 为空只证明 enter/exit 配对。对于多 TID 集合，runner 最长只读采样三秒；map/BTF/owner 身份必须稳定，集合只能缩小。稳定余项会进入零唤醒 `passive-pending`，绝不能 broad wake。其 `pending_reason` 必须以确定性方式写明最终未解决 TID 数量，其他 status 禁止携带该字段。Singleton 只能使用现有经过精确认证的有界 journald adapter。

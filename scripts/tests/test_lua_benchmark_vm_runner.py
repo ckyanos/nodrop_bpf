@@ -652,8 +652,14 @@ def install_sysdig_drain_settle_fixture(
 
 
 def install_sysdig_passive_drain_fixture(
-    result: Path, case: Path, *, passive_pending: bool = False
+    result: Path,
+    case: Path,
+    *,
+    passive_pending: bool = False,
+    singleton_pending: bool = False,
 ) -> Path:
+    if singleton_pending and not passive_pending:
+        raise ValueError("singleton pending fixture requires passive_pending")
     stop_stderr = case / "collector.stop.01.stderr.log"
     stop_stderr.write_text(
         "nodrop_bpf_ctl stop pending: fixture passive drain\n",
@@ -693,22 +699,41 @@ def install_sysdig_passive_drain_fixture(
             "owner_proof": "bpftool-pids",
         }
 
-    initial_tids = [1, 365]
+    singleton_candidate = {
+        "tid": 426,
+        "start_ticks": 278,
+        "comm": "systemd-udevd",
+        "exe": "/usr/bin/udevadm",
+        "exe_dev": 64769,
+        "exe_ino": 1890,
+    }
+    initial_tids = [426] if singleton_pending else [1, 365]
     one_tid = [365]
     if passive_pending:
         passive_poll = [
             {
                 "sample": sample,
                 "elapsed_ms": sample * 150,
-                "armed_count": 2,
+                "armed_count": len(initial_tids),
                 "armed_tids": initial_tids,
-                "armed_tids_sha256": hashlib.sha256(b"1,365").hexdigest(),
+                "armed_tids_sha256": hashlib.sha256(
+                    ",".join(str(tid) for tid in initial_tids).encode("ascii")
+                ).hexdigest(),
+                **(
+                    {"task_candidates": [singleton_candidate]}
+                    if singleton_pending
+                    else {}
+                ),
             }
             for sample in range(1, 20)
         ]
         passive_final = {
             **snapshot(initial_tids),
-            "task_candidates": [{"tid": tid} for tid in initial_tids],
+            "task_candidates": (
+                [singleton_candidate]
+                if singleton_pending
+                else [{"tid": tid} for tid in initial_tids]
+            ),
         }
         natural_tids: list[int] = []
     else:
@@ -740,9 +765,17 @@ def install_sysdig_passive_drain_fixture(
         "wake_bytes": 0,
         "wake_sequence": [],
         "initial": snapshot(initial_tids),
-        "initial_task_candidates": [{"tid": tid} for tid in initial_tids],
+        "initial_task_candidates": (
+            [singleton_candidate]
+            if singleton_pending
+            else [{"tid": tid} for tid in initial_tids]
+        ),
         "passive": snapshot(initial_tids),
-        "passive_task_candidates": [{"tid": tid} for tid in initial_tids],
+        "passive_task_candidates": (
+            [singleton_candidate]
+            if singleton_pending
+            else [{"tid": tid} for tid in initial_tids]
+        ),
         "passive_policy": {
             "timeout_sec": 3.0,
             "poll_interval_sec": 0.1,
@@ -754,8 +787,20 @@ def install_sysdig_passive_drain_fixture(
     }
     if passive_pending:
         drain["pending_reason"] = (
-            "armed-map has 2 unresolved tasks; continuing authenticated "
-            "natural drain without broad wake"
+            f"armed-map has {len(initial_tids)} unresolved tasks; continuing "
+            "authenticated natural drain without broad wake"
+        )
+    if singleton_pending:
+        authentication_error = (
+            "armed task comm 'systemd-udevd' is not journald"
+        )
+        drain.update(
+            {
+                "initial_task_candidate": singleton_candidate,
+                "task_pre_authentication_error": authentication_error,
+                "task_candidate": singleton_candidate,
+                "task_authentication_error": authentication_error,
+            }
         )
     drain_path = case / "nodrop-drain-01.json"
     write_json(drain_path, drain)
@@ -801,7 +846,9 @@ def sysdig_fixture_stop_queue_proof(
     }
 
 
-def install_sysdig_phase2_drain_fixture(result: Path, case: Path) -> Path:
+def install_sysdig_phase2_drain_fixture(
+    result: Path, case: Path, *, multi_to_single: bool = False
+) -> Path:
     stop_stderr = case / "collector.stop.01.stderr.log"
     stop_stderr.write_text(
         "nodrop_bpf_ctl stop pending: fixture phase-2 drain\n",
@@ -876,6 +923,14 @@ def install_sysdig_phase2_drain_fixture(result: Path, case: Path) -> Path:
         "journal_socket_inode": 2044,
         "adapter": "journald-native-empty-dgram/v1",
     }
+    journald_candidate = {
+        "tid": journald["tid"],
+        "start_ticks": journald["start_ticks"],
+        "comm": journald["comm"],
+        "exe": validator.SYSDIG_JOURNALD_EXE,
+        "exe_dev": journald["exe_dev"],
+        "exe_ino": journald["exe_ino"],
+    }
     stop_wait = {
         "pid": collector_pid,
         "start_ticks": collector_start_ticks,
@@ -937,6 +992,44 @@ def install_sysdig_phase2_drain_fixture(result: Path, case: Path) -> Path:
         "second_wake_send_rc": 0,
         "post_stop_target_identity_unchanged": True,
     }
+    if multi_to_single:
+        drain.update(
+            {
+                "initial": snapshot([1, 365]),
+                "initial_task_candidates": [
+                    {"tid": 1},
+                    journald_candidate,
+                ],
+                "passive": snapshot([1, 365]),
+                "passive_task_candidates": [
+                    {"tid": 1},
+                    journald_candidate,
+                ],
+                "passive_policy": {
+                    "timeout_sec": 3.0,
+                    "poll_interval_sec": 0.1,
+                    "max_samples": 30,
+                },
+                "passive_poll": [
+                    {
+                        "sample": 1,
+                        "elapsed_ms": 100,
+                        "armed_count": 1,
+                        "armed_tids": [365],
+                        "armed_tids_sha256": hashlib.sha256(
+                            b"365"
+                        ).hexdigest(),
+                        "task_candidates": [journald_candidate],
+                    }
+                ],
+                "passive_final": {
+                    **snapshot([365]),
+                    "task_candidates": [journald_candidate],
+                },
+                "natural_tids": [1],
+                "task_candidate": journald_candidate,
+            }
+        )
     drain_path = case / "nodrop-drain-01.json"
     write_json(drain_path, drain)
     append_sysdig_fixture_artifact(result, drain_path, "nodrop-drain")
@@ -1416,51 +1509,57 @@ def sysdig_formal_environment() -> dict[str, object]:
 
 def sysdig_guest_noise_evidence() -> dict[str, object]:
     noise = copy.deepcopy(guest_noise_evidence())
-    unit = "systemd-timesyncd.service"
-    before_state = {
-        "name": unit,
-        "present": True,
-        "load_state": "loaded",
-        "active_state": "active",
-        "sub_state": "running",
-        "unit_file_state": "enabled",
-        "fragment_path": f"/usr/lib/systemd/system/{unit}",
-        "triggers": [],
-        "kill_mode": "control-group",
-        "job": "",
-        "job_type": "",
-        "need_daemon_reload": "no",
-        "active_enter_timestamp_monotonic": "3",
-        "inactive_enter_timestamp_monotonic": "2",
-        "last_trigger_usec": "",
-        "next_elapse_usec_realtime": "",
-        "runtime_mask": {"exists": False, "target": "", "mode": ""},
-    }
-    noise["policy"] = {"quiesce_service_units": [unit]}
-    noise["before"] = {"quiesce_service_units": [before_state]}
+    units = list(validator.SYSDIG_QUIESCE_SERVICE_UNITS)
+    before_states = []
+    for index, unit in enumerate(units, start=1):
+        before_states.append(
+            {
+                "name": unit,
+                "present": True,
+                "load_state": "loaded",
+                "active_state": "active",
+                "sub_state": "running",
+                "unit_file_state": "enabled",
+                "fragment_path": f"/usr/lib/systemd/system/{unit}",
+                "triggers": [],
+                "kill_mode": "control-group",
+                "job": "",
+                "job_type": "",
+                "need_daemon_reload": "no",
+                "active_enter_timestamp_monotonic": str(index + 2),
+                "inactive_enter_timestamp_monotonic": "2",
+                "last_trigger_usec": "",
+                "next_elapse_usec_realtime": "",
+                "runtime_mask": {"exists": False, "target": "", "mode": ""},
+            }
+        )
+    noise["policy"] = {"quiesce_service_units": units}
+    noise["before"] = {"quiesce_service_units": before_states}
     noise["handoff_contract"]["vm"] = "nodrop-compare-68"
     handoff = noise["handoff"]
     handoff["vm"] = "nodrop-compare-68"
     selected = handoff["selected_units"]
-    selected["quiesce_services"] = [unit]
-    selected["all"] = sorted(set(selected["all"]) | {unit})
+    selected["quiesce_services"] = units
+    selected["all"] = sorted(set(selected["all"]) | set(units))
     handoff["created_runtime_masks"] = sorted(
-        set(handoff["created_runtime_masks"]) | {unit}
+        set(handoff["created_runtime_masks"]) | set(units)
     )
     projection = handoff["quiesced_full_projection"]
-    projection[unit] = {
-        **before_state,
-        "load_state": "masked",
-        "active_state": "inactive",
-        "sub_state": "dead",
-        "unit_file_state": "masked-runtime",
-        "inactive_enter_timestamp_monotonic": "4",
-        "runtime_mask": {
-            "exists": True,
-            "target": "/dev/null",
-            "mode": 41471,
-        },
-    }
+    for index, before_state in enumerate(before_states, start=1):
+        unit = str(before_state["name"])
+        projection[unit] = {
+            **before_state,
+            "load_state": "masked",
+            "active_state": "inactive",
+            "sub_state": "dead",
+            "unit_file_state": "masked-runtime",
+            "inactive_enter_timestamp_monotonic": str(index + 4),
+            "runtime_mask": {
+                "exists": True,
+                "target": "/dev/null",
+                "mode": 41471,
+            },
+        }
     handoff["quiesced_full_projection"] = {
         name: projection[name] for name in sorted(projection)
     }
@@ -1976,13 +2075,14 @@ def write_sysdig_formal_fixture(
             "required": True,
             "restore_mode": "host-clean-snapshot",
             "runtime_mask": True,
-            "quiesce_service_units": ["systemd-timesyncd.service"],
+            "quiesce_service_units": list(
+                validator.SYSDIG_QUIESCE_SERVICE_UNITS
+            ),
             "quiesce_service_states": {
-                "systemd-timesyncd.service": (
-                    validator.sysdig_noise_fingerprint_state(
-                        noise["before"]["quiesce_service_units"][0]
-                    )
+                str(state["name"]): validator.sysdig_noise_fingerprint_state(
+                    state
                 )
+                for state in noise["before"]["quiesce_service_units"]
             },
         },
         "guest_egress_isolation": (
@@ -3836,6 +3936,88 @@ else:
             write_json(settle_path, settle)
             with self.assertRaisesRegex(validator.ValidationError, "digest"):
                 validator.completed_manifest_fingerprint(manifest_path)
+
+    def test_sysdig_noise_contract_requires_both_quiesce_services(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            noise = sysdig_guest_noise_evidence()
+            noise_path = root / "guest-noise-control.json"
+            write_json(noise_path, noise)
+            before_states = noise["before"]["quiesce_service_units"]
+            configuration = {
+                "guest_noise_control": {
+                    "required": True,
+                    "restore_mode": "host-clean-snapshot",
+                    "runtime_mask": True,
+                    "quiesce_service_units": list(
+                        validator.SYSDIG_QUIESCE_SERVICE_UNITS
+                    ),
+                    "quiesce_service_states": {
+                        str(state["name"]): (
+                            validator.sysdig_noise_fingerprint_state(state)
+                        )
+                        for state in before_states
+                    },
+                }
+            }
+            validator.validate_sysdig_noise_contract(root, configuration)
+
+            for mutation in (
+                "configuration-missing-rsyslog",
+                "configuration-extra-service",
+                "policy-missing-rsyslog",
+                "before-missing-rsyslog",
+                "handoff-missing-rsyslog",
+            ):
+                with self.subTest(mutation=mutation):
+                    candidate_configuration = copy.deepcopy(configuration)
+                    candidate_noise = copy.deepcopy(noise)
+                    if mutation == "configuration-missing-rsyslog":
+                        contract = candidate_configuration[
+                            "guest_noise_control"
+                        ]
+                        contract["quiesce_service_units"].remove(
+                            "rsyslog.service"
+                        )
+                        contract["quiesce_service_states"].pop(
+                            "rsyslog.service"
+                        )
+                    elif mutation == "configuration-extra-service":
+                        contract = candidate_configuration[
+                            "guest_noise_control"
+                        ]
+                        contract["quiesce_service_units"].append(
+                            "extra.service"
+                        )
+                    elif mutation == "policy-missing-rsyslog":
+                        candidate_noise["policy"][
+                            "quiesce_service_units"
+                        ].remove("rsyslog.service")
+                    elif mutation == "before-missing-rsyslog":
+                        candidate_noise["before"][
+                            "quiesce_service_units"
+                        ] = [
+                            state
+                            for state in candidate_noise["before"][
+                                "quiesce_service_units"
+                            ]
+                            if state["name"] != "rsyslog.service"
+                        ]
+                    else:
+                        selected = candidate_noise["handoff"][
+                            "selected_units"
+                        ]
+                        selected["quiesce_services"].remove(
+                            "rsyslog.service"
+                        )
+                        selected["all"].remove("rsyslog.service")
+                    write_json(noise_path, candidate_noise)
+                    with self.assertRaises(validator.ValidationError):
+                        validator.validate_sysdig_noise_contract(
+                            root, candidate_configuration
+                        )
+            write_json(noise_path, noise)
+            validator.validate_sysdig_noise_contract(root, configuration)
 
     def test_runner_attestation_uses_semantic_host_shield_restore(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -6367,6 +6549,106 @@ check_selection sysdig-bench-smoke "sysdig-kmod'bad" io_pwrite_6s 2
                     with self.assertRaises(validator.ValidationError):
                         validator.validate_sysdig_completed_result(result)
 
+    def test_sysdig_validator_binds_multi_to_single_wake_identity(self) -> None:
+        mutations = (
+            "none",
+            "initial",
+            "passive",
+            "poll",
+            "final",
+            "terminal",
+            "proof",
+            "candidate-executable",
+            "pre-authentication-error",
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                result, _provision, _evidence, _manifest = write_sysdig_formal_fixture(
+                    root
+                )
+                case = next((result / "cases").glob("*-nodrop-global"))
+                drain_path = install_sysdig_phase2_drain_fixture(
+                    result, case, multi_to_single=True
+                )
+                drain = json.loads(drain_path.read_text(encoding="utf-8"))
+                if mutation == "initial":
+                    drain["initial_task_candidates"][1]["start_ticks"] += 1
+                elif mutation == "passive":
+                    drain["passive_task_candidates"][1]["comm"] = (
+                        "systemd-udevd"
+                    )
+                elif mutation == "poll":
+                    drain["passive_poll"][0]["task_candidates"][0][
+                        "exe_dev"
+                    ] += 1
+                elif mutation == "final":
+                    drain["passive_final"]["task_candidates"][0][
+                        "exe_ino"
+                    ] += 1
+                elif mutation == "terminal":
+                    drain["task_candidate"]["start_ticks"] += 1
+                elif mutation == "proof":
+                    drain["task"]["start_ticks"] += 1
+                elif mutation == "candidate-executable":
+                    for candidate in (
+                        drain["initial_task_candidates"][1],
+                        drain["passive_task_candidates"][1],
+                        drain["passive_poll"][0]["task_candidates"][0],
+                        drain["passive_final"]["task_candidates"][0],
+                        drain["task_candidate"],
+                    ):
+                        candidate["exe"] = "/usr/bin/udevadm"
+                elif mutation == "pre-authentication-error":
+                    drain["task_pre_authentication_error"] = (
+                        "initial journald authentication failed"
+                    )
+                write_json(drain_path, drain)
+                refresh_sysdig_fixture_artifact(result, drain_path)
+                if mutation == "none":
+                    validator.validate_sysdig_completed_result(result)
+                else:
+                    with self.assertRaises(validator.ValidationError):
+                        validator.validate_sysdig_completed_result(result)
+
+    def test_sysdig_validator_requires_woken_collector_exit_proof(self) -> None:
+        for collector_exited in (True, False, None):
+            with self.subTest(collector_exited=collector_exited), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                result, _provision, _evidence, _manifest = write_sysdig_formal_fixture(
+                    root
+                )
+                case = next((result / "cases").glob("*-nodrop-global"))
+                drain_path = install_sysdig_phase2_drain_fixture(result, case)
+                drain = json.loads(drain_path.read_text(encoding="utf-8"))
+                drain["status"] = "woken-collector-exited"
+                drain["wake_sequence"] = [
+                    {"phase": "armed-marker", "send_rc": 0}
+                ]
+                for field in (
+                    "post_stop_wait",
+                    "post_stop_wait_recheck",
+                    "post_stop_wait_changed_fields",
+                    "post_stop_queue_proof",
+                    "task_revalidated",
+                    "pre_second_nudge_armed",
+                    "task_fresh_pre_send",
+                    "second_wake_send_rc",
+                    "post_stop_target_identity_unchanged",
+                ):
+                    drain.pop(field)
+                if collector_exited is None:
+                    drain.pop("collector_exited", None)
+                else:
+                    drain["collector_exited"] = collector_exited
+                write_json(drain_path, drain)
+                refresh_sysdig_fixture_artifact(result, drain_path)
+                if collector_exited is True:
+                    validator.validate_sysdig_completed_result(result)
+                else:
+                    with self.assertRaises(validator.ValidationError):
+                        validator.validate_sysdig_completed_result(result)
+
     def test_sysdig_validator_requires_authenticated_passive_pending_settle(
         self,
     ) -> None:
@@ -6502,6 +6784,204 @@ check_selection sysdig-bench-smoke "sysdig-kmod'bad" io_pwrite_6s 2
                         settle["samples"][-1]["receipt_ready"] = False
                     write_json(settle_path, settle)
                     refresh_sysdig_fixture_artifact(result, settle_path)
+                if mutation == "none":
+                    validator.validate_sysdig_completed_result(result)
+                else:
+                    with self.assertRaises(validator.ValidationError):
+                        validator.validate_sysdig_completed_result(result)
+
+    def test_sysdig_validator_authenticates_singleton_passive_pending(
+        self,
+    ) -> None:
+        mutations = (
+            "none",
+            "missing-policy",
+            "missing-authentication-error",
+            "missing-pre-authentication-error",
+            "empty-authentication-error",
+            "non-string-authentication-error",
+            "mismatched-authentication-error",
+            "missing-task-candidate",
+            "task-candidate-tid",
+            "missing-stable-field",
+            "initial-selected-identity-drift",
+            "initial-snapshot-identity-drift",
+            "passive-snapshot-identity-drift",
+            "passive-final-identity-drift",
+            "terminal-identity-drift",
+            "missing-poll-candidate",
+            "poll-identity-drift",
+            "empty-poll",
+            "growth",
+            "identity-drift",
+            "pending-reason",
+            "wake-phase",
+            "wake-field",
+        )
+        for mutation in mutations:
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                result, _provision, _evidence, _manifest = write_sysdig_formal_fixture(
+                    root
+                )
+                case = next((result / "cases").glob("*-nodrop-global"))
+                drain_path = install_sysdig_passive_drain_fixture(
+                    result,
+                    case,
+                    passive_pending=True,
+                    singleton_pending=True,
+                )
+                drain = json.loads(drain_path.read_text(encoding="utf-8"))
+                if mutation == "missing-policy":
+                    drain.pop("passive_policy")
+                elif mutation == "missing-authentication-error":
+                    drain.pop("task_authentication_error")
+                elif mutation == "missing-pre-authentication-error":
+                    drain.pop("task_pre_authentication_error")
+                elif mutation == "empty-authentication-error":
+                    drain["task_authentication_error"] = "   "
+                elif mutation == "non-string-authentication-error":
+                    drain["task_authentication_error"] = 1
+                elif mutation == "mismatched-authentication-error":
+                    drain["task_pre_authentication_error"] = (
+                        "armed task executable changed before passive settle"
+                    )
+                elif mutation == "missing-task-candidate":
+                    drain.pop("task_candidate")
+                elif mutation == "task-candidate-tid":
+                    drain["task_candidate"]["tid"] = 999
+                elif mutation == "missing-stable-field":
+                    drain["task_candidate"].pop("start_ticks")
+                elif mutation == "initial-selected-identity-drift":
+                    drain["initial_task_candidate"]["start_ticks"] += 1
+                elif mutation == "initial-snapshot-identity-drift":
+                    drain["initial_task_candidates"][0]["comm"] = (
+                        "systemd-journal"
+                    )
+                elif mutation == "passive-snapshot-identity-drift":
+                    drain["passive_task_candidates"][0]["exe"] = (
+                        "/usr/lib/systemd/systemd-journald"
+                    )
+                elif mutation == "passive-final-identity-drift":
+                    drain["passive_final"]["task_candidates"][0][
+                        "exe_ino"
+                    ] += 1
+                elif mutation == "terminal-identity-drift":
+                    drain["task_candidate"]["exe_dev"] += 1
+                elif mutation == "missing-poll-candidate":
+                    drain["passive_poll"][0].pop("task_candidates")
+                elif mutation == "poll-identity-drift":
+                    drain["passive_poll"][0]["task_candidates"][0][
+                        "start_ticks"
+                    ] += 1
+                elif mutation == "empty-poll":
+                    drain["passive_poll"] = []
+                elif mutation == "growth":
+                    row = drain["passive_poll"][0]
+                    row.update(
+                        {
+                            "armed_count": 2,
+                            "armed_tids": [426, 999],
+                            "armed_tids_sha256": hashlib.sha256(
+                                b"426,999"
+                            ).hexdigest(),
+                            "task_candidates": [
+                                {"tid": 426},
+                                {"tid": 999},
+                            ],
+                        }
+                    )
+                elif mutation == "identity-drift":
+                    drain["passive_final"]["map_id"] += 1
+                elif mutation == "pending-reason":
+                    drain["pending_reason"] = (
+                        "armed-map has 2 unresolved tasks; continuing "
+                        "authenticated natural drain without broad wake"
+                    )
+                elif mutation == "wake-phase":
+                    drain["wake_sequence"] = [
+                        {"phase": "armed-marker", "send_rc": 0}
+                    ]
+                    drain["wake_send_rc"] = 0
+                elif mutation == "wake-field":
+                    drain["pre_send"] = copy.deepcopy(drain["passive"])
+                write_json(drain_path, drain)
+                refresh_sysdig_fixture_artifact(result, drain_path)
+                if mutation == "none":
+                    validator.validate_sysdig_completed_result(result)
+                else:
+                    with self.assertRaises(validator.ValidationError):
+                        validator.validate_sysdig_completed_result(result)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            result, _provision, _evidence, _manifest = write_sysdig_formal_fixture(
+                root
+            )
+            case = next((result / "cases").glob("*-nodrop-global"))
+            drain_path = install_sysdig_passive_drain_fixture(
+                result, case, passive_pending=True
+            )
+            drain = json.loads(drain_path.read_text(encoding="utf-8"))
+            drain["task_authentication_error"] = (
+                "unexpected singleton authentication evidence"
+            )
+            write_json(drain_path, drain)
+            refresh_sysdig_fixture_artifact(result, drain_path)
+            with self.assertRaises(validator.ValidationError):
+                validator.validate_sysdig_completed_result(result)
+
+    def test_sysdig_validator_distinguishes_multi_to_single_auth_failure(
+        self,
+    ) -> None:
+        for mutation in (
+            "none",
+            "unexpected-pre-authentication-error",
+            "missing-change-candidates",
+        ):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                result, _provision, _evidence, _manifest = write_sysdig_formal_fixture(
+                    root
+                )
+                case = next((result / "cases").glob("*-nodrop-global"))
+                drain_path = install_sysdig_passive_drain_fixture(
+                    result,
+                    case,
+                    passive_pending=True,
+                    singleton_pending=True,
+                )
+                drain = json.loads(drain_path.read_text(encoding="utf-8"))
+                survivor = copy.deepcopy(drain["task_candidate"])
+                for field in ("initial", "passive"):
+                    drain[field].update(
+                        {
+                            "armed_count": 2,
+                            "armed_tids": [1, 426],
+                            "armed_tids_sha256": hashlib.sha256(
+                                b"1,426"
+                            ).hexdigest(),
+                        }
+                    )
+                drain["initial_task_candidates"] = [
+                    {"tid": 1},
+                    copy.deepcopy(survivor),
+                ]
+                drain["passive_task_candidates"] = [
+                    {"tid": 1},
+                    copy.deepcopy(survivor),
+                ]
+                drain["natural_tids"] = [1]
+                drain.pop("initial_task_candidate")
+                drain.pop("task_pre_authentication_error")
+                if mutation == "unexpected-pre-authentication-error":
+                    drain["task_pre_authentication_error"] = (
+                        "unexpected initial authentication attempt"
+                    )
+                elif mutation == "missing-change-candidates":
+                    drain["passive_poll"][0].pop("task_candidates")
+                write_json(drain_path, drain)
+                refresh_sysdig_fixture_artifact(result, drain_path)
                 if mutation == "none":
                     validator.validate_sysdig_completed_result(result)
                 else:

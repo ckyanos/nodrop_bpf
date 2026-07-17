@@ -64,7 +64,10 @@ SYSDIG_EGRESS_VERIFICATION_SCHEMA = (
 )
 SYSDIG_VERSION = "0.41.4"
 SYSDIG_COMMIT = "7f09646f010f257f3854bc7a6cfbf432c85897d3"
-SYSDIG_QUIESCE_SERVICE_UNITS = ("systemd-timesyncd.service",)
+SYSDIG_QUIESCE_SERVICE_UNITS = (
+    "rsyslog.service",
+    "systemd-timesyncd.service",
+)
 SYSDIG_DRIVER_VERSION = "8.1.0+driver"
 SYSDIG_DRIVER_API_VERSION = "8.0.3"
 SYSDIG_DRIVER_SCHEMA_VERSION = "3.6.1"
@@ -349,6 +352,7 @@ SYSDIG_NODROP_STOP_QUEUE_PROOF_SCHEMA = (
 SYSDIG_NODROP_STOP_QUEUE_PROOF = "post-rearm-stop-pending/v1"
 SYSDIG_NODROP_COMPLETION_SCHEMA = "nodrop.collector.completion/v1"
 SYSDIG_NODROP_DRAIN_SETTLE_SCHEMA = "nodrop.collector.drain-settle/v2"
+SYSDIG_JOURNALD_EXE = "/usr/lib/systemd/systemd-journald"
 SYSDIG_NODROP_DRAIN_SETTLE_PHASES = (
     "armed_pairing",
     "stop_and_receipt",
@@ -3188,6 +3192,129 @@ def validate_sysdig_nodrop_task_candidates(
         raise ValidationError(f"{label} task candidates differ from the armed set")
 
 
+def sysdig_nodrop_task_candidate_stable_identity(
+    value: object, label: str
+) -> tuple[int, int, str, str, int, int]:
+    if not isinstance(value, dict):
+        raise ValidationError(f"{label} task candidate is missing")
+    numeric_fields = ("tid", "start_ticks", "exe_dev", "exe_ino")
+    text_fields = ("comm", "exe")
+    if any(
+        isinstance(value.get(field), bool)
+        or not isinstance(value.get(field), int)
+        or int(value[field]) <= 0
+        for field in numeric_fields
+    ) or any(
+        not isinstance(value.get(field), str)
+        or not str(value[field]).strip()
+        for field in text_fields
+    ):
+        raise ValidationError(f"{label} stable task identity is incomplete")
+    return (
+        int(value["tid"]),
+        int(value["start_ticks"]),
+        str(value["comm"]),
+        str(value["exe"]),
+        int(value["exe_dev"]),
+        int(value["exe_ino"]),
+    )
+
+
+def sysdig_nodrop_matching_task_candidate(
+    value: object, tid: int, label: str
+) -> dict[str, Any]:
+    if not isinstance(value, list):
+        raise ValidationError(f"{label} task candidates are missing")
+    matches = [
+        item
+        for item in value
+        if isinstance(item, dict)
+        and not isinstance(item.get("tid"), bool)
+        and item.get("tid") == tid
+    ]
+    if len(matches) != 1:
+        raise ValidationError(f"{label} has no unique matching task candidate")
+    return matches[0]
+
+
+def validate_sysdig_nodrop_singleton_task_continuity(
+    value: dict[str, Any],
+    tid: int,
+    label: str,
+    *,
+    require_initial_selected: bool,
+) -> tuple[int, int, str, str, int, int]:
+    passive_final = value.get("passive_final")
+    if not isinstance(passive_final, dict):
+        raise ValidationError(f"{label} singleton passive final is missing")
+    candidates: list[tuple[str, object]] = []
+    if require_initial_selected:
+        candidates.append(
+            ("initial selected", value.get("initial_task_candidate"))
+        )
+    candidates.extend(
+        (
+            (
+                "initial snapshot",
+                sysdig_nodrop_matching_task_candidate(
+                    value.get("initial_task_candidates"),
+                    tid,
+                    f"{label} initial",
+                ),
+            ),
+            (
+                "passive snapshot",
+                sysdig_nodrop_matching_task_candidate(
+                    value.get("passive_task_candidates"),
+                    tid,
+                    f"{label} passive",
+                ),
+            ),
+            (
+                "passive final",
+                sysdig_nodrop_matching_task_candidate(
+                    passive_final.get("task_candidates"),
+                    tid,
+                    f"{label} passive final",
+                ),
+            ),
+            ("terminal", value.get("task_candidate")),
+        )
+    )
+    passive_poll = value.get("passive_poll")
+    if isinstance(passive_poll, list):
+        for sample, row in enumerate(passive_poll, start=1):
+            if not isinstance(row, dict) or "task_candidates" not in row:
+                continue
+            task_candidates = row.get("task_candidates")
+            if not isinstance(task_candidates, list):
+                continue
+            if any(
+                isinstance(candidate, dict)
+                and candidate.get("tid") == tid
+                for candidate in task_candidates
+            ):
+                candidates.append(
+                    (
+                        f"passive poll {sample}",
+                        sysdig_nodrop_matching_task_candidate(
+                            task_candidates,
+                            tid,
+                            f"{label} passive poll {sample}",
+                        ),
+                    )
+                )
+    identities = [
+        sysdig_nodrop_task_candidate_stable_identity(
+            candidate, f"{label} {candidate_label}"
+        )
+        for candidate_label, candidate in candidates
+    ]
+    if any(identity != identities[0] for identity in identities[1:]):
+        raise ValidationError(f"{label} singleton task identity drifted")
+    return identities[0]
+
+
 def validate_sysdig_nodrop_armed_snapshot(
     value: object,
     label: str,
@@ -3471,6 +3598,7 @@ def validate_sysdig_nodrop_drain_evidence(
         "initial_task_candidate",
         "task_pre_authenticated",
         "task_pre_authentication_error",
+        "task_authentication_error",
         "passive",
         "passive_task_candidates",
         "passive_policy",
@@ -3537,9 +3665,17 @@ def validate_sysdig_nodrop_drain_evidence(
         value.get("second_wake_send_rc") == 0
     ):
         raise ValidationError(f"{label} phase-2 wake receipt differs")
+    if phases and "task_pre_authentication_error" in value:
+        raise ValidationError(
+            f"{label} wake follows a failed initial task authentication"
+        )
     if status != "passive-pending" and "pending_reason" in value:
         raise ValidationError(
             f"{label} non-passive drain carries a pending reason"
+        )
+    if status != "passive-pending" and "task_authentication_error" in value:
+        raise ValidationError(
+            f"{label} non-passive drain carries authentication-failure evidence"
         )
 
     initial_tids, initial_identity = validate_sysdig_nodrop_armed_snapshot(
@@ -3586,8 +3722,8 @@ def validate_sysdig_nodrop_drain_evidence(
             "poll_interval_sec": 0.1,
             "max_samples": 30,
         }
-        if policy != expected_policy or len(passive_tids) <= 1:
-            raise ValidationError(f"{label} passive multi-task policy differs")
+        if policy != expected_policy or not passive_tids:
+            raise ValidationError(f"{label} passive policy differs")
         polls = value.get("passive_poll")
         if not isinstance(polls, list) or len(polls) > 30:
             raise ValidationError(f"{label} passive poll evidence is malformed")
@@ -3626,7 +3762,15 @@ def validate_sysdig_nodrop_drain_evidence(
                 raise ValidationError(
                     f"{label} passive poll row {sample} grew or is stale"
                 )
-            if "task_candidates" in item:
+            task_candidates_present = "task_candidates" in item
+            if (
+                (tids != previous or (len(initial_tids) == 1 and tids))
+                and not task_candidates_present
+            ):
+                raise ValidationError(
+                    f"{label} passive poll row {sample} is missing task candidates"
+                )
+            if task_candidates_present:
                 validate_sysdig_nodrop_task_candidates(
                     item["task_candidates"],
                     tids,
@@ -3645,7 +3789,7 @@ def validate_sysdig_nodrop_drain_evidence(
         if value.get("collector_exited") is not True and terminal_tids != previous:
             raise ValidationError(f"{label} passive final differs from the last poll")
         if value.get("collector_exited") is not True and not polls:
-            raise ValidationError(f"{label} passive multi-task path has no poll sample")
+            raise ValidationError(f"{label} passive path has no poll sample")
     elif any(field in value for field in ("passive_poll", "passive_final")):
         raise ValidationError(f"{label} passive evidence has no policy")
 
@@ -3680,7 +3824,7 @@ def validate_sysdig_nodrop_drain_evidence(
         }
         if (
             policy is None
-            or len(terminal_tids) <= 1
+            or not terminal_tids
             or phases
             or value.get("collector_exited") is True
             or any(field in value for field in wake_only_fields)
@@ -3688,6 +3832,41 @@ def validate_sysdig_nodrop_drain_evidence(
         ):
             raise ValidationError(
                 f"{label} passive-pending evidence is not read-only and stable"
+            )
+        authentication_error = value.get("task_authentication_error")
+        if len(terminal_tids) == 1:
+            tid = terminal_tids[0]
+            if (
+                not isinstance(authentication_error, str)
+                or not authentication_error.strip()
+            ):
+                raise ValidationError(
+                    f"{label} singleton passive-pending authentication evidence is invalid"
+                )
+            initial_singleton = len(initial_tids) == 1
+            pre_authentication_error = value.get("task_pre_authentication_error")
+            if initial_singleton:
+                if (
+                    not isinstance(pre_authentication_error, str)
+                    or not pre_authentication_error.strip()
+                    or pre_authentication_error != authentication_error
+                ):
+                    raise ValidationError(
+                        f"{label} initial-singleton authentication evidence is invalid"
+                    )
+            elif "task_pre_authentication_error" in value:
+                raise ValidationError(
+                    f"{label} multi-task passive path carries a pre-authentication error"
+                )
+            validate_sysdig_nodrop_singleton_task_continuity(
+                value,
+                tid,
+                label,
+                require_initial_selected=initial_singleton,
+            )
+        elif "task_authentication_error" in value:
+            raise ValidationError(
+                f"{label} multi-task passive-pending carries singleton authentication evidence"
             )
     if status == "natural" and not phases and terminal_tids:
         naturally_empty = False
@@ -3724,6 +3903,38 @@ def validate_sysdig_nodrop_drain_evidence(
         )
     if phases and proof is None:
         raise ValidationError(f"{label} wake has no authenticated journald task")
+    if phases and policy is not None and len(terminal_tids) == 1:
+        if proof is None:
+            raise ValidationError(
+                f"{label} singleton wake has no authenticated journald proof"
+            )
+        candidate_identity = validate_sysdig_nodrop_singleton_task_continuity(
+            value,
+            terminal_tids[0],
+            label,
+            require_initial_selected=len(initial_tids) == 1,
+        )
+        candidate_proof_identity = (
+            candidate_identity[0],
+            candidate_identity[1],
+            candidate_identity[2],
+            candidate_identity[4],
+            candidate_identity[5],
+        )
+        proof_identity = (
+            int(proof["tid"]),
+            int(proof["start_ticks"]),
+            str(proof["comm"]),
+            int(proof["exe_dev"]),
+            int(proof["exe_ino"]),
+        )
+        if (
+            candidate_identity[3] != SYSDIG_JOURNALD_EXE
+            or candidate_proof_identity != proof_identity
+        ):
+            raise ValidationError(
+                f"{label} singleton wake task identity differs from journald proof"
+            )
     stable_fields = (
         "tid",
         "tgid",

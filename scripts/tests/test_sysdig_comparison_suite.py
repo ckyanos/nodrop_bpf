@@ -1403,7 +1403,11 @@ nodrop_latency_p99_us=500.000
         self.assertTrue(runner.noise.required)
         self.assertEqual(
             runner.noise.quiesce_service_units,
-            ["systemd-timesyncd.service"],
+            ["rsyslog.service", "systemd-timesyncd.service"],
+        )
+        self.assertEqual(
+            runner.noise.quiesce_service_units,
+            sorted(set(runner.noise.quiesce_service_units)),
         )
         self.assertEqual(
             runner.noise.deferred_vm_name, "nodrop-compare-68"
@@ -1854,6 +1858,25 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
             "journal_target_fd": 9,
             "journal_socket_inode": 7654,
             "adapter": "journald-native-empty-dgram/v1",
+        }
+
+    @staticmethod
+    def _armed_task_diagnostic(
+        tid=426,
+        *,
+        start_ticks=278,
+        comm="systemd-udevd",
+        exe="/usr/bin/udevadm",
+        exe_dev=64769,
+        exe_ino=1890,
+    ):
+        return {
+            "tid": tid,
+            "start_ticks": start_ticks,
+            "comm": comm,
+            "exe": exe,
+            "exe_dev": exe_dev,
+            "exe_ino": exe_ino,
         }
 
     @staticmethod
@@ -2530,6 +2553,72 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
         self.assertEqual(proof["journal_target_fd"], 9)
         self.assertEqual(proof["journal_socket_inode"], 7654)
 
+    def test_journald_wait_proof_rejects_identity_before_socket_cardinality(self):
+        tid = 426
+        root = f"/proc/{tid}"
+        stat_fields = ["S", *(["0"] * 18), "278"]
+        cases = (
+            (
+                "comm",
+                "systemd-udevd",
+                "/usr/bin/udevadm",
+                "0::/system.slice/systemd-udevd.service/udev",
+                "armed task comm 'systemd-udevd' is not journald",
+            ),
+            (
+                "executable",
+                suite.JOURNALD_COMM,
+                "/usr/bin/udevadm",
+                suite.JOURNALD_CGROUP,
+                "armed task executable '/usr/bin/udevadm' is not journald",
+            ),
+            (
+                "cgroup",
+                suite.JOURNALD_COMM,
+                suite.JOURNALD_EXE,
+                "0::/system.slice/systemd-udevd.service/udev",
+                "armed task is outside systemd-journald.service",
+            ),
+        )
+
+        for label, comm, executable, cgroup, expected in cases:
+            with self.subTest(label=label):
+                files = {
+                    f"{root}/stat": f"{tid} ({comm}) "
+                    + " ".join(stat_fields),
+                    f"{root}/comm": comm + "\n",
+                    f"{root}/cgroup": cgroup + "\n",
+                    f"{root}/status": f"Name:\t{comm}\nTgid:\t{tid}\n",
+                }
+
+                def read_text(path, *args, **kwargs):
+                    value = str(path)
+                    if value not in files:
+                        raise AssertionError(
+                            "socket evidence was read for unsupported task: "
+                            + value
+                        )
+                    return files[value]
+
+                def readlink(path):
+                    value = str(path)
+                    if value == f"{root}/exe":
+                        return executable
+                    raise OSError(f"unexpected readlink: {value}")
+
+                with mock.patch.object(
+                    Path, "read_text", autospec=True, side_effect=read_text
+                ), mock.patch.object(
+                    suite.os, "readlink", side_effect=readlink
+                ), mock.patch.object(
+                    suite.os,
+                    "stat",
+                    return_value=SimpleNamespace(st_dev=64769, st_ino=1890),
+                ), self.assertRaisesRegex(
+                    suite.NoDropDrainPending, expected
+                ):
+                    suite.SysdigComparisonSuite._read_journald_wait_proof(tid)
+
     def test_collector_stop_wait_proof_binds_exact_ioctl_and_control_fd(self):
         with tempfile.TemporaryDirectory() as temp:
             nodrop_bin = Path(temp) / "nodrop"
@@ -2929,6 +3018,10 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
                 side_effect=[self._armed_snapshot(363), self._armed_snapshot()],
             ), mock.patch.object(
                 runner,
+                "_read_armed_task_diagnostics",
+                return_value=self._armed_task_diagnostic(tid=363),
+            ), mock.patch.object(
+                runner,
                 "_read_journald_wait_proof",
                 side_effect=suite.NoDropDrainPending("not proven journald"),
             ) as proof, mock.patch.object(
@@ -2941,6 +3034,54 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
             self.assertEqual(evidence["status"], "natural")
             self.assertEqual(evidence["natural_tids"], [363])
             proof.assert_called_once_with(363)
+            socket_factory.assert_not_called()
+
+    def test_unknown_singleton_passive_observation_allows_natural_empty(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case_dir = Path(temp)
+            runner = suite.SysdigComparisonSuite.__new__(
+                suite.SysdigComparisonSuite
+            )
+            single = self._armed_snapshot(426)
+            snapshots = mock.Mock(
+                side_effect=[single, single, single, self._armed_snapshot()]
+            )
+            with mock.patch.object(
+                runner, "_snapshot_nodrop_armed", snapshots
+            ), mock.patch.object(
+                runner,
+                "_read_armed_task_diagnostics",
+                return_value=self._armed_task_diagnostic(),
+            ), mock.patch.object(
+                runner,
+                "_read_journald_wait_proof",
+                side_effect=suite.NoDropDrainPending(
+                    "armed task comm 'systemd-udevd' is not journald"
+                ),
+            ) as proof, mock.patch.object(
+                suite.socket, "socket"
+            ) as socket_factory, mock.patch.object(
+                suite.time, "sleep"
+            ), mock.patch.object(
+                suite.time,
+                "monotonic",
+                side_effect=self._passive_monotonic(),
+            ):
+                evidence = runner._resolve_nodrop_stop_pending(
+                    7001, 111, case_dir, 1
+                )
+
+            self.assertEqual(evidence["status"], "natural")
+            self.assertEqual(evidence["natural_tids"], [426])
+            self.assertEqual(
+                [row["armed_tids"] for row in evidence["passive_poll"]],
+                [[426], []],
+            )
+            self.assertEqual(evidence["passive_final"]["armed_tids"], [])
+            self.assertNotIn("task_authentication_error", evidence)
+            self.assertNotIn("pending_reason", evidence)
+            self.assertEqual(evidence["wake_sequence"], [])
+            proof.assert_called_once_with(426)
             socket_factory.assert_not_called()
 
     def test_pending_drain_wakes_only_proven_single_journald_wait(self):
@@ -3029,6 +3170,201 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
                 ["armed-marker", "post-stop-task-work"],
             )
             self.assertEqual(evidence["post_stop_wait_changed_fields"], [])
+
+    def test_preauthenticated_journald_drift_never_falls_back_to_passive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case_dir = Path(temp)
+            runner = suite.SysdigComparisonSuite.__new__(
+                suite.SysdigComparisonSuite
+            )
+            proof = self._task_identity()
+            with mock.patch.object(
+                runner,
+                "_snapshot_nodrop_armed",
+                side_effect=[
+                    self._armed_snapshot(363),
+                    self._armed_snapshot(363),
+                ],
+            ), mock.patch.object(
+                runner,
+                "_read_journald_wait_proof",
+                side_effect=[
+                    proof,
+                    suite.NoDropDrainPending(
+                        "journald wait resource identity changed before send"
+                    ),
+                ],
+            ) as wait_proof, mock.patch.object(
+                suite.socket, "socket"
+            ) as socket_factory, mock.patch.object(
+                suite.time, "sleep"
+            ), self.assertRaisesRegex(
+                suite.NoDropDrainPending,
+                "journald wait resource identity changed before send",
+            ):
+                runner._resolve_nodrop_stop_pending(
+                    7001, 111, case_dir, 1
+                )
+
+            evidence = json.loads(
+                (case_dir / "nodrop-drain-01.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(evidence["status"], "rejected")
+            self.assertEqual(
+                evidence["error"],
+                "journald wait resource identity changed before send",
+            )
+            self.assertNotIn("passive_policy", evidence)
+            self.assertNotIn("task_authentication_error", evidence)
+            self.assertEqual(
+                wait_proof.call_args_list,
+                [mock.call(363), mock.call(363)],
+            )
+            socket_factory.assert_not_called()
+
+    def test_phase1_rejects_armed_map_identity_drift_before_first_send(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case_dir = Path(temp)
+            runner = suite.SysdigComparisonSuite.__new__(
+                suite.SysdigComparisonSuite
+            )
+            proof = self._task_identity()
+            with mock.patch.object(
+                runner,
+                "_snapshot_nodrop_armed",
+                side_effect=[
+                    self._armed_snapshot(363),
+                    self._armed_snapshot(363),
+                    self._armed_snapshot(363, map_id=52),
+                ],
+            ), mock.patch.object(
+                runner, "_read_journald_wait_proof", return_value=proof
+            ) as wait_proof, mock.patch.object(
+                suite.socket, "socket"
+            ) as socket_factory, mock.patch.object(
+                suite.time, "sleep"
+            ), self.assertRaisesRegex(
+                suite.NoDropDrainPending,
+                "armed-map identity changed before journald wake",
+            ):
+                runner._resolve_nodrop_stop_pending(
+                    7001, 111, case_dir, 1
+                )
+
+            evidence = json.loads(
+                (case_dir / "nodrop-drain-01.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(evidence["status"], "rejected")
+            self.assertEqual(evidence["wake_sequence"], [])
+            self.assertNotIn("pre_send", evidence)
+            self.assertEqual(wait_proof.call_count, 2)
+            socket_factory.assert_not_called()
+
+    def test_phase1_poll_rejects_armed_map_identity_drift_after_one_send(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case_dir = Path(temp)
+            runner = suite.SysdigComparisonSuite.__new__(
+                suite.SysdigComparisonSuite
+            )
+            proof = self._task_identity()
+            socket_context = mock.MagicMock()
+            socket_context.__enter__.return_value.sendto.return_value = 0
+            with mock.patch.object(
+                runner,
+                "_snapshot_nodrop_armed",
+                side_effect=[
+                    self._armed_snapshot(363),
+                    self._armed_snapshot(363),
+                    self._armed_snapshot(363),
+                    self._armed_snapshot(map_id=52),
+                ],
+            ), mock.patch.object(
+                runner, "_read_journald_wait_proof", return_value=proof
+            ) as wait_proof, mock.patch.object(
+                runner, "_wait_journald_rearm_proof"
+            ) as rearm, mock.patch.object(
+                suite.socket, "socket", return_value=socket_context
+            ) as socket_factory, mock.patch.object(
+                suite.time, "sleep"
+            ), self.assertRaisesRegex(
+                suite.NoDropDrainPending,
+                "armed-map identity changed during journald wake poll",
+            ):
+                runner._resolve_nodrop_stop_pending(
+                    7001, 111, case_dir, 1
+                )
+
+            evidence = json.loads(
+                (case_dir / "nodrop-drain-01.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(evidence["status"], "rejected")
+            self.assertEqual(
+                evidence["wake_sequence"],
+                [{"phase": "armed-marker", "send_rc": 0}],
+            )
+            self.assertEqual(socket_factory.call_count, 1)
+            self.assertEqual(wait_proof.call_count, 3)
+            rearm.assert_not_called()
+
+    def test_phase1_map_unavailable_collector_exit_is_explicit_and_has_no_second_wake(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case_dir = Path(temp)
+            runner = suite.SysdigComparisonSuite.__new__(
+                suite.SysdigComparisonSuite
+            )
+            proof = self._task_identity()
+            stable_identity = {
+                key: proof[key]
+                for key in ("start_ticks", "comm", "exe_dev", "exe_ino")
+            } | {"exe": suite.JOURNALD_EXE}
+            socket_context = mock.MagicMock()
+            socket_context.__enter__.return_value.sendto.return_value = 0
+            with mock.patch.object(
+                runner,
+                "_snapshot_nodrop_armed",
+                side_effect=[
+                    self._armed_snapshot(363),
+                    self._armed_snapshot(363),
+                    self._armed_snapshot(363),
+                    suite.NoDropDrainPending("armed map unavailable"),
+                ],
+            ), mock.patch.object(
+                runner, "_read_journald_wait_proof", return_value=proof
+            ), mock.patch.object(
+                runner, "_process_start_ticks", return_value=None
+            ) as start_ticks, mock.patch.object(
+                runner, "_read_task_identity", return_value=stable_identity
+            ), mock.patch.object(
+                runner, "_wait_journald_rearm_proof"
+            ) as rearm, mock.patch.object(
+                suite.socket, "socket", return_value=socket_context
+            ) as socket_factory, mock.patch.object(
+                suite.time, "sleep"
+            ):
+                evidence = runner._resolve_nodrop_stop_pending(
+                    7001, 111, case_dir, 1
+                )
+
+            self.assertEqual(evidence["status"], "woken-collector-exited")
+            self.assertTrue(evidence["collector_exited"])
+            self.assertTrue(evidence["target_identity_unchanged"])
+            self.assertEqual(
+                evidence["wake_sequence"],
+                [{"phase": "armed-marker", "send_rc": 0}],
+            )
+            self.assertEqual(
+                evidence["poll"],
+                [{"armed_count": 0, "collector_exited": True}],
+            )
+            self.assertEqual(socket_factory.call_count, 1)
+            start_ticks.assert_called_once_with(7001)
+            rearm.assert_not_called()
 
     def test_natural_journald_marker_clear_still_gets_exact_phase2_nudge(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -3475,43 +3811,99 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
                 socket_context.__enter__.return_value.sendto.call_count, 1
             )
 
-    def test_pending_drain_rejects_snapshot_growth_or_unknown_task(self):
-        failures = (
-            (
-                "growth",
-                [self._armed_snapshot(363), self._armed_snapshot(363, 364)],
-                None,
-                "gained a marker",
-            ),
-            (
-                "unknown task",
-                [self._armed_snapshot(363), self._armed_snapshot(363)],
-                suite.NoDropDrainPending("not proven journald"),
-                "not proven journald",
-            ),
-        )
-        for label, snapshots, proof_error, message in failures:
-            with self.subTest(label=label), tempfile.TemporaryDirectory() as temp:
-                runner = suite.SysdigComparisonSuite.__new__(
-                    suite.SysdigComparisonSuite
+    def test_post_stop_second_nudge_rejects_armed_map_identity_drift(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runner = suite.SysdigComparisonSuite.__new__(
+                suite.SysdigComparisonSuite
+            )
+            proof = self._task_identity()
+            snapshots = [
+                self._armed_snapshot(363),
+                self._armed_snapshot(363),
+                self._armed_snapshot(363),
+                self._armed_snapshot(),
+                self._armed_snapshot(
+                    owner_proof="proc-fdinfo-map-id"
+                ),
+            ]
+            socket_context = mock.MagicMock()
+            socket_context.__enter__.return_value.sendto.return_value = 0
+            stop_proof = self._stop_wait_proof()
+            with mock.patch.object(
+                runner, "_snapshot_nodrop_armed", side_effect=snapshots
+            ), mock.patch.object(
+                runner, "_read_journald_wait_proof", return_value=proof
+            ), mock.patch.object(
+                runner,
+                "_wait_collector_stop_wait_proof",
+                side_effect=[stop_proof, dict(stop_proof)],
+            ), mock.patch.object(
+                runner,
+                "_wait_journald_rearm_proof",
+                return_value=proof,
+            ), mock.patch.object(
+                runner,
+                "_wait_collector_log_baseline",
+                return_value=mock.sentinel.log_baseline,
+            ), mock.patch.object(
+                runner,
+                "_wait_collector_stop_queue_proof",
+                return_value=self._stop_queue_proof(),
+            ), mock.patch.object(
+                runner,
+                "_read_task_identity",
+                return_value={
+                    key: proof[key]
+                    for key in ("start_ticks", "comm", "exe_dev", "exe_ino")
+                }
+                | {"exe": suite.JOURNALD_EXE},
+            ), mock.patch.object(
+                suite.socket, "socket", return_value=socket_context
+            ), mock.patch.object(
+                suite.time, "sleep"
+            ), self.assertRaisesRegex(
+                suite.NoDropDrainPending,
+                "armed-map identity changed before the post-STOP task-work nudge",
+            ):
+                runner._resolve_nodrop_stop_pending(
+                    7001, 111, Path(temp), 1
                 )
-                proof = mock.Mock(
-                    side_effect=proof_error,
-                    return_value=self._task_identity(),
+
+            self.assertEqual(
+                socket_context.__enter__.return_value.sendto.call_count, 1
+            )
+
+    def test_pending_drain_rejects_snapshot_growth(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runner = suite.SysdigComparisonSuite.__new__(
+                suite.SysdigComparisonSuite
+            )
+            with mock.patch.object(
+                runner,
+                "_snapshot_nodrop_armed",
+                side_effect=[
+                    self._armed_snapshot(363),
+                    self._armed_snapshot(363, 364),
+                ],
+            ), mock.patch.object(
+                runner,
+                "_read_armed_task_diagnostics",
+                return_value=self._armed_task_diagnostic(tid=363),
+            ), mock.patch.object(
+                runner,
+                "_read_journald_wait_proof",
+                side_effect=suite.NoDropDrainPending("not proven journald"),
+            ), mock.patch.object(
+                suite.socket, "socket"
+            ) as socket_factory, mock.patch.object(
+                suite.time, "sleep"
+            ), self.assertRaisesRegex(
+                suite.NoDropDrainPending, "gained a marker"
+            ):
+                runner._resolve_nodrop_stop_pending(
+                    7001, 111, Path(temp), 1
                 )
-                with mock.patch.object(
-                    runner, "_snapshot_nodrop_armed", side_effect=snapshots
-                ), mock.patch.object(
-                    runner, "_read_journald_wait_proof", proof
-                ), mock.patch.object(
-                    suite.socket, "socket"
-                ) as socket_factory, mock.patch.object(
-                    suite.time, "sleep"
-                ), self.assertRaisesRegex(suite.NoDropDrainPending, message):
-                    runner._resolve_nodrop_stop_pending(
-                        7001, 111, Path(temp), 1
-                    )
-                socket_factory.assert_not_called()
+            socket_factory.assert_not_called()
 
     def test_multi_task_drain_records_ordered_diagnostics_before_pending(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -3686,7 +4078,12 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
             )
 
             def diagnostic(tid):
-                return {"tid": tid, "label": f"task-{tid}"}
+                return {
+                    **self._armed_task_diagnostic(
+                        tid=tid, start_ticks=1000 + tid
+                    ),
+                    "label": f"task-{tid}",
+                }
 
             with mock.patch.object(
                 runner, "_snapshot_nodrop_armed", snapshots
@@ -3736,7 +4133,7 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
             self.assertNotIn("task_candidates", evidence["passive_poll"][0])
             self.assertEqual(
                 evidence["passive_poll"][1]["task_candidates"],
-                [{"tid": 365, "label": "task-365"}],
+                [diagnostic(365)],
             )
             self.assertEqual(
                 evidence["passive_poll"][2]["task_candidates"], []
@@ -3803,7 +4200,7 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
                 "non-passive drain evidence carries pending_reason",
             )
 
-    def test_passive_multi_task_observation_reaches_exact_single_path(self):
+    def test_passive_multi_task_observation_keeps_unknown_singleton_read_only(self):
         with tempfile.TemporaryDirectory() as temp:
             case_dir = Path(temp)
             runner = suite.SysdigComparisonSuite.__new__(
@@ -3817,14 +4214,16 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
 
             def proof(tid):
                 self.assertEqual(snapshots.call_count, 32)
-                raise suite.NoDropDrainPending("exact journald path reached")
+                raise suite.NoDropDrainPending("not proven journald")
 
             with mock.patch.object(
                 runner, "_snapshot_nodrop_armed", snapshots
             ), mock.patch.object(
                 runner,
                 "_read_armed_task_diagnostics",
-                side_effect=lambda tid: {"tid": tid},
+                side_effect=lambda tid: self._armed_task_diagnostic(
+                    tid=tid, start_ticks=1000 + tid
+                ),
             ), mock.patch.object(
                 runner, "_read_journald_wait_proof", side_effect=proof
             ) as journald_proof, mock.patch.object(
@@ -3835,10 +4234,8 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
                 suite.time,
                 "monotonic",
                 side_effect=self._passive_monotonic(),
-            ), self.assertRaisesRegex(
-                suite.NoDropDrainPending, "exact journald path reached"
             ):
-                runner._resolve_nodrop_stop_pending(
+                result = runner._resolve_nodrop_stop_pending(
                     7001, 111, case_dir, 2
                 )
 
@@ -3851,16 +4248,193 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
             self.assertEqual(evidence["passive_poll"][0]["armed_tids"], [365])
             self.assertEqual(
                 evidence["passive_poll"][0]["task_candidates"],
-                [{"tid": 365}],
+                [
+                    self._armed_task_diagnostic(
+                        tid=365, start_ticks=1365
+                    )
+                ],
             )
             self.assertEqual(evidence["passive_final"]["armed_tids"], [365])
             self.assertEqual(
                 evidence["passive_final"]["task_candidates"],
-                [{"tid": 365}],
+                [
+                    self._armed_task_diagnostic(
+                        tid=365, start_ticks=1365
+                    )
+                ],
             )
             self.assertEqual(evidence["natural_tids"], [1])
+            self.assertEqual(result, evidence)
+            self.assertEqual(evidence["status"], "passive-pending")
+            self.assertEqual(
+                evidence["pending_reason"],
+                "armed-map has 1 unresolved tasks; continuing authenticated "
+                "natural drain without broad wake",
+            )
+            self.assertEqual(
+                evidence["task_authentication_error"],
+                "not proven journald",
+            )
+            self.assertNotIn("error", evidence)
+            self.assertEqual(evidence["wake_sequence"], [])
             journald_proof.assert_called_once_with(365)
             socket_factory.assert_not_called()
+
+    def test_passive_multi_to_reused_journald_tid_rejects_without_wake(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case_dir = Path(temp)
+            runner = suite.SysdigComparisonSuite.__new__(
+                suite.SysdigComparisonSuite
+            )
+            initial = self._armed_snapshot(365, 1)
+            single = self._armed_snapshot(365)
+            snapshots = mock.Mock(
+                side_effect=[initial, initial, single] + [single] * 29
+            )
+            other = self._armed_task_diagnostic(tid=1, start_ticks=1001)
+            old = self._armed_task_diagnostic(tid=365, start_ticks=1365)
+            new = self._armed_task_diagnostic(
+                tid=365,
+                start_ticks=12345,
+                comm=suite.JOURNALD_COMM,
+                exe=suite.JOURNALD_EXE,
+                exe_dev=2049,
+                exe_ino=991,
+            )
+            diagnostics = mock.Mock(
+                side_effect=[
+                    other,
+                    old,
+                    dict(other),
+                    dict(old),
+                    new,
+                ]
+            )
+            with mock.patch.object(
+                runner, "_snapshot_nodrop_armed", snapshots
+            ), mock.patch.object(
+                runner, "_read_armed_task_diagnostics", diagnostics
+            ), mock.patch.object(
+                runner,
+                "_read_journald_wait_proof",
+                return_value=self._task_identity(365),
+            ) as journald_proof, mock.patch.object(
+                suite.socket, "socket"
+            ) as socket_factory, mock.patch.object(
+                suite.time, "sleep"
+            ), mock.patch.object(
+                suite.time,
+                "monotonic",
+                side_effect=self._passive_monotonic(),
+            ), self.assertRaisesRegex(
+                suite.NoDropDrainPending,
+                "unresolved singleton task identity changed during passive observation",
+            ):
+                runner._resolve_nodrop_stop_pending(
+                    7001, 111, case_dir, 2
+                )
+
+            evidence = json.loads(
+                (case_dir / "nodrop-drain-02.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(evidence["status"], "rejected")
+            self.assertEqual(evidence["wake_sequence"], [])
+            journald_proof.assert_not_called()
+            socket_factory.assert_not_called()
+
+    def test_passive_multi_task_observation_wakes_authenticated_journald_singleton(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case_dir = Path(temp)
+            runner = suite.SysdigComparisonSuite.__new__(
+                suite.SysdigComparisonSuite
+            )
+            initial = self._armed_snapshot(365, 1)
+            single = self._armed_snapshot(365)
+            empty = self._armed_snapshot()
+            snapshots = mock.Mock(
+                side_effect=[initial, initial]
+                + [single] * 30
+                + [single, empty, empty]
+            )
+            proof = self._task_identity(365)
+            stable_identity = {
+                key: proof[key]
+                for key in ("start_ticks", "comm", "exe_dev", "exe_ino")
+            } | {"exe": suite.JOURNALD_EXE}
+            socket_context = mock.MagicMock()
+            wake = socket_context.__enter__.return_value
+            wake.sendto.return_value = 0
+            stop_proof = self._stop_wait_proof()
+            monotonic_values = self._passive_monotonic() + [3.1, 3.2]
+
+            with mock.patch.object(
+                runner, "_snapshot_nodrop_armed", snapshots
+            ), mock.patch.object(
+                runner,
+                "_read_armed_task_diagnostics",
+                side_effect=lambda tid: (
+                    self._armed_task_diagnostic(
+                        tid=365,
+                        start_ticks=12345,
+                        comm=suite.JOURNALD_COMM,
+                        exe=suite.JOURNALD_EXE,
+                        exe_dev=2049,
+                        exe_ino=991,
+                    )
+                    if tid == 365
+                    else self._armed_task_diagnostic(
+                        tid=tid, start_ticks=1000 + tid
+                    )
+                ),
+            ), mock.patch.object(
+                runner, "_read_journald_wait_proof", return_value=proof
+            ) as journald_proof, mock.patch.object(
+                runner,
+                "_wait_collector_stop_wait_proof",
+                side_effect=[stop_proof, dict(stop_proof)],
+            ), mock.patch.object(
+                runner, "_wait_journald_rearm_proof", return_value=proof
+            ), mock.patch.object(
+                runner,
+                "_wait_collector_log_baseline",
+                return_value=mock.sentinel.log_baseline,
+            ), mock.patch.object(
+                runner,
+                "_wait_collector_stop_queue_proof",
+                return_value=self._stop_queue_proof(),
+            ), mock.patch.object(
+                runner, "_read_task_identity", return_value=stable_identity
+            ), mock.patch.object(
+                suite.socket, "socket", return_value=socket_context
+            ) as socket_factory, mock.patch.object(
+                suite.time, "sleep"
+            ), mock.patch.object(
+                suite.time, "monotonic", side_effect=monotonic_values
+            ):
+                evidence = runner._resolve_nodrop_stop_pending(
+                    7001, 111, case_dir, 1
+                )
+
+            self.assertEqual(evidence["status"], "two-stage-woken")
+            self.assertEqual(evidence["natural_tids"], [1])
+            self.assertEqual(len(evidence["passive_poll"]), 30)
+            self.assertEqual(evidence["passive_final"]["armed_tids"], [365])
+            self.assertNotIn("task_authentication_error", evidence)
+            self.assertEqual(
+                [item["phase"] for item in evidence["wake_sequence"]],
+                ["armed-marker", "post-stop-task-work"],
+            )
+            self.assertEqual(socket_factory.call_count, 2)
+            self.assertEqual(
+                wake.sendto.call_args_list,
+                [
+                    mock.call(b"", str(suite.JOURNALD_NATIVE_SOCKET)),
+                    mock.call(b"", str(suite.JOURNALD_NATIVE_SOCKET)),
+                ],
+            )
+            self.assertEqual(journald_proof.call_count, 3)
 
     def test_passive_multi_task_timeout_rejects_after_thirty_polls(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -3935,7 +4509,7 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
             proof.assert_not_called()
             socket_factory.assert_not_called()
 
-    def test_passive_multi_task_rejects_snapshot_completed_after_deadline(self):
+    def test_passive_observation_rejects_when_no_in_budget_sample_completes(self):
         with tempfile.TemporaryDirectory() as temp:
             case_dir = Path(temp)
             runner = suite.SysdigComparisonSuite.__new__(
@@ -3961,8 +4535,11 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
                 suite.time,
                 "monotonic",
                 side_effect=[0.0, 0.0, 2.9, 3.01],
+            ), self.assertRaisesRegex(
+                suite.NoDropDrainPending,
+                "passive observation produced no completed in-budget sample",
             ):
-                result = runner._resolve_nodrop_stop_pending(
+                runner._resolve_nodrop_stop_pending(
                     7001, 111, case_dir, 7
                 )
 
@@ -3972,16 +4549,14 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
                 )
             )
             self.assertEqual(evidence["passive_poll"], [])
-            self.assertEqual(evidence["passive_final"]["armed_tids"], [1, 365])
             self.assertEqual(evidence["natural_tids"], [])
-            self.assertEqual(result, evidence)
-            self.assertEqual(evidence["status"], "passive-pending")
+            self.assertNotIn("passive_final", evidence)
+            self.assertEqual(evidence["status"], "rejected")
             self.assertEqual(
-                evidence["pending_reason"],
-                "armed-map has 2 unresolved tasks; continuing authenticated "
-                "natural drain without broad wake",
+                evidence["error"],
+                "passive observation produced no completed in-budget sample",
             )
-            self.assertNotIn("error", evidence)
+            self.assertNotIn("pending_reason", evidence)
             self.assertEqual(evidence["wake_bytes"], 0)
             self.assertEqual(evidence["wake_sequence"], [])
             self.assertEqual(snapshots.call_count, 3)
@@ -3997,7 +4572,7 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
                     self._armed_snapshot(365, 1),
                     self._armed_snapshot(365, 1, map_id=52),
                 ],
-                "identity changed before passive multi-task observation",
+                "identity changed before passive observation",
                 2,
                 0,
             ),
@@ -4069,38 +4644,40 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
                 proof.assert_not_called()
                 socket_factory.assert_not_called()
 
-    def test_single_task_pending_path_skips_passive_multi_poll(self):
+    def test_udevd_singleton_uses_read_only_passive_pending(self):
         with tempfile.TemporaryDirectory() as temp:
             case_dir = Path(temp)
             runner = suite.SysdigComparisonSuite.__new__(
                 suite.SysdigComparisonSuite
             )
-            snapshots = mock.Mock(
-                side_effect=[
-                    self._armed_snapshot(365),
-                    self._armed_snapshot(365),
-                ]
+            snapshot = self._armed_snapshot(426)
+            snapshots = mock.Mock(side_effect=[snapshot] * 32)
+            proof_error = (
+                "armed task comm 'systemd-udevd' is not journald"
             )
             with mock.patch.object(
                 runner, "_snapshot_nodrop_armed", snapshots
             ), mock.patch.object(
                 runner,
                 "_read_armed_task_diagnostics",
-                return_value={"tid": 365},
+                return_value=self._armed_task_diagnostic(),
             ), mock.patch.object(
                 runner,
                 "_read_journald_wait_proof",
-                side_effect=suite.NoDropDrainPending("not proven journald"),
+                side_effect=[
+                    suite.NoDropDrainPending(proof_error),
+                    self._task_identity(426),
+                ],
             ) as proof, mock.patch.object(
                 suite.socket, "socket"
             ) as socket_factory, mock.patch.object(
                 suite.time, "sleep"
             ) as sleep, mock.patch.object(
-                suite.time, "monotonic"
-            ) as monotonic, self.assertRaisesRegex(
-                suite.NoDropDrainPending, "not proven journald"
+                suite.time,
+                "monotonic",
+                side_effect=self._passive_monotonic(),
             ):
-                runner._resolve_nodrop_stop_pending(
+                result = runner._resolve_nodrop_stop_pending(
                     7001, 111, case_dir, 5
                 )
 
@@ -4109,15 +4686,95 @@ class CaptureLifecycleSafetyTests(unittest.TestCase):
                     encoding="utf-8"
                 )
             )
-            self.assertEqual(snapshots.call_count, 2)
-            sleep.assert_called_once_with(0.25)
-            monotonic.assert_not_called()
-            self.assertNotIn("passive_policy", evidence)
-            self.assertNotIn("passive_poll", evidence)
-            self.assertNotIn("passive_final", evidence)
+            self.assertEqual(result, evidence)
+            self.assertEqual(snapshots.call_count, 32)
+            self.assertEqual(sleep.call_count, 31)
+            self.assertEqual(sleep.call_args_list[0], mock.call(0.25))
             self.assertEqual(
-                proof.call_args_list, [mock.call(365), mock.call(365)]
+                evidence["passive_policy"],
+                {
+                    "timeout_sec": 3.0,
+                    "poll_interval_sec": 0.1,
+                    "max_samples": 30,
+                },
             )
+            self.assertEqual(len(evidence["passive_poll"]), 30)
+            self.assertEqual(evidence["passive_final"]["armed_tids"], [426])
+            self.assertEqual(evidence["status"], "passive-pending")
+            self.assertEqual(
+                evidence["pending_reason"],
+                "armed-map has 1 unresolved tasks; continuing authenticated "
+                "natural drain without broad wake",
+            )
+            self.assertEqual(
+                evidence["task_pre_authentication_error"], proof_error
+            )
+            self.assertEqual(
+                evidence["task_authentication_error"], proof_error
+            )
+            self.assertNotIn("error", evidence)
+            self.assertEqual(evidence["wake_sequence"], [])
+            proof.assert_called_once_with(426)
+            socket_factory.assert_not_called()
+
+    def test_unsupported_singleton_identity_transition_rejects_without_wake(self):
+        with tempfile.TemporaryDirectory() as temp:
+            case_dir = Path(temp)
+            runner = suite.SysdigComparisonSuite.__new__(
+                suite.SysdigComparisonSuite
+            )
+            snapshot = self._armed_snapshot(426)
+            udevd = self._armed_task_diagnostic()
+            journald = self._armed_task_diagnostic(
+                comm=suite.JOURNALD_COMM,
+                exe=suite.JOURNALD_EXE,
+                exe_dev=2049,
+                exe_ino=991,
+            )
+            proof_error = (
+                "armed task comm 'systemd-udevd' is not journald"
+            )
+            diagnostics = mock.Mock(
+                side_effect=[udevd, dict(udevd), journald]
+            )
+            with mock.patch.object(
+                runner,
+                "_snapshot_nodrop_armed",
+                side_effect=[snapshot, snapshot, snapshot],
+            ), mock.patch.object(
+                runner, "_read_armed_task_diagnostics", diagnostics
+            ), mock.patch.object(
+                runner,
+                "_read_journald_wait_proof",
+                side_effect=[
+                    suite.NoDropDrainPending(proof_error),
+                    self._task_identity(426),
+                ],
+            ) as proof, mock.patch.object(
+                suite.socket, "socket"
+            ) as socket_factory, mock.patch.object(
+                suite.time, "sleep"
+            ), mock.patch.object(
+                suite.time,
+                "monotonic",
+                side_effect=self._passive_monotonic(),
+            ), self.assertRaisesRegex(
+                suite.NoDropDrainPending,
+                "unresolved singleton task identity changed during passive observation",
+            ):
+                runner._resolve_nodrop_stop_pending(
+                    7001, 111, case_dir, 6
+                )
+
+            evidence = json.loads(
+                (case_dir / "nodrop-drain-06.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(evidence["status"], "rejected")
+            self.assertEqual(evidence["wake_sequence"], [])
+            self.assertNotIn("task_authentication_error", evidence)
+            proof.assert_called_once_with(426)
             socket_factory.assert_not_called()
 
     def test_passive_multi_task_collector_exit_records_explicit_empty_final(self):

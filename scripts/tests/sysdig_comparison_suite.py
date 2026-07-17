@@ -85,7 +85,10 @@ WORKLOADS = (
 COMPARABILITY = "system-global"
 SYSDIG_VERSION = "0.41.4"
 SYSDIG_SOURCE_COMMIT = "7f09646f010f257f3854bc7a6cfbf432c85897d3"
-SYSDIG_QUIESCE_SERVICE_UNITS = ("systemd-timesyncd.service",)
+SYSDIG_QUIESCE_SERVICE_UNITS = (
+    "rsyslog.service",
+    "systemd-timesyncd.service",
+)
 SYSDIG_DRIVER_OVERRIDE_ENV = ("DEBUG", "SYSDIG_BPF_PROBE")
 EGRESS_TABLE_FAMILY = "inet"
 EGRESS_TABLE_NAME = "nodrop_bench_offline"
@@ -209,6 +212,14 @@ JOURNALD_STABLE_FIELDS = (
     "epoll_fd",
     "journal_target_fd",
     "journal_socket_inode",
+)
+ARMED_TASK_DIAGNOSTIC_IDENTITY_FIELDS = (
+    "tid",
+    "start_ticks",
+    "comm",
+    "exe",
+    "exe_dev",
+    "exe_ino",
 )
 CGROUP_BUSINESS_DELTA_FIELDS = (
     "cpu_usec",
@@ -3740,7 +3751,7 @@ class SysdigComparisonSuite:
             )
         if any(
             pre_second_nudge.get(field) != empty_snapshot.get(field)
-            for field in ("map_id", "btf_id")
+            for field in ("map_id", "btf_id", "owner_proof")
         ):
             raise NoDropDrainPending(
                 "armed-map identity changed before the post-STOP task-work nudge"
@@ -4056,6 +4067,20 @@ class SysdigComparisonSuite:
             tgid_match = re.search(r"^Tgid:\s*(\d+)\s*$", status, re.MULTILINE)
             if tgid_match is None:
                 raise NoDropDrainPending("task status has no TGID")
+            if comm != JOURNALD_COMM:
+                raise NoDropDrainPending(f"armed task comm {comm!r} is not journald")
+            if exe_path != JOURNALD_EXE:
+                raise NoDropDrainPending(
+                    f"armed task executable {exe_path!r} is not journald"
+                )
+            if JOURNALD_CGROUP not in cgroups:
+                raise NoDropDrainPending(
+                    "armed task is outside systemd-journald.service"
+                )
+            if task_state != "S":
+                raise NoDropDrainPending(
+                    f"armed journald task state {task_state!r} is not sleeping"
+                )
             syscall_fields = (root / "syscall").read_text(encoding="utf-8").split()
             if not syscall_fields or syscall_fields[0] == "running":
                 raise NoDropDrainPending("task is not blocked in a syscall")
@@ -4104,14 +4129,6 @@ class SysdigComparisonSuite:
         except (OSError, ValueError) as exc:
             raise NoDropDrainPending(f"could not prove armed task identity: {exc}") from exc
 
-        if comm != JOURNALD_COMM:
-            raise NoDropDrainPending(f"armed task comm {comm!r} is not journald")
-        if exe_path != JOURNALD_EXE:
-            raise NoDropDrainPending(f"armed task executable {exe_path!r} is not journald")
-        if JOURNALD_CGROUP not in cgroups:
-            raise NoDropDrainPending("armed task is outside systemd-journald.service")
-        if task_state != "S":
-            raise NoDropDrainPending(f"armed journald task state {task_state!r} is not sleeping")
         if "ep_poll" not in wchan and "do_epoll_wait" not in wchan:
             raise NoDropDrainPending(f"armed journald wait channel {wchan!r} is not epoll")
         if not stat.S_ISSOCK(socket_stat.st_mode) or socket_stat.st_uid != 0:
@@ -4230,6 +4247,65 @@ class SysdigComparisonSuite:
             evidence["diagnostic_error"] = str(exc)
         return evidence
 
+    @staticmethod
+    def _armed_task_diagnostic_identity(
+        candidate: Mapping[str, object], *, context: str
+    ) -> Tuple[object, ...]:
+        numeric = ("tid", "start_ticks", "exe_dev", "exe_ino")
+        textual = ("comm", "exe")
+        if any(
+            isinstance(candidate.get(field), bool)
+            or not isinstance(candidate.get(field), int)
+            or int(candidate[field]) <= 0
+            for field in numeric
+        ) or any(
+            not isinstance(candidate.get(field), str)
+            or not candidate[field]
+            for field in textual
+        ):
+            raise NoDropDrainPending(
+                f"{context} task diagnostic identity is incomplete"
+            )
+        return tuple(
+            candidate[field]
+            for field in ARMED_TASK_DIAGNOSTIC_IDENTITY_FIELDS
+        )
+
+    @classmethod
+    def _require_same_armed_task_diagnostic(
+        cls,
+        current: Mapping[str, object],
+        expected: Tuple[object, ...],
+        *,
+        context: str,
+    ) -> None:
+        identity = cls._armed_task_diagnostic_identity(
+            current, context=context
+        )
+        if identity != expected:
+            raise NoDropDrainPending(
+                f"unresolved singleton task identity changed {context}"
+            )
+
+    @classmethod
+    def _initial_armed_task_identity(
+        cls,
+        candidates: Sequence[Mapping[str, object]],
+        tid: int,
+        *,
+        context: str,
+    ) -> Tuple[object, ...]:
+        matches = [
+            candidate for candidate in candidates if candidate.get("tid") == tid
+        ]
+        if len(matches) != 1:
+            raise NoDropDrainPending(
+                "surviving singleton has no unique initial task identity"
+            )
+        return cls._armed_task_diagnostic_identity(
+            matches[0], context=context
+        )
+
     def _resolve_nodrop_stop_pending(
         self,
         collector_pid: int,
@@ -4250,12 +4326,18 @@ class SysdigComparisonSuite:
             first = self._snapshot_nodrop_armed(collector_pid)
             evidence["initial"] = first
             first_tids = set(int(value) for value in first["armed_tids"])
+            map_identity_fields = ("map_id", "btf_id", "owner_proof")
+            initial_map_identity = tuple(
+                first.get(field) for field in map_identity_fields
+            )
             initial_task_candidates = [
                 self._read_armed_task_diagnostics(tid)
                 for tid in sorted(first_tids)
             ]
             evidence["initial_task_candidates"] = initial_task_candidates
             preauthenticated: Optional[Dict[str, object]] = None
+            initial_singleton_read_only = False
+            initial_singleton_identity: Optional[Tuple[object, ...]] = None
             if len(first_tids) == 1:
                 initial_tid = next(iter(first_tids))
                 evidence["initial_task_candidate"] = initial_task_candidates[0]
@@ -4266,6 +4348,13 @@ class SysdigComparisonSuite:
                     evidence["task_pre_authenticated"] = preauthenticated
                 except NoDropDrainPending as exc:
                     evidence["task_pre_authentication_error"] = str(exc)
+                    initial_singleton_read_only = True
+                    initial_singleton_identity = (
+                        self._armed_task_diagnostic_identity(
+                            initial_task_candidates[0],
+                            context="initial unresolved singleton",
+                        )
+                    )
             time.sleep(0.25)
             try:
                 second = self._snapshot_nodrop_armed(collector_pid)
@@ -4277,6 +4366,12 @@ class SysdigComparisonSuite:
                 raise
             evidence["passive"] = second
             second_tids = set(int(value) for value in second["armed_tids"])
+            if tuple(
+                second.get(field) for field in map_identity_fields
+            ) != initial_map_identity:
+                raise NoDropDrainPending(
+                    "armed-map identity changed before passive observation"
+                )
             passive_task_candidates = [
                 self._read_armed_task_diagnostics(tid)
                 for tid in sorted(second_tids)
@@ -4284,6 +4379,25 @@ class SysdigComparisonSuite:
             evidence["passive_task_candidates"] = passive_task_candidates
             if not second_tids.issubset(first_tids):
                 raise NoDropDrainPending("armed-map gained a marker after sys_enter detach")
+            if initial_singleton_read_only and second_tids:
+                assert initial_singleton_identity is not None
+                self._require_same_armed_task_diagnostic(
+                    passive_task_candidates[0],
+                    initial_singleton_identity,
+                    context="before passive observation",
+                )
+            elif len(first_tids) > 1 and len(second_tids) == 1:
+                surviving_tid = next(iter(second_tids))
+                surviving_identity = self._initial_armed_task_identity(
+                    initial_task_candidates,
+                    surviving_tid,
+                    context="initial surviving singleton",
+                )
+                self._require_same_armed_task_diagnostic(
+                    passive_task_candidates[0],
+                    surviving_identity,
+                    context="before passive observation",
+                )
             evidence["natural_tids"] = sorted(first_tids - second_tids)
             if not second_tids:
                 if preauthenticated is not None:
@@ -4310,18 +4424,7 @@ class SysdigComparisonSuite:
                 evidence["status"] = "natural"
                 return evidence
             final_task_candidates: Optional[List[Dict[str, object]]] = None
-            if len(second_tids) > 1:
-                map_identity_fields = ("map_id", "btf_id", "owner_proof")
-                initial_map_identity = tuple(
-                    first.get(field) for field in map_identity_fields
-                )
-                if tuple(second.get(field) for field in map_identity_fields) != (
-                    initial_map_identity
-                ):
-                    raise NoDropDrainPending(
-                        "armed-map identity changed before passive multi-task observation"
-                    )
-
+            if len(second_tids) > 1 or preauthenticated is None:
                 passive_poll: List[Dict[str, object]] = []
                 evidence["passive_poll"] = passive_poll
                 passive_started = time.monotonic()
@@ -4408,11 +4511,32 @@ class SysdigComparisonSuite:
                         "armed_tids": sorted(current_tids),
                         "armed_tids_sha256": current["armed_tids_sha256"],
                     }
-                    if current_tids != previous_tids:
+                    if current_tids != previous_tids or initial_singleton_read_only:
                         row["task_candidates"] = [
                             self._read_armed_task_diagnostics(tid)
                             for tid in sorted(current_tids)
                         ]
+                        if initial_singleton_read_only and current_tids:
+                            assert initial_singleton_identity is not None
+                            self._require_same_armed_task_diagnostic(
+                                row["task_candidates"][0],
+                                initial_singleton_identity,
+                                context="during passive observation",
+                            )
+                        elif len(first_tids) > 1 and len(current_tids) == 1:
+                            surviving_tid = next(iter(current_tids))
+                            surviving_identity = (
+                                self._initial_armed_task_identity(
+                                    initial_task_candidates,
+                                    surviving_tid,
+                                    context="initial surviving singleton",
+                                )
+                            )
+                            self._require_same_armed_task_diagnostic(
+                                row["task_candidates"][0],
+                                surviving_identity,
+                                context="during passive observation",
+                            )
                     passive_poll.append(row)
                     second = current
                     second_tids = current_tids
@@ -4427,10 +4551,21 @@ class SysdigComparisonSuite:
                         evidence["status"] = "natural"
                         return evidence
 
+                if not passive_poll:
+                    raise NoDropDrainPending(
+                        "passive observation produced no completed in-budget sample"
+                    )
                 final_task_candidates = [
                     self._read_armed_task_diagnostics(tid)
                     for tid in sorted(second_tids)
                 ]
+                if initial_singleton_read_only and second_tids:
+                    assert initial_singleton_identity is not None
+                    self._require_same_armed_task_diagnostic(
+                        final_task_candidates[0],
+                        initial_singleton_identity,
+                        context="at passive terminal snapshot",
+                    )
                 evidence["passive_final"] = {
                     **second,
                     "task_candidates": final_task_candidates,
@@ -4449,7 +4584,53 @@ class SysdigComparisonSuite:
                 if final_task_candidates is not None
                 else passive_task_candidates[0]
             )
-            current_proof = self._read_journald_wait_proof(tid)
+            initial_survivor_identity: Optional[Tuple[object, ...]] = None
+            if len(first_tids) > 1:
+                initial_survivor_identity = self._initial_armed_task_identity(
+                    initial_task_candidates,
+                    tid,
+                    context="initial surviving singleton",
+                )
+                self._require_same_armed_task_diagnostic(
+                    evidence["task_candidate"],
+                    initial_survivor_identity,
+                    context="at passive terminal snapshot",
+                )
+            if initial_singleton_read_only:
+                evidence["task_authentication_error"] = evidence[
+                    "task_pre_authentication_error"
+                ]
+                evidence["status"] = "passive-pending"
+                evidence["pending_reason"] = (
+                    f"armed-map has {len(second_tids)} unresolved tasks; "
+                    "continuing authenticated natural drain without broad wake"
+                )
+                return evidence
+            try:
+                current_proof = self._read_journald_wait_proof(tid)
+            except NoDropDrainPending as exc:
+                if preauthenticated is not None:
+                    raise
+                evidence["task_authentication_error"] = str(exc)
+                evidence["status"] = "passive-pending"
+                evidence["pending_reason"] = (
+                    f"armed-map has {len(second_tids)} unresolved tasks; "
+                    "continuing authenticated natural drain without broad wake"
+                )
+                return evidence
+            if initial_survivor_identity is not None:
+                self._require_same_armed_task_diagnostic(
+                    {
+                        "tid": current_proof["tid"],
+                        "start_ticks": current_proof["start_ticks"],
+                        "comm": current_proof["comm"],
+                        "exe": JOURNALD_EXE,
+                        "exe_dev": current_proof["exe_dev"],
+                        "exe_ino": current_proof["exe_ino"],
+                    },
+                    initial_survivor_identity,
+                    context="before the phase-1 marker nudge",
+                )
             proof = (
                 preauthenticated
                 if preauthenticated is not None
@@ -4470,6 +4651,12 @@ class SysdigComparisonSuite:
                     evidence["collector_exited"] = True
                     return evidence
                 raise
+            if tuple(
+                before_send.get(field) for field in map_identity_fields
+            ) != initial_map_identity:
+                raise NoDropDrainPending(
+                    "armed-map identity changed before journald wake"
+                )
             if tid not in set(int(value) for value in before_send["armed_tids"]):
                 evidence["status"] = "natural"
                 evidence["pre_send"] = before_send
@@ -4521,9 +4708,16 @@ class SysdigComparisonSuite:
                         )
                         evidence["poll"] = poll
                         evidence["target_identity_unchanged"] = True
+                        evidence["collector_exited"] = True
                         evidence["status"] = "woken-collector-exited"
                         return evidence
                     raise
+                if tuple(
+                    current.get(field) for field in map_identity_fields
+                ) != initial_map_identity:
+                    raise NoDropDrainPending(
+                        "armed-map identity changed during journald wake poll"
+                    )
                 remaining = set(int(value) for value in current["armed_tids"])
                 poll.append(
                     {
@@ -4577,10 +4771,19 @@ class SysdigComparisonSuite:
                     "continuing authenticated natural drain without broad wake"
                 )
                 if (
-                    unresolved_count <= 1
+                    unresolved_count < 1
                     or not isinstance(passive_final, dict)
                     or passive_final.get("armed_count") != unresolved_count
                     or evidence.get("pending_reason") != expected_reason
+                    or (
+                        unresolved_count == 1
+                        and (
+                            not isinstance(
+                                evidence.get("task_authentication_error"), str
+                            )
+                            or not evidence["task_authentication_error"]
+                        )
+                    )
                 ):
                     contract_error = NoDropDrainPending(
                         "passive-pending evidence has an invalid unresolved-task reason"

@@ -115,6 +115,8 @@ make demo-check
 
 退出状态 `75` 表示 collector 已关闭新 admission，但某个已经 armed 的 syscall 或 teardown phase 仍在等待。应保留 state file，并检查 collector log、live `status --json`、armed/drain 证据，以及 state 中配置的 `completion_receipt` 路径。不要发送 SIGKILL、删除 state、卸载模块或启动替代 collector。释放被阻塞的 syscall 或解决报告的 teardown 错误后，重试同一个 stop 命令。成功要求 run ID/PID-start identity 匹配、receipt 有效、eBPF/threadlet 计数守恒、stop flush 恰好一次，并且 live `enabled=0`、`runtime_state=DISABLED`、`gate=0`、`active_threads=0`。
 
+Sysdig 对比 Guest 会在四种模式前有意静默 `rsyslog.service` 与 `systemd-timesyncd.service`，同时保留 `syslog.socket`。如果 `passive-pending` drain 涉及意外的后台 daemon，应保留证据并调查，不能加入 broad signal 或 wake workaround。检查 `guest-noise-control.json` 中经过认证的双服务策略，并使用套件规定的精确 live 恢复或 clean-snapshot 路径。这个边界只适用于 benchmark，不表示任意生产 daemon 都能在固定 deadline 内停止。
+
 ## Benchmark 结果不可判定或不可比
 
 ```bash
