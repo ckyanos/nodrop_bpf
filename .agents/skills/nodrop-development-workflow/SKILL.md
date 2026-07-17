@@ -30,6 +30,8 @@ The repository record is authoritative; `.git/nodrop-active-record` is only the 
 
 ## Validate and finalize
 
+During iteration, use the smallest validation surface that can falsify the current change. For Skill, Hook, development-record schema, or workflow-only maintenance, prefer the affected unit/schema tests, Skill validation, and scoped diff checks. Do not launch builds, VMs, benchmark smoke/formal runs, publication, or repeat repository-wide acceptance gates until an explicit acceptance/finalization boundary or user request requires them; record the broader gates as not run otherwise.
+
 1. Run the validations selected by `AGENTS.md` and the applicable domain Skill. Record commands not run and the reason; do not infer success from a later or unrelated run.
 2. Record the final worktree, module/collector/BPF state, VM state, host and Guest taint, dmesg result, artifacts, changed files, remaining risks, and follow-up work.
 3. Run `make workflow-heartbeat` and resolve any correction that requires promotion to a test, Agent rule, Skill, Hook, or documentation.

@@ -34,9 +34,11 @@ required=(
 	.githooks/pre-push
 	.githooks/post-commit
 	scripts/dev/development_record.py
+	scripts/dev/codex-kernel-safety-guard.py
 	scripts/dev/check_documentation_structure.py
 	scripts/dev/install-hooks.sh
 	scripts/tests/test_development_workflow.py
+	scripts/tests/test_codex_hook_guard.py
 	scripts/tests/test_markdown_links.py
 	scripts/lab/run-vm.sh
 	scripts/dev/xstate-smoke.sh
@@ -75,6 +77,10 @@ done < <(
 
 [[ "$(stat -c '%a' scripts/dev/development_record.py)" == 755 ]] || {
 	echo "development_record.py must be executable" >&2
+	exit 1
+}
+[[ "$(stat -c '%a' scripts/dev/codex-kernel-safety-guard.py)" == 755 ]] || {
+	echo "codex-kernel-safety-guard.py must be executable" >&2
 	exit 1
 }
 [[ "$(stat -c '%a' scripts/lab/benchmark-host-cpu-shield.py)" == 755 ]] || {
@@ -153,6 +159,7 @@ python3 scripts/dev/check_documentation_structure.py
 python3 scripts/dev/check_markdown_links.py
 python3 -m unittest discover -s scripts/tests -p 'test_markdown_links.py'
 python3 -m unittest discover -s scripts/tests -p 'test_development_workflow.py'
+python3 -m unittest -q scripts.tests.test_codex_hook_guard
 python3 -m unittest discover -s scripts/tests -p 'test_xstate_smoke.py'
 
 make -n dev-start dev-resume dev-check dev-finalize workflow-heartbeat hooks-install hooks-test history-audit \

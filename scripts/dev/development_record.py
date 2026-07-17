@@ -80,6 +80,25 @@ REQUIRED_META = (
     "risk_level",
     "runtime_validation",
 )
+BENCHMARK_META = (
+    "benchmark_phase",
+    "benchmark_failure_gate",
+    "benchmark_blocker",
+    "benchmark_focused_evidence",
+    "benchmark_focused_commit",
+    "benchmark_complete_smoke_evidence",
+    "benchmark_complete_smoke_commit",
+    "benchmark_candidate_commit",
+)
+VALID_BENCHMARK_PHASES = {
+    "not-applicable",
+    "triage",
+    "focused",
+    "complete-smoke",
+    "formal",
+    "publication",
+}
+VALID_BENCHMARK_FAILURE_GATES = {"open", "clear"}
 REQUIRED_SECTIONS = (
     "Goal and success criteria",
     "Scope and invariants",
@@ -352,6 +371,50 @@ def validate_record_text(
     base = meta.get("base_commit", "")
     if base and not re.fullmatch(r"[0-9a-f]{40}|historical", base):
         errors.append("base_commit must be a full hash or historical")
+    benchmark_fields_present = any(key in meta for key in BENCHMARK_META)
+    if benchmark_fields_present:
+        for key in BENCHMARK_META:
+            if not meta.get(key):
+                errors.append(f"missing metadata {key}")
+        phase = meta.get("benchmark_phase")
+        failure_gate = meta.get("benchmark_failure_gate")
+        blocker = meta.get("benchmark_blocker")
+        if phase not in VALID_BENCHMARK_PHASES:
+            errors.append(f"invalid benchmark_phase {phase!r}")
+        if failure_gate not in VALID_BENCHMARK_FAILURE_GATES:
+            errors.append(f"invalid benchmark_failure_gate {failure_gate!r}")
+        if failure_gate == "open" and blocker in {None, "", "none", "pending"}:
+            errors.append("open benchmark_failure_gate requires a concrete blocker")
+        if failure_gate == "clear" and blocker != "none":
+            errors.append("clear benchmark_failure_gate requires benchmark_blocker none")
+        for key in (
+            "benchmark_focused_commit",
+            "benchmark_complete_smoke_commit",
+            "benchmark_candidate_commit",
+        ):
+            value = meta.get(key, "")
+            if value and not re.fullmatch(r"pending|SELF|[0-9a-f]{40}", value):
+                errors.append(f"invalid {key} {value!r}")
+        if phase in {"complete-smoke", "formal", "publication"}:
+            if failure_gate != "clear" or blocker != "none":
+                errors.append(f"benchmark phase {phase} requires a clear failure gate")
+            if is_placeholder(meta.get("benchmark_focused_evidence", "")):
+                errors.append(f"benchmark phase {phase} requires focused evidence")
+            if not re.fullmatch(r"[0-9a-f]{40}", meta.get("benchmark_focused_commit", "")):
+                errors.append(f"benchmark phase {phase} requires a focused source commit")
+        if phase == "complete-smoke" and meta.get("benchmark_candidate_commit") != "SELF":
+            errors.append("complete-smoke phase requires benchmark_candidate_commit SELF")
+        if phase in {"formal", "publication"}:
+            if is_placeholder(meta.get("benchmark_complete_smoke_evidence", "")):
+                errors.append(f"benchmark phase {phase} requires complete-smoke evidence")
+            if not re.fullmatch(
+                r"[0-9a-f]{40}", meta.get("benchmark_complete_smoke_commit", "")
+            ):
+                errors.append(f"benchmark phase {phase} requires a complete-smoke commit")
+            if not re.fullmatch(
+                r"[0-9a-f]{40}", meta.get("benchmark_candidate_commit", "")
+            ):
+                errors.append(f"benchmark phase {phase} requires the frozen candidate hash")
     for section in REQUIRED_SECTIONS:
         if section not in sections or not sections[section].strip():
             errors.append(f"missing or empty section: {section}")

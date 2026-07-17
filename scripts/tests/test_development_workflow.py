@@ -313,7 +313,13 @@ class DevelopmentWorkflowTest(unittest.TestCase):
         relative = result.stdout.strip().splitlines()[-1]
         path = self.repo / relative
         self.assertTrue(path.is_file())
-        self.assertIn("TODO:", path.read_text(encoding="utf-8"))
+        created = path.read_text(encoding="utf-8")
+        self.assertIn("TODO:", created)
+        self.assertIn("benchmark_phase: not-applicable", created)
+        self.assertIn("benchmark_failure_gate: clear", created)
+        self.assertIn("benchmark_focused_commit: pending", created)
+        self.assertIn("benchmark_complete_smoke_commit: pending", created)
+        self.assertIn("benchmark_candidate_commit: pending", created)
         self.assertEqual(self.active.read_text(encoding="utf-8").strip(), relative)
         checked = self.workflow("check")
         self.assertIn("PASS: active development record", checked.stdout)

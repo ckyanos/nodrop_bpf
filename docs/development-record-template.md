@@ -15,6 +15,14 @@ base_commit: {{BASE_COMMIT}}
 completion_commit: {{COMPLETION_COMMIT}}
 risk_level: {{RISK_LEVEL}}
 runtime_validation: {{RUNTIME_VALIDATION}}
+benchmark_phase: not-applicable
+benchmark_failure_gate: clear
+benchmark_blocker: none
+benchmark_focused_evidence: pending
+benchmark_focused_commit: pending
+benchmark_complete_smoke_evidence: pending
+benchmark_complete_smoke_commit: pending
+benchmark_candidate_commit: pending
 ---
 
 # Goal and success criteria

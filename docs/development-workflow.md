@@ -111,6 +111,8 @@ The repository Hooks enforce these boundaries:
 
 The Codex kernel-safety Hook remains independent and continues to block physical-host module and BPF runtime operations. Hook tests run in temporary Git repositories so they do not mutate the developer's current Git configuration.
 
+The same registered Codex command guard enforces benchmark phase transitions from machine-readable active-record fields. A native crash or unexplained correctness failure keeps `benchmark_failure_gate: open` and blocks unscoped complete or formal benchmark targets while still permitting deterministic work, exactly scoped one-mode/one-workload comparison smoke, and normal disposable-Guest debugging. Unscoped comparison smoke requires the `complete-smoke` phase, an existing focused artifact bound to a source-equivalent commit, a clean gate-opening commit, and `benchmark_candidate_commit: SELF`. After that one-shot authorization is consumed and the smoke is audited, a record-only transition names the actual candidate hash and complete-smoke evidence. Formal Lua or Sysdig execution requires that source-equivalent candidate, a clean worktree, and a newly opened formal phase; each suite authorization is consumed once per HEAD under local Git state. These checks do not infer state from crash/security keywords.
+
 ## CI and Merge Acceptance
 
 Hosted CI fetches complete Git history and validates every non-merge commit in the base-to-head range. Pre-cutover commits and merge commits are explicitly exempt; new commits are not. A pull request cannot merge until all referenced records are `accepted`. Branch pushes may contain `in_progress` records so incomplete work can be backed up and reviewed.

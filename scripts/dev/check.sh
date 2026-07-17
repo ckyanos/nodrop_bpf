@@ -13,6 +13,7 @@ python3 -m unittest discover -s scripts/tests -p 'test_benchmark_workload_budget
 python3 -m unittest discover -s scripts/tests -p 'test_lua_overhead_suite.py'
 python3 -m unittest discover -s scripts/tests -p 'test_lua_benchmark_vm_runner.py'
 python3 -m unittest discover -s scripts/tests -p 'test_host_safety_check.py'
+python3 -m unittest -q scripts.tests.test_codex_hook_guard
 python3 -m unittest -q scripts.tests.test_nodrop_build_dependencies
 python3 -m unittest discover -s scripts/tests -p 'test_sysdig_comparison_suite.py'
 python3 -m unittest discover -s scripts/tests -p 'test_public_results.py'
