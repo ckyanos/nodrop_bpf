@@ -211,7 +211,7 @@ JOURNALD_STABLE_FIELDS = (
     "journal_socket_inode",
 )
 CGROUP_BUSINESS_DELTA_FIELDS = (
-    "usage_usec",
+    "cpu_usec",
     "user_usec",
     "system_usec",
     "io_rbytes",
@@ -6572,15 +6572,15 @@ class SysdigComparisonSuite:
         write_text(case_dir / "workload.command.txt", shlex.join(str(value) for value in command) + "\n")
         redis_business_before: Optional[Dict[str, int]] = None
         redis_business_metrics: Optional[Dict[str, int]] = None
-        if workload.startswith("redis_") and not self.args.smoke:
+        if workload.startswith("redis_") and cgroups.enabled:
             redis_business_before = cgroups.metrics(
-                "workload", strict=True
+                "workload", strict=not self.args.smoke
             )
         try:
             proc = run_command(command, timeout=timeout, preexec_fn=cgroups.preexec("workload"))
             if redis_business_before is not None:
                 redis_business_after = cgroups.metrics(
-                    "workload", strict=True
+                    "workload", strict=not self.args.smoke
                 )
                 redis_business_metrics = self._business_cgroup_delta(
                     redis_business_before, redis_business_after
@@ -6883,7 +6883,7 @@ class SysdigComparisonSuite:
     @staticmethod
     def _metric_prefix(role: str, metrics: Mapping[str, int]) -> Dict[str, object]:
         mapping = {
-            "usage_usec": "cpu_usec",
+            "cpu_usec": "cpu_usec",
             "user_usec": "user_usec",
             "system_usec": "system_usec",
             "memory_peak_bytes": "memory_peak_bytes",
@@ -6892,7 +6892,28 @@ class SysdigComparisonSuite:
             "io_rios": "io_rios",
             "io_wios": "io_wios",
         }
-        return {f"{role}_{target}": metrics.get(source, "") for source, target in mapping.items()}
+        if not metrics:
+            return {f"{role}_{target}": "" for target in mapping.values()}
+        missing = [source for source in mapping if source not in metrics]
+        if missing:
+            raise RuntimeError(
+                f"{role} cgroup metrics are missing normalized fields: "
+                + ",".join(missing)
+            )
+        prefixed: Dict[str, object] = {}
+        for source, target in mapping.items():
+            try:
+                value = int(metrics[source])
+            except (TypeError, ValueError) as exc:
+                raise RuntimeError(
+                    f"{role} cgroup metric {source} is not an integer"
+                ) from exc
+            if value < 0:
+                raise RuntimeError(
+                    f"{role} cgroup metric {source} is negative: {value}"
+                )
+            prefixed[f"{role}_{target}"] = value
+        return prefixed
 
     def _cleanup_modules(self, case_dir: Path) -> List[str]:
         errors: List[str] = []

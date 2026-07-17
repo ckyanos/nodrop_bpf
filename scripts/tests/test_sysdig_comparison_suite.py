@@ -840,6 +840,7 @@ class SysdigComparisonParserTests(unittest.TestCase):
             redis_socket = Path("/tmp/nodrop-redis-unit.sock")
             service = suite.RedisService(process, redis_socket, {})
             cgroups = mock.Mock()
+            cgroups.enabled = False
             cgroups.preexec.return_value = None
             output = (
                 "====== GET ======\n"
@@ -870,6 +871,7 @@ class SysdigComparisonParserTests(unittest.TestCase):
             self.assertEqual(command[command.index("-s") + 1], redis_socket)
             popen.assert_not_called()
             stop.assert_not_called()
+            cgroups.metrics.assert_not_called()
 
     def test_non_redis_workload_does_not_observe_redis_service(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -940,6 +942,19 @@ class SysdigComparisonParserTests(unittest.TestCase):
         self.assertIn('"business-command-pre-post-delta"', source)
         self.assertIn('"post-business-absolute"', source)
         self.assertIn("result.business_cgroup_metrics", execute)
+        run_workload_start = source.index("    def _run_workload(")
+        run_workload_end = source.index(
+            "    def _collect_nodrop_files(", run_workload_start
+        )
+        run_workload = source[run_workload_start:run_workload_end]
+        self.assertIn(
+            'workload.startswith("redis_") and cgroups.enabled',
+            run_workload,
+        )
+        self.assertNotIn(
+            'workload.startswith("redis_") and not self.args.smoke',
+            run_workload,
+        )
 
     def test_redis_formal_cgroup_row_uses_business_delta_and_post_peak(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -959,7 +974,7 @@ class SysdigComparisonParserTests(unittest.TestCase):
                 process, Path("/tmp/nodrop-redis-formal.sock"), {}
             )
             before = {
-                "usage_usec": 100,
+                "cpu_usec": 100,
                 "user_usec": 60,
                 "system_usec": 40,
                 "memory_peak_bytes": 1024,
@@ -969,7 +984,7 @@ class SysdigComparisonParserTests(unittest.TestCase):
                 "io_wios": 2,
             }
             after = {
-                "usage_usec": 175,
+                "cpu_usec": 175,
                 "user_usec": 105,
                 "system_usec": 70,
                 "memory_peak_bytes": 4096,
@@ -1003,7 +1018,7 @@ class SysdigComparisonParserTests(unittest.TestCase):
             self.assertEqual(
                 result.business_cgroup_metrics,
                 {
-                    "usage_usec": 75,
+                    "cpu_usec": 75,
                     "user_usec": 45,
                     "system_usec": 30,
                     "memory_peak_bytes": 4096,
@@ -1030,6 +1045,46 @@ class SysdigComparisonParserTests(unittest.TestCase):
             self.assertEqual(
                 evidence["memory_peak_semantics"],
                 "post-business-absolute",
+            )
+
+    def test_cgroup_projection_requires_the_normalized_cpu_key(self):
+        metrics = {
+            "cpu_usec": 30,
+            "user_usec": 20,
+            "system_usec": 10,
+            "memory_peak_bytes": 4096,
+            "io_rbytes": 1,
+            "io_wbytes": 2,
+            "io_rios": 3,
+            "io_wios": 4,
+        }
+        self.assertEqual(
+            suite.SysdigComparisonSuite._metric_prefix("workload", metrics),
+            {
+                "workload_cpu_usec": 30,
+                "workload_user_usec": 20,
+                "workload_system_usec": 10,
+                "workload_memory_peak_bytes": 4096,
+                "workload_io_rbytes": 1,
+                "workload_io_wbytes": 2,
+                "workload_io_rios": 3,
+                "workload_io_wios": 4,
+            },
+        )
+        raw_kernel_metrics = dict(metrics)
+        raw_kernel_metrics["usage_usec"] = raw_kernel_metrics.pop("cpu_usec")
+        with self.assertRaisesRegex(
+            RuntimeError, "missing normalized fields: cpu_usec"
+        ):
+            suite.SysdigComparisonSuite._metric_prefix(
+                "workload", raw_kernel_metrics
+            )
+
+        with self.assertRaisesRegex(
+            RuntimeError, "Redis business cgroup evidence is missing cpu_usec"
+        ):
+            suite.SysdigComparisonSuite._business_cgroup_delta(
+                raw_kernel_metrics, raw_kernel_metrics
             )
 
     def test_redis_exact_shutdown_rejects_identity_or_socket_drift(self):
