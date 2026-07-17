@@ -4,20 +4,20 @@ title: Targeted workload performance evidence
 status: in_progress
 type: benchmark
 created_at: 2026-07-17T23:27:08Z
-updated_at: 2026-07-17T23:39:00Z
+updated_at: 2026-07-17T23:42:19Z
 branch: observability
 base_commit: 16dedc66acf147d6ded0fdb8d4634eb4faeeb32a
 completion_commit: pending
 risk_level: high
-runtime_validation: planned targeted-workload Lua smoke and formal run
-benchmark_phase: complete-smoke
+runtime_validation: targeted-workload Lua smoke complete; formal run planned
+benchmark_phase: formal
 benchmark_failure_gate: clear
 benchmark_blocker: none
 benchmark_focused_evidence: /srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260717T233512Z-4f4f8ff/guest-results/bench/manifest.json
 benchmark_focused_commit: 4f4f8ff0c8c55df40556ba9a2f0f42e5e8b1bc95
-benchmark_complete_smoke_evidence: pending
-benchmark_complete_smoke_commit: pending
-benchmark_candidate_commit: SELF
+benchmark_complete_smoke_evidence: /srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260717T233937Z-c19f20b/guest-results/bench/manifest.json
+benchmark_complete_smoke_commit: c19f20bd0cef5c6d892defe0013afff93e7fb144
+benchmark_candidate_commit: c19f20bd0cef5c6d892defe0013afff93e7fb144
 ---
 
 # Goal and success criteria
@@ -70,6 +70,7 @@ Success requires:
 | 2026-07-17 23:32 | Ran `make vm-build VM=kmod-noble-68` on clean commit `028d811e8811fabe368a78ff2342dd13dee35503`. | PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260717T233138Z-028d811`; metadata SHA256 `549f60f3626a6e9f9b877f798d9e8a9e762637319081806c8a268d667061b3b2`. VM restored to `shut off/clean`; Host taint `0 -> 0`; physical-Host safety passed. |
 | 2026-07-17 23:34 | Ran `make smoke VM=kmod-noble-68` on clean commit `67fc5ce794ea7e06717f3596ed740a4efaae2c6b`. | PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260717T233316Z-67fc5ce`; metadata SHA256 `b702b0f8a3a8845ee859dcaf5ad0fc04481c82f934e68c360b78000f5880b9bb`. Strict `.buf` smoke passed; final module/collector state is absent. Dmesg delta contains only expected unsigned out-of-tree module taint/install/hook/uninstall lines; Guest taint is `12288`. VM restored to `shut off/clean`; Host taint `0 -> 0`. |
 | 2026-07-17 23:39 | Audited targeted Lua smoke `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260717T233512Z-4f4f8ff` and opened the clean candidate transition. | 24/24 rows passed (12 warmups + 12 measured), all comparability values are `targeted-workload`, all 18 non-baseline commands use workload `comm` selectors, and eBPF/threadlet/raw-line totals are each 486,997 with zero drop/skip/filter/attach/invariant counts. The record now enters `complete-smoke`; one candidate-only targeted smoke remains before formal. |
+| 2026-07-17 23:42 | Ran and audited the candidate-only targeted smoke on commit `c19f20bd0cef5c6d892defe0013afff93e7fb144`. | PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260717T233937Z-c19f20b`; metadata SHA256 `0f1019721a3ab4ccd9aa248747e4178e9eb18f6e8029af7b752feae98716efd1`. All 24 rows passed with `targeted-workload`; eBPF/threadlet/raw-line totals are each 487,000 and every loss/invariant category is zero. VM restored to `shut off/clean`, Guest taint is expected `12288`, and Host taint is `0`. The record advances to one formal Lua run on this frozen source candidate. |
 
 # Change summary
 
@@ -83,7 +84,7 @@ No product or benchmark source change is planned. This record changes only the d
 | `make check` | pass | Clean commit `3847c3c9`; PASS: NoDrop deterministic checks completed. |
 | `make vm-build VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260717T233138Z-028d811`; clean commit, final VM `shut off/clean`, Host taint `0`. |
 | `make smoke VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260717T233316Z-67fc5ce`; strict `.buf` smoke, clean unload, expected Guest module taint only, VM `shut off/clean`, Host taint `0`. |
-| `make lua-bench-smoke VM=kmod-noble-68` | pass | Focused evidence `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260717T233512Z-4f4f8ff/guest-results/bench/manifest.json`; 24/24 rows, targeted selectors, zero loss/invariant categories, VM/Host restored. |
+| `make lua-bench-smoke VM=kmod-noble-68` | pass | Focused evidence `20260717T233512Z-4f4f8ff` and candidate evidence `20260717T233937Z-c19f20b`; both 24/24, targeted selectors, exact conservation, zero loss/invariant categories, VM/Host restored. |
 | `make lua-bench VM=nodrop-perf-68 BENCH_REPEATS=10 BENCH_SEED=20260713` | not run | Planned single formal targeted-workload run after candidate freeze. |
 
 # Failures and corrections
