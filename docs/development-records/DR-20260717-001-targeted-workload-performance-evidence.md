@@ -4,7 +4,7 @@ title: Targeted workload performance evidence
 status: in_progress
 type: benchmark
 created_at: 2026-07-17T23:27:08Z
-updated_at: 2026-07-17T23:31:02Z
+updated_at: 2026-07-17T23:32:27Z
 branch: observability
 base_commit: 16dedc66acf147d6ded0fdb8d4634eb4faeeb32a
 completion_commit: pending
@@ -67,6 +67,7 @@ Success requires:
 | 2026-07-17 23:22 | Superseded the blocked system-global record and preserved correction-109 diagnostics in `stash@{0}`. | Global/Sysdig/publication work remains unclaimed; Host safety passed with taint `0` and all lab VMs `shut off/clean`. |
 | 2026-07-17 23:27 | Created this replacement record and reloaded the development and benchmark Skills. | `make dev-check` passed. Static review and two independent read-only audits identified the mature Lua `targeted-workload` path as the only bounded current runner that avoids the known 109 boundary. |
 | 2026-07-17 23:31 | Ran `make check` on clean commit `3847c3c9f1c9d6361c6cd6b5922a9012428da10d`. | PASS: active/table/schema, benchmark/runner/validator, workflow, documentation/link, ABI and deterministic suites completed; the longest reported suite was 76 tests in 79.067 seconds. No VM, module or BPF runtime was started. |
+| 2026-07-17 23:32 | Ran `make vm-build VM=kmod-noble-68` on clean commit `028d811e8811fabe368a78ff2342dd13dee35503`. | PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260717T233138Z-028d811`; metadata SHA256 `549f60f3626a6e9f9b877f798d9e8a9e762637319081806c8a268d667061b3b2`. VM restored to `shut off/clean`; Host taint `0 -> 0`; physical-Host safety passed. |
 
 # Change summary
 
@@ -78,7 +79,7 @@ No product or benchmark source change is planned. This record changes only the d
 | --- | --- | --- |
 | `make dev-check` | pass | Active record validated before runtime work. |
 | `make check` | pass | Clean commit `3847c3c9`; PASS: NoDrop deterministic checks completed. |
-| `make vm-build VM=kmod-noble-68` | not run | Planned exact-source Guest build preflight. |
+| `make vm-build VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260717T233138Z-028d811`; clean commit, final VM `shut off/clean`, Host taint `0`. |
 | `make smoke VM=kmod-noble-68` | not run | Planned strict targeted runtime preflight. |
 | `make lua-bench-smoke VM=kmod-noble-68` | not run | Planned focused/complete targeted-workload smoke. |
 | `make lua-bench VM=nodrop-perf-68 BENCH_REPEATS=10 BENCH_SEED=20260713` | not run | Planned single formal targeted-workload run after candidate freeze. |
