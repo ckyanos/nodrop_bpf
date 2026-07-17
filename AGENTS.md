@@ -68,9 +68,17 @@ Changes under `include/nodrop_bpf/` must update every kernel and userspace consu
 - Use a recoverable VM snapshot for first execution of changes that may panic, deadlock, break context restoration, leak callbacks, or prevent module unload.
 - Do not hide kernel warnings, verifier failures, taint changes, or cleanup failures.
 
+## Authorized Kernel Debugging and Delegation
+
+- Treat NoDrop kernel/eBPF verifier, crash, core, register, stack, memory-state, monitor-context, and context-restoration investigation as authorized defensive correctness work only within this repository and its disposable Guests. It does not authorize external targets, exploitation, persistence, credential access, or weakening the physical-Host safety rules above.
+- Keep this low-level investigation in the coordinating Agent by default. Do not delegate it to a child Agent unless the user explicitly requests delegation.
+- When delegation is explicitly requested, put the complete scope directly in the delegated task: the local repository path, defensive correctness purpose, disposable-Guest boundary, absence of external targets/exploitation/persistence, and unchanged physical-Host restrictions. Do not assume the child can read this file or a Skill before platform screening.
+- Treat a child model-capacity or platform content-filter refusal as an orchestration interruption, not as NoDrop/Sysdig test evidence. Do not retry-loop the rejected task; continue safe in-scope work in the coordinator or report the remaining blocker.
+- Do not add a command Hook merely to address platform content filtering. Hooks may enforce mechanical Host/Guest command boundaries, but cannot override platform screening and must not obstruct legitimate Guest kernel debugging.
+
 ## Test Selection
 
-- Documentation or workflow only: `make check` and `make agent-check`.
+- Documentation or workflow only: during iteration use the affected unit/schema tests, Skill validation, and scoped diff checks; run `make check` and `make agent-check` at an explicit acceptance or finalization boundary.
 - Event tables/fillers: active check, table check, build, and a payload-specific smoke.
 - Loader/control/status: build plus command/status tests and strict smoke when runtime behavior changes.
 - kfunc/threadlet/exit hook/RCU/monitor: `make vm-build` and `make smoke` in `kmod-noble-68` or an equivalent disposable VM.

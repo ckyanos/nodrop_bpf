@@ -11,6 +11,14 @@ description: Diagnose NoDrop BPF kernel module, typed kfunc, eBPF verifier/load/
 2. Update the record after every material command with the exact command, result, failure evidence, dmesg interval, and artifact or log path. Preserve the first confirmed failing edge and record each hypothesis decision when it is made.
 3. Before completion, record the final module/BPF/collector/VM and taint state, cleanup evidence, unrun tests, risks, and follow-up work. Run `make workflow-heartbeat`, then finalize the record with `make dev-finalize RECORD=...` only when its acceptance evidence is complete.
 
+## Authorized scope and delegation
+
+1. State the scope before low-level crash or context work: this is authorized defensive correctness debugging of the local NoDrop repository, performed only through disposable Guests, with no external target, exploitation, persistence, credential access, or physical-Host module/BPF attachment.
+2. Keep verifier, crash, core, register, stack, memory-state, monitor-context, and context-restoration investigation in the coordinating Agent by default. Do not delegate it unless the user explicitly requests delegation.
+3. When delegation is explicitly requested, include the complete scope from step 1 directly in the delegated task. Do not rely on the child reading this Skill or repository Agent instructions before platform screening.
+4. Treat child model-capacity and platform content-filter refusals as orchestration interruptions, not kernel/runtime evidence. Do not retry-loop a rejected task or weaken safety constraints; continue in the coordinator when safe, otherwise record and report the blocker.
+5. Do not add or broaden a command Hook to address platform filtering. A Hook may enforce a separately specified mechanical Host/Guest boundary, but it cannot override platform screening and must not block valid Guest diagnostics.
+
 ## Evidence Chain
 
 Trace the first failing edge:
