@@ -4,26 +4,27 @@ title: controlled normal-load NoDrop Sysdig overhead comparison
 status: in_progress
 type: benchmark
 created_at: 2026-07-18T20:25:02Z
-updated_at: 2026-07-18T21:45:00Z
+updated_at: 2026-07-18T21:47:08Z
 branch: observability
 base_commit: fe3c4323f7b0d5bc4a62171aa2edf56843928f9f
 completion_commit: pending
 risk_level: high
-runtime_validation: pending
-benchmark_phase: formal
-benchmark_failure_gate: clear
-benchmark_blocker: none
-benchmark_focused_evidence: /srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260718T210211Z-fe3c432/
-benchmark_focused_commit: 2047d47b4a2d484053f5f93426b0b5c4e2881226
-benchmark_complete_smoke_evidence: /srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T213057Z-d71d0ac/guest-results/bench/
-benchmark_complete_smoke_commit: d71d0ac43e5ffa4039b9f6c5f7107e79bef5a087
-benchmark_candidate_commit: d71d0ac43e5ffa4039b9f6c5f7107e79bef5a087
+runtime_validation: normal-load smoke passed; ten-repeat formal batch completed but strict overhead acceptance failed on Sysdig kmod oracle completeness and CV
+benchmark_phase: triage
+benchmark_failure_gate: open
+benchmark_blocker: normal-kmod-oracle-incomplete-001
+benchmark_focused_evidence: pending
+benchmark_focused_commit: pending
+benchmark_complete_smoke_evidence: pending
+benchmark_complete_smoke_commit: pending
+benchmark_candidate_commit: pending
 ---
 
 # Goal and success criteria
 
-Measure NoDrop BPF and Sysdig overhead under a paced workload that is explicitly
-not a super-producer, without entering the system-global/correction-109 path.
+Measure NoDrop BPF and Sysdig overhead under a workload-scoped paced workload
+with no intentional super-producer, without entering the
+system-global/correction-109 path.
 
 Success requires:
 
@@ -86,9 +87,10 @@ Success requires:
    measured cases. Smoke uses the same profile with a short event budget.
 4. Snapshot cgroup CPU immediately before and after the workload window. Pair
    every tool row with the baseline row having the same `run_idx`; headline
-   `delta_cpu / workload_elapsed` as additional single-core percent and retain
-   relative CPU percent plus workload/collector splits. Do not use paced
-   throughput as the main performance conclusion.
+   the difference between mode and baseline CPU-time/elapsed-time ratios as
+   additional single-core percent and retain relative CPU percent plus
+   workload/collector splits. Do not use paced throughput as the main
+   performance conclusion.
 5. Run focused compile/unit/static checks, then the dedicated four-mode smoke.
    Only after audited smoke evidence and a clean source commit, run ten balanced
    measured repetitions on `nodrop-compare-68`.
@@ -120,16 +122,36 @@ Success requires:
 | 2026-07-18 21:16 | A follow-up `py_compile` after tightening the normal stability validator failed with `IndentationError` at the newly added manifest gate. | The patch had one extra indentation level; corrected immediately before any runtime command. Correction `normal-validator-indent-001` recorded. |
 | 2026-07-18 21:35 | Committed the focused candidate with `Dev-Record: DR-20260718-007-controlled-normal-load-nodrop-sysdig-overhead-comparison` at `2047d47b4a2d484053f5f93426b0b5c4e2881226`; reran the repository acceptance Hook checks during commit. | Source tree is clean; candidate is frozen for one normal-load complete smoke. |
 | 2026-07-18 21:45 | `make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68` on the frozen candidate; audited `manifest.json`, `summary.tsv`, `paired_overhead.tsv`, `overhead_summary.tsv`, raw rows, runner log, and restoration evidence. | PASS. Profile is `normal-1k`; all eight rows succeeded; oracle ratio is 1.0; NoDrop conservation/drop fields are zero; both Sysdig modes report zero driver drops and complete oracle; overhead stability is `conclusive`; Guest/Host restoration is clean. Evidence: `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T213057Z-d71d0ac/`. Candidate is advanced to the formal phase without source changes. |
+| 2026-07-18 21:47 | `make sysdig-targeted-normal-bench VM=nodrop-compare-68 BENCH_REPEATS=10 BENCH_SEED=20260713` | The complete 4 warm-up + 40 measured matrix ran and all case lifecycle, dmesg, module, BPF, cgroup, and restoration checks were clean. The strict result gate failed: Sysdig kmod matched 99,964/100,000 oracle events (36 missing across 8/10 measured rows) despite driver drops `0`; NoDrop and Sysdig modern-BPF each matched 100,000/100,000. The overhead blocks also exceeded the 20% CV gate where recorded. No retry was launched. Evidence: `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T213453Z-29ea392/`. Correction `normal-kmod-oracle-incomplete-001` opened; benchmark returned to triage and candidate fields were reset. |
 
 # Change summary
 
-Pending implementation.
+Added a profile-scoped controlled-targeted v2 benchmark contract. The existing
+burst path remains available, while `normal-1k` uses monotonic absolute pacing,
+one uniquely marked `pwrite64` per millisecond, exact normal smoke/formal
+budgets, VM-backed Make targets, fail-closed Hook selection, steady-window
+cgroup CPU deltas, paired relative and single-core percentages, explicit
+oracle/drop completeness, CV classification, and bilingual developer/Skill
+documentation. No kernel/eBPF data-path, ABI, generated table, README, or
+public result changed.
 
 # Validation matrix
 
 | Command | Result | Evidence and artifact path |
 | --- | --- | --- |
-| `make dev-check` | pass | Active record validation on 2026-07-18. |
+| `make dev-check` | pass | Repeated before writes/commits; active record valid. |
+| `cmake --build build --target nodrop_common_event_oracle -j$(nproc)` | pass | Local userspace oracle build. |
+| `python3 scripts/tests/test_benchmark_workload_budget.py` | pass | 7/7 tests. |
+| `PYTHONPATH=scripts/tests python3 -m unittest -q scripts.tests.test_controlled_targeted_comparison` | pass | Final focused run 16/16. |
+| `PYTHONPATH=scripts/tests python3 -m unittest -q scripts.tests.test_codex_hook_guard` | pass | 23/23. |
+| `PYTHONPATH=scripts/tests python3 -m unittest -q scripts.tests.test_lua_benchmark_vm_runner` | pass | 79/79. |
+| `python3 -m py_compile ...`; `bash -n scripts/lab/run-vm.sh`; `git diff --check` | pass | Final focused syntax/shell/diff checks. |
+| `make check` | pass | Full deterministic checks and documentation/link validation. |
+| `make agent-check` | pass | Agent workflow checks. |
+| `make vm-build VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260718T210124Z-fe3c432/` |
+| `make smoke VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260718T210211Z-fe3c432/` |
+| `make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T213057Z-d71d0ac/` |
+| `make sysdig-targeted-normal-bench VM=nodrop-compare-68 BENCH_REPEATS=10 BENCH_SEED=20260713` | fail/inconclusive | Complete batch retained at `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T213453Z-29ea392/`; strict gate rejected incomplete Sysdig kmod oracle and CV. |
 
 # Failures and corrections
 
@@ -140,19 +162,28 @@ Pending implementation.
 | sysdig-provision-existing-immutable-001 | failure | Provision target refused to overwrite an existing pinned Sysdig bundle. | Provisioning is intentionally no-replace; this is an artifact-state guard, not a tool/runtime failure. | Verify and reuse the existing pinned bundle; do not delete or overwrite it. | Existing manifest path is present; Guest smoke will run the bundle verifier before capture. | none-with-reason; immutable artifact reuse is the safe in-scope resolution |
 | sysdig-host-verify-kernel-context-001 | failure | Host-side bundle verification rejected the Guest-pinned bundle because Host and Guest kernels differ. | The verifier compares against the active runtime kernel and must run inside the matching disposable Guest. | Do not retry on Host; rely on the VM-backed target's Guest verifier. | No runtime state changed; `kmod-noble-68` smoke already restored cleanly. | none-with-reason; context-bound verifier behavior is intentional |
 | normal-validator-indent-001 | failure | Python syntax check failed after adding the strict normal stability gate. | A validator block retained one extra indentation level. | Align the block and rerun focused syntax/unit tests. | Subsequent focused tests pending; no Guest/runtime state changed. | test; promoted to `scripts/tests/controlled_targeted_comparison.py` |
+| normal-kmod-oracle-incomplete-001 | failure | The ten-repeat formal batch returned `incomplete-overhead` after all 40 measured rows completed. | Sysdig kmod's userspace-filtered capture missed 36 of 100,000 expected workload events across 8/10 rows while reporting driver drops `0`; the batch also exceeded strict overhead CV limits. No NoDrop loss, kernel warning, parser crash, cleanup failure, or restoration failure occurred. | Preserve and report the first batch; do not retry or selectively replace rows. Any later attempt requires a new bounded hypothesis and acceptance decision. | `manifest.json`, `raw_runs.tsv`, `paired_overhead.tsv`, `overhead_summary.tsv`, and runner/restoration logs under `20260718T213453Z-29ea392`; measured rows: NoDrop 100000/100000, kmod 99964/100000, modern-BPF 100000/100000. | none-with-reason; this is measured comparison behavior already caught by the strict gate, not a workflow/code defect established in this task |
 
 For a material entry, replace the `none` row with a stable lowercase correction ID, use kind `failure`, `user_correction`, or `lesson`, and end the final cell with one of `test`, `agents`, `skill`, `hook`, `docs`, or `none-with-reason` plus the promoted path or reason.
 
 # Safety and final state
 
-Runtime state has not yet been changed. Initial Host modules are absent, Host
-taint is `0`, and all lab VMs remain shut off at `clean`.
+The physical Host never loaded NoDrop/Sysdig modules or attached project BPF.
+Host taint remained `0`, Host governors and CPU shield were restored, and Host
+safety checks passed after every VM run. `kmod-noble-68` and
+`nodrop-compare-68` both ended `shut off` at `clean`; the formal batch reports
+all 40 measured rows with `cleanup_status=ok`, `module_loaded_after=0`, and
+`dmesg_bad_count=0`. Guest final module inventory was empty and Guest taint was
+`12288`, the expected module-load taint already represented in the retained
+evidence before clean-snapshot restoration.
 
 # Tests not run
 
-- Focused unit/static checks, build, smoke, and measured comparison: pending
-  implementation.
-- System-global comparison and publication: intentionally out of scope.
+- System-global NoDrop/Sysdig comparison, correction-109 impact tests,
+  `results-publish`, `results-check`, Lua formal benchmark, and README/public
+  performance updates: intentionally out of scope.
+- No formal retry or selective row replacement was run after the strict
+  normal-load batch failed.
 
 # Risks and follow-up
 
@@ -163,7 +194,16 @@ taint is `0`, and all lab VMs remain shut off at `clean`.
   the experiment isolates the reported workload stream, not kernel-side scope.
 - This experiment does not test or close correction 109 or system-global
   NoDrop behavior.
+- The formal batch is diagnostic, not accepted: NoDrop's mean additional
+  single-core occupancy was `0.984189%`, Sysdig kmod's diagnostic mean was
+  `0.961346%`, and Sysdig modern-BPF's mean was `4.883651%`; the first two have
+  high CV and kmod is additionally incomplete on the event oracle. These values
+  must not be presented as a conclusive ranking.
 
 # Completion
 
-Pending.
+The workflow and one full ten-repeat normal-load batch are complete, but the
+record remains `in_progress` in `triage` because the predeclared strict success
+criteria were not met. The retained batch is suitable for a qualified
+diagnostic report only. No public result was written, no retry was launched,
+and all Host/Guest runtime state was restored.
