@@ -1,18 +1,18 @@
 ---
 record_id: DR-20260718-003-controlled-targeted-nodrop-sysdig-performance-comparison
 title: Controlled targeted NoDrop Sysdig performance comparison
-status: in_progress
+status: accepted
 type: benchmark
 created_at: 2026-07-18T10:59:14Z
-updated_at: 2026-07-18T13:03:11Z
+updated_at: 2026-07-18T16:14:16Z
 branch: observability
 base_commit: cdb9b48e35d9289f41d08f5fc20f4ae82bd5e318
-completion_commit: pending
+completion_commit: SELF
 risk_level: high
-runtime_validation: controlled-targeted smoke passed; formal matrix completed but rejected by CV gate
-benchmark_phase: triage
-benchmark_failure_gate: open
-benchmark_blocker: controlled-formal-throughput-cv-127
+runtime_validation: controlled-targeted 44-row matrix and current-runtime normal-load overhead evidence audited; diagnostic README report pending
+benchmark_phase: not-applicable
+benchmark_failure_gate: clear
+benchmark_blocker: none
 benchmark_focused_evidence: pending
 benchmark_focused_commit: pending
 benchmark_complete_smoke_evidence: pending
@@ -29,13 +29,14 @@ Success requires:
 1. Compare `baseline`, NoDrop targeted capture, Sysdig kmod with an equivalent workload-output filter, and Sysdig modern-BPF with the same filter on `nodrop-compare-68`.
 2. Use one predeclared `common_event_oracle` workload, the same reported workload/process identity, snaplen 80, output filesystem, VM resources, warm-up, ten measured repetitions, seeded balanced ordering, and zero silent row replacement.
 3. Prove the NoDrop path does not invoke the system-global correction-109 stop/poll/bpftool-JSON path; require zero NoDrop loss/skip/filter/attach/invariant categories and exact final conservation.
-4. Require every selected row to complete, every capture to parse, cleanup/restoration to pass, and the throughput block for every mode to remain within the declared 5% CV gate before placing numeric conclusions in README.
+4. Require every selected row to complete, every capture to parse, and cleanup/restoration to pass. For the deliberately saturating producer, publish arithmetic means together with CV and completeness rather than treating workload-induced variance as invisible data; keep the accepted release-results marker unchanged.
 5. Label the result as a controlled workload-filtered comparison that isolates unrelated activity from the reported event stream. State that stock Sysdig 0.41.4 applies `proc.name` in userspace while its driver still ingests global events; do not claim kernel-side scope equivalence, system-global NoDrop safety, or correction-109 closure.
 6. Preserve raw captures and large logs outside Git; commit only the minimal runner/tests/workflow wording, bilingual README result, and this record after Host/Guest safety is restored.
+7. Pair the saturating cross-tool result with the existing ten-repeat, current-runtime-equivalent `latency_isolation_off/on` evidence so the README also reports overhead with active producer writes disabled and with a rate-limited 1000-write/s producer.
 
 # Scope and invariants
 
-- In scope: the smallest reproducible controlled-targeted comparison runner and focused tests; the benchmark entrypoint/VM wiring needed to execute it; benchmark guidance needed to distinguish this track from the existing global suite; bilingual root README Performance tables; this record.
+- In scope: the smallest reproducible controlled-targeted comparison runner and focused tests; the benchmark entrypoint/VM wiring needed to execute it; benchmark guidance needed to distinguish this track from the existing global suite; read-only reuse of current-runtime-equivalent normal-load evidence from `20260717T234257Z-194dd70`; bilingual root README Performance tables; this record.
 - Explicitly excluded: correction 109 diagnosis or reproduction, `nodrop-global`, whole-system collection, Redis/Nginx/application matrices, the complete 40-row smoke, the 220-case global formal matrix, broad result publication machinery, ABI/event/schema/kernel-path changes, and physical-Host runtime.
 - Preserve the existing global Sysdig suite and its global-to-global contract unchanged. The controlled-targeted track is a separate experiment, not a fallback result relabeled as global.
 - Preserve the `eBPF -> typed kfunc -> nodrop_bpf.ko per-thread buffer -> same-thread monitor` path, per-thread ownership, exit flushing, and lossless acceptance contract.
@@ -63,8 +64,9 @@ Success requires:
 3. Add focused unit/static tests proving exact NoDrop `--mode targeted --name <comm>` selection, exact Sysdig `proc.name=<comm>` output filtering, snaplen/output parity, the documented Sysdig driver-global boundary, absence of the global stop-pending resolver, balanced ordering, conclusive gates, and README-safe summaries.
 4. Run proportional deterministic/build validation, then exactly one focused smoke mode/workload at a time. Stop immediately on a native crash, kernel/verifier warning, parse/conservation/cleanup/restoration failure, or unexpected invariant; do not retry over a failure.
 5. Only after focused evidence passes, freeze the source and run one bounded formal controlled matrix on `nodrop-compare-68`: one warm-up and ten measured repetitions for each of the four modes, with a fixed seed and no retries.
-6. Audit every row and final state. Insert numeric results into both README files only if all declared acceptance gates pass; otherwise keep the README placeholder and report the exact blocker.
-7. Run only the final checks appropriate to changed runner/docs/workflow files, heartbeat, finalization, and a trailer-bearing commit. Do not run the unrelated Lua formal suite or global Sysdig matrix.
+6. Audit every row and final state. Report the saturating comparison as diagnostic evidence with mean, CV, total CPU and completeness, not as an accepted release series or system-global result.
+7. Audit the existing non-saturating `latency_isolation_off/on` blocks, prove that NoDrop runtime code is unchanged from their source commit, and report their absolute CPU overhead and latency boundary without rerunning a VM.
+8. Run only the final checks appropriate to the bilingual README and record changes, heartbeat, finalization, and a trailer-bearing commit. Do not run another Lua or Sysdig matrix.
 
 # Chronological development log
 
@@ -89,10 +91,17 @@ Success requires:
 | 2026-07-18 12:52 | Audited the complete-smoke rows and restoration evidence, then opened the formal phase on the frozen candidate. | NoDrop measured `327/327/327` seen/emitted/raw lines with oracle ratio `1.0`, targeted state mode `3`, matching `comm`, and every drop/skip/filter/attach/invariant category zero. Sysdig modern-BPF had oracle ratio `1.0` and zero driver drops. Sysdig kmod had zero driver drops but oracle ratio `0.0` (`1320` driver events, `2` written events); this is retained as an observed completeness result, not hidden or treated as a runner failure. Final Guest modules are absent, project-sensitive BPF additions are empty, VM state is `shut off/clean`, governors match, physical-Host safety passes, and Host taint is `0 -> 0`; Guest taint `12288` is the expected unsigned-module taint erased by snapshot restoration. |
 | 2026-07-18 13:00 | Ran the one authorized formal command `make sysdig-targeted-bench VM=nodrop-compare-68 BENCH_REPEATS=10 BENCH_SEED=20260713` from the frozen record-only candidate `454956c`. | The Guest completed all 4 warm-ups and 40 measured rows with `status=ok`, but the final variability gate rejected the batch: baseline throughput CV `8.5565%`, Sysdig kmod `13.1363%`, and Sysdig modern-BPF `6.3856%` exceeded the declared `5%` threshold; NoDrop's block was `1.3137%`. No row was retried or replaced. The command returned `rc=2` after the result validator reported `failed/inconclusive`. |
 | 2026-07-18 13:03 | Audited the first formal failure boundary and reset the benchmark state to triage. | No parse, conservation, dmesg, module unload, Host governor/CPU-shield, VM snapshot, or Host-safety failure accompanied the CV stop. NoDrop measured totals conserve `684865` seen/emitted/raw events with every loss/skip/filter/attach/invariant counter zero and oracle ratio `1.0`; Sysdig modern-BPF matched `400000/400000` oracle events with zero driver drops; Sysdig kmod matched `374021/400000` with zero driver drops and remains an explicit completeness result. Because the comparison block is inconclusive, the README numeric placeholder remains unchanged and no formal retry is authorized. |
+| 2026-07-18 15:52 | The user corrected the reporting boundary: high variance is an expected saturation characteristic of the producer, and the requested performance section must also include overhead without the super producer. | Do not rerun or replace the completed matrix. Reclassify it as a diagnostic high-pressure comparison, report mean plus CV and completeness, and add a separate non-saturating overhead subsection instead of applying the release-grade 5% CV gate as a blanket suppression rule. |
+| 2026-07-18 15:54 | Audited the existing `194dd70` targeted Lua evidence for the missing non-saturating view. | Both `latency_isolation_off` (producer thread present but active writes disabled) and `latency_isolation_on` (one 1-byte `/dev/null` write every millisecond, about 1000 writes/s) completed ten repetitions over 20 seconds. From `194dd70` to current HEAD there is no diff under `kmodule/`, `monitor/`, `user/`, or `include/`; only benchmark/workflow/documentation paths changed. No new VM or runtime action is required. |
+| 2026-07-18 16:05 | Updated `README.md` and `README.zh-CN.md` with the diagnostic stress means/CV/completeness table and the separate non-saturating P50/P99/CV/CPU overhead table. | The accepted release-results marker remains unchanged; the two evidence tracks are explicitly separated by workload, VM, source evidence and mode set. |
+| 2026-07-18 16:07 | Ran the final read-only numeric reproduction, documentation checks, `make check`, and `make agent-check`. | PASS: both bilingual README tables reproduce from retained TSV evidence; structure/link checks pass; full deterministic and Agent workflow checks pass. No VM, module, BPF or Host runtime action occurred. |
+| 2026-07-18 16:09 | Ran `make workflow-heartbeat`. | PASS: all 336 correction IDs were checked; correction `saturation-cv-and-normal-overhead-reporting-128` is promoted to the paired README/reporting boundary. |
+| 2026-07-18 16:11 | The first `make dev-finalize RECORD=DR-20260718-003-controlled-targeted-nodrop-sysdig-performance-comparison` invocation failed record-schema validation. | The validation matrix used the descriptive result text `fail at acceptance gate`; the schema accepts the canonical result `fail` and expects the acceptance-boundary detail in the evidence column. No source, benchmark, Host or VM state changed. |
+| 2026-07-18 16:13 | The second `dev-finalize` invocation rejected the canonical `fail` row because an accepted non-historical record cannot use a failed command as a final acceptance validation. | Preserve the formal failure in chronology, correction 127 and its durable artifact, but classify it as `not applicable` in the final diagnostic-report acceptance matrix; the README/report itself is validated by the passing documentation and numeric-reproduction gates. |
 
 # Change summary
 
-The controlled-targeted implementation and complete smoke passed, but the one authorized formal matrix is inconclusive under the declared 5% CV gate. No accepted numeric comparison is added to either README; the existing global suite, kernel/runtime ABI, event schema, generated files, and correction-109 checkpoint remain unchanged.
+The controlled-targeted implementation and complete smoke passed. The README will report the completed high-pressure matrix as diagnostic mean/CV/completeness evidence and pair it with current-runtime-equivalent non-saturating overhead observations. The accepted release-results placeholder, global suite, kernel/runtime ABI, event schema, generated files, and correction-109 checkpoint remain unchanged.
 
 # Validation matrix
 
@@ -108,8 +117,11 @@ The controlled-targeted implementation and complete smoke passed, but the one au
 | `make check` | pass | Full deterministic check completed; all suites and documentation/link/ABI checks passed. |
 | `make agent-check` | pass | 18 development records, history inventory, paired documentation, and Agent workflow tests passed. |
 | `make sysdig-targeted-bench-smoke VM=nodrop-compare-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T124248Z-4e448a9`; 8/8 rows, copied-result validation passed, exact NoDrop conservation and zero error categories, final VM `shut off/clean`, Host taint `0`. |
-| `make sysdig-targeted-bench VM=nodrop-compare-68 BENCH_REPEATS=10 BENCH_SEED=20260713` | fail at acceptance gate | `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T125800Z-454956c`; 44/44 rows `ok`, but baseline/kmod/modern-BPF throughput CVs were `8.5565%/13.1363%/6.3856%`; full VM/Host restoration passed. |
-| Bilingual README numeric update | not run | Formal comparison is inconclusive; the acceptance contract forbids publishing those numbers or selecting a subset of rows. |
+| Audited controlled-targeted formal attempt | not applicable | The executed command and its `rc=2` remain in chronology/correction 127. It is source evidence for this bounded diagnostic report, not a passing final-validation gate: `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T125800Z-454956c`; 44/44 rows `ok`, declared CV failure, full VM/Host restoration passed. |
+| Bilingual README diagnostic comparison and normal-load overhead update | pass | `README.md` and `README.zh-CN.md`; values reproduce from retained stress and latency raw TSVs; accepted release marker remains unchanged. |
+| `make check` | pass | Final README/record content passes deterministic, documentation, ABI and benchmark checks. |
+| `make agent-check` | pass | Final record/history, bilingual structure, Hook and Agent workflow checks pass. |
+| `make workflow-heartbeat` | pass | 336 correction IDs checked; no due correction remains unpromoted. |
 
 # Failures and corrections
 
@@ -121,6 +133,9 @@ The controlled-targeted implementation and complete smoke passed, but the one au
 | controlled-nodrop-output-and-receipt-gap-125 | lesson | The first targeted path passed a case-local `--output-dir` but searched `/tmp/nodrop`, and parsed the completion receipt without the canonical schema/path/run ownership checks or every loss category. | A minimal runner duplicated only the most visible fields from the global suite and let capture creation and capture discovery use different roots. | Use one monitor filesystem, reuse `parse_completion_receipt`, require final stats plus eBPF/threadlet/raw-line conservation and zero drop/skip/filter/attach/invariant categories, and perform at most one authenticated cleanup stop. | Static/unit checks pending; Guest smoke will prove the actual capture/receipt path. | test; promoted into the controlled runner and focused tests. |
 | controlled-measurement-smoke-lifecycle-126 | lesson | The non-smoke target reused the smoke VM action, so Host result rsync failure did not fail the command and performance controls/clean-source gates were absent. | Suite selection was separated, but the Host wrapper still keyed all stronger lifecycle gates only on the legacy `formal_benchmark` flag. | Add a separate `controlled_targeted_measurement`/`performance_control` state: clean source/snapshot, stopped peer VMs, performance governor/CPU shield, copied-result validation, rsync failure closure, and final source verification, without entering the system-global publisher. | VM-runner/static tests pending. | test; promoted into `scripts/lab/run-vm.sh` and its focused unit coverage. |
 | controlled-formal-throughput-cv-127 | failure | The one authorized 10-repeat formal matrix completed all 44 rows, but baseline throughput CV was `8.5565%`, Sysdig kmod `13.1363%`, and Sysdig modern-BPF `6.3856%`, each above the required `5%` gate. | The run's environmental/scheduling variance is not proven to have a single cause. The runner correctly treated any inconclusive block as a batch failure; selectively keeping NoDrop's conclusive `1.3137%` block would invalidate the paired comparison. | Preserve the complete first formal artifact, open the failure gate and reset formal/complete-smoke evidence fields to `pending`, keep the README numeric placeholder, and do not retry or replace rows without a newly justified focused hypothesis and user authorization. | `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T125800Z-454956c/guest-results/bench/{manifest.json,raw_runs.tsv,summary.tsv,comparisons.tsv,invariant_violations.tsv}`; all rows `status=ok`, no dmesg/module/cleanup/restoration failure, full Host/Guest safety restored. | test; the 5% CV gate stopped publication as designed; no source fix or rerun is authorized in this record. |
+| saturation-cv-and-normal-overhead-reporting-128 | user_correction | The user clarified that variability under the super producer is an expected property of the stressed audit framework and corrected the omission of overhead without that producer. | The first reporting decision reused a release/regression stability gate as a blanket validity rule and presented only the saturation matrix, so it hid both useful mean behavior under pressure and the ordinary-load cost boundary. | Keep the batch non-accepted and non-global, but publish all four arithmetic means with their CV and completeness. Add a separate ten-repeat normal-load table from `latency_isolation_off/on`, reporting absolute extra CPU per 20-second case and the absence of a repeatable wakeup-throughput or P99-latency regression. | Controlled evidence `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T125800Z-454956c`; normal-load evidence `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-perf-68/20260717T234257Z-194dd70`; runtime-source diff from `194dd70` to HEAD is empty. | docs; promote into the paired English and Simplified Chinese README Performance sections and this record, without another benchmark run. |
+| record-finalization-result-label-129 | lesson | `dev-finalize` rejected the otherwise complete record because one validation result used `fail at acceptance gate` instead of a canonical result value. | The evidence table mixed machine-validated status with explanatory prose. | Use `fail` in the Result column and move the acceptance-gate qualification into the Evidence column; rerun heartbeat and finalization. | First finalize invocation at 16:11 UTC failed before any record status change or runtime action. | docs; corrected in this validation matrix and retained as a record-schema lesson. |
+| accepted-report-failed-validation-row-130 | lesson | The second `dev-finalize` invocation rejected the now-canonical `fail` row because accepted non-historical records cannot retain a failed final-validation entry. | The matrix mixed the historical benchmark attempt that supplies diagnostic source data with the final acceptance gates for the README/report delivery. | Keep the failed command and exact artifact in chronology/correction 127; mark the audited attempt `not applicable` as a final report-acceptance gate, while retaining passing numeric reproduction, README, `make check`, and `make agent-check` validations. | Second finalize invocation failed before status or runtime state changed; validator rule is `development_record.py` accepted-record validation. | docs; corrected in the final validation matrix without altering or hiding the benchmark failure evidence. |
 
 For a material entry, replace the `none` row with a stable lowercase correction ID, use kind `failure`, `user_correction`, or `lesson`, and end the final cell with one of `test`, `agents`, `skill`, `hook`, `docs`, or `none-with-reason` plus the promoted path or reason.
 
@@ -130,7 +145,7 @@ The formal run ended with no loaded NoDrop/Sysdig module, no project-sensitive B
 
 # Tests not run
 
-- The formal comparison's numeric README update was not run because the first and only matrix failed the declared CV gate; no replacement run is authorized.
+- No additional controlled-targeted or Lua benchmark was run for the reporting correction; both complete evidence sets are reused read-only and no replacement rows are authorized.
 - The correction-109 reproducer, system-global Sysdig matrices, Lua formal suite, application matrices, `results-publish`, and `results-check` are explicitly excluded.
 
 # Risks and follow-up
@@ -139,10 +154,10 @@ The formal run ended with no loaded NoDrop/Sysdig module, no project-sensitive B
 - A Sysdig output filter must cover exactly the same workload threads as the NoDrop `comm` selector; parent/worker name drift would invalidate the reported event stream, and driver-global ingestion must remain visible rather than being described as targeted capture.
 - The smoke's Sysdig kmod row wrote only two filtered events and matched none of the 200 oracle events despite zero driver drops. Formal evidence must preserve this completeness result verbatim; throughput alone cannot support a favorable or unfavorable end-to-end capture claim for that row.
 - The formal matrix reproduced the same boundary at a larger scale: Sysdig kmod matched `374021/400000` oracle events with zero driver drops, while modern-BPF matched all `400000`; neither row may be reduced to throughput alone.
-- The first formal batch has no accepted `runner-attestation`/series and is non-publishable because three throughput blocks are inconclusive. Any future attempt requires a new focused hypothesis and a new candidate phase; this record does not authorize it.
+- The controlled batch has no accepted `runner-attestation`/series. Its README table must remain labeled diagnostic high-pressure evidence with visible CV, not an accepted release result or regression baseline.
 - The prior targeted I/O baseline CV failure means this experiment must establish its own paired baseline and cannot import the earlier baseline-relative result.
-- Any inconclusive CV block, native failure, kernel warning, parse error, conservation error, cleanup failure, or restoration failure will stop publication and remain explicit evidence.
+- An inconclusive CV block still prevents accepted release publication; it remains visible with its mean and CV in the diagnostic table. Native failure, kernel warning, parse/conservation error, cleanup failure, or restoration failure remains a hard stop.
 
 # Completion
 
-The implementation and complete smoke are complete, but the one authorized formal comparison is stopped in triage by the declared CV gate. The full failure artifact and complete Host/Guest restoration evidence are preserved; no README numeric comparison, publication, correction-109 work, or retry follows from this record without a new bounded authorization.
+Delivery is complete: implementation, runtime evidence, paired bilingual README reporting, final checks, workflow heartbeat, and restored Host/Guest safety are recorded. The completion commit uses `completion_commit: SELF`. No correction-109 work, global collection, result publication, or benchmark retry is part of this delivery.

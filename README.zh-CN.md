@@ -34,13 +34,47 @@ kfunc 在被跟踪的系统调用路径中同步执行。模块收到 `begin`、
 
 ## 性能
 
-NoDrop BPF 使用两套独立实验。内部套件衡量原始采集和 Lua 分析的增量开销；Sysdig 套件则在相同 VM、snaplen、workload、文件系统、warm-up、重复次数和固定随机顺序下比较系统级全局采集。
+NoDrop BPF 将三条性能证据轨道分开：NoDrop 内部开销、面向发布的系统级全局 Sysdig 对比，以及受控的 workload-filtered 压力对比。受控轨道用于隔离指定 workload 与无关输出，不替代全局轨道。
 
 <!-- BEGIN ACCEPTED PERFORMANCE RESULTS -->
 当前提交还没有发布 clean、accepted 的正式 series。Smoke 结果和较早的 dirty development snapshot 不会替代正式发布数据。
 <!-- END ACCEPTED PERFORMANCE RESULTS -->
 
-Sysdig 主对比坚持 global-to-global：
+### 受控 workload-filtered 压力对比
+
+下表是 Ubuntu 24.04.4、Linux 6.8.0-124、4 vCPU、8 GiB RAM 环境中的诊断性证据。每个模式进行十次平衡顺序测量；每个 measured case 运行双线程 `common_event_oracle`，产生 40,000 个 `pwrite64` marker。由于饱和生产者下的波动本身也是结果，这里报告算术平均值并保留 CV，而不是用 CV 隐藏整批数据。
+
+| 模式 | workload 平均吞吐 | 相对 baseline | 吞吐 CV | workload + collector 平均 CPU | Oracle 完整性 | 平均原生 capture |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline` | 1,353,064 events/s | 基准 | 8.56% | 84.3 ms | N/A | 0 |
+| `nodrop-targeted` | 496,682 events/s | -63.3% | 1.31% | 477.2 ms | 100% | 6.52 MB |
+| `sysdig-kmod-filtered` | 1,153,911 events/s | -14.7% | 13.14% | 154.7 ms | 93.51% | 10.69 MB |
+| `sysdig-modern-bpf-filtered` | 1,132,553 events/s | -16.3% | 6.39% | 673.7 ms | 100% | 10.64 MB |
+
+NoDrop 十次均满足 completion receipt、threadlet 和 raw-line 精确守恒，drop、skip、filter、attach 与 invariant 计数全部为零；每轮平均 emitted target events 为 62,248。Sysdig kmod 和 modern-BPF 每轮平均写入 127,098 和 123,072 个事件，其全局 ingest driver 平均观察到 141,971 和 134,090 个事件，driver drops 均为零；但 kmod 在十轮共 400,000 个 oracle marker 中仍缺少 25,979 个。
+
+NoDrop 在 capture path 中按目标 `comm` admission。原生 Sysdig 0.41.4 在 userspace 使用 `proc.name=nodrop_common_e` 过滤输出，但 driver 仍进行全局 ingest。因此该表是受控 workload-output 对比，不表示两者具有相同的内核侧 selector。`.buf` 与 `.scap` 大小只表示各自原生 I/O 成本，不能据此比较编码效率。这些数据不是 accepted release series、系统级全局结果，也不表示 correction 109 已关闭。
+
+### 不使用超级生产者时的 NoDrop 开销
+
+另一套仅针对 NoDrop 的实验衡量普通负载开销，而不是饱和吞吐。每个 case 持续 20 秒，包含 20,000 次按绝对时间每毫秒唤醒一次的测量。`producer disabled` 不执行主动 producer write；`rate-limited producer` 每毫秒向 `/dev/null` 执行一次 1-byte write，约 1,000 writes/s，不形成文件 I/O 压力。每个模式均重复十次。额外 CPU 定义为 `(workload CPU + collector CPU) - baseline workload CPU`；最后一列将该成本换算为 20 秒内占用单个 CPU 的百分点。
+
+| Workload | 模式 | 平均 P50 | 平均 P99 | P99 CV | P99 相对 baseline | 每 20 秒额外总 CPU | 额外单核占用 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| producer disabled | `baseline` | 83.67 us | 95.20 us | 9.05% | 基准 | 0 | 0 |
+| producer disabled | `raw` | 83.57 us | 97.42 us | 8.19% | +2.33% | 211.9 ms | +1.06 pp |
+| producer disabled | `lua-count` | 83.02 us | 94.30 us | 1.50% | -0.94% | 210.3 ms | +1.05 pp |
+| producer disabled | `lua-selective` | 78.95 us | 92.30 us | 5.56% | -3.05% | 176.0 ms | +0.88 pp |
+| rate-limited producer | `baseline` | 85.22 us | 95.26 us | 6.25% | 基准 | 0 | 0 |
+| rate-limited producer | `raw` | 81.97 us | 93.47 us | 6.89% | -1.88% | 220.0 ms | +1.10 pp |
+| rate-limited producer | `lua-count` | 80.40 us | 92.90 us | 8.02% | -2.48% | 238.2 ms | +1.19 pp |
+| rate-limited producer | `lua-selective` | 77.73 us | 93.73 us | 6.21% | -1.61% | 291.3 ms | +1.46 pp |
+
+所有模式的固定唤醒节拍均保持在约 1,000/s。P99 变化范围为 -3.05% 到 +2.33%，没有表现出可重复的 latency regression；负值不解释为性能提升。观测到的平均资源成本约为单核占用增加 0.88–1.46 个百分点。CPU 波动仍作为诊断不确定性保留，因此这些数值不是精确的 regression 阈值。八个 latency block 均 10/10 完成并通过各自 block gate，但其所在 formal batch 因另一个超级生产者 baseline 的吞吐 CV 为 5.90% 而未被 accepted。`raw` 写入无丢失 `.buf` 流；两种 Lua 模式保留该 raw 流并额外执行分析。
+
+压力表与普通负载表是互补证据，不是同一张联合排名：它们使用不同 workload、专用 VM、source evidence commit 和模式集合。
+
+面向发布的 Sysdig 主对比仍坚持 global-to-global：
 
 - `baseline`：只运行 workload；
 - `nodrop-global`：NoDrop 使用 `--uid all` 和 snaplen 80；
@@ -61,11 +95,15 @@ make sysdig-bench-smoke VM=nodrop-compare-68
 make sysdig-bench VM=nodrop-compare-68 \
   BENCH_REPEATS=10 BENCH_SEED=20260713
 
+make sysdig-targeted-bench-smoke VM=nodrop-compare-68
+make sysdig-targeted-bench VM=nodrop-compare-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+
 make results-publish INTERNAL_SERIES=... SYSDIG_SERIES=...
 make results-check
 ```
 
-只有 clean 源码提交、完整且结论明确的实验矩阵，以及 accepted Host/Guest attestation 才能产生正式数字。详见[性能测试](docs/developer/benchmarking.zh-CN.md)和[公开结果](results/linux-6.8-x86_64/README.zh-CN.md)。
+面向发布的正式数字仍只来自 clean 源码提交、完整且结论明确的实验矩阵，以及 accepted Host/Guest attestation。上面的受限诊断表不进入 `results-publish`。详见[性能测试](docs/developer/benchmarking.zh-CN.md)和[公开结果](results/linux-6.8-x86_64/README.zh-CN.md)。
 
 ## Demo
 

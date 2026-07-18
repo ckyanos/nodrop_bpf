@@ -34,13 +34,47 @@ The module is retained for the threadlet data plane, not to duplicate syscall pa
 
 ## Performance
 
-NoDrop BPF uses two separate experiments. The internal suite measures the additional cost of raw capture and Lua analysis. The Sysdig suite compares system-global capture under the same VM, snaplen, workload, filesystem, warm-up, repeat count, and seeded mode order.
+NoDrop BPF keeps three performance evidence tracks separate: internal NoDrop overhead, the release-grade system-global Sysdig comparison, and a controlled workload-filtered stress comparison. The controlled track isolates one workload from unrelated output; it does not replace the global track.
 
 <!-- BEGIN ACCEPTED PERFORMANCE RESULTS -->
 No clean, accepted release series has been published for this commit yet. Smoke runs and the older attested dirty development snapshot are not substituted for release-facing results.
 <!-- END ACCEPTED PERFORMANCE RESULTS -->
 
-The Sysdig comparison is global-to-global:
+### Controlled workload-filtered stress comparison
+
+The table below is diagnostic evidence from ten balanced repetitions on Ubuntu 24.04.4, Linux 6.8.0-124, 4 vCPUs, and 8 GiB RAM. Each measured case runs a two-thread `common_event_oracle` that emits 40,000 `pwrite64` markers. Arithmetic means are shown because variation under this saturating producer is itself part of the result; CV remains visible rather than being used to hide the batch.
+
+| Mode | Mean workload throughput | Versus baseline | Throughput CV | Mean workload + collector CPU | Oracle completeness | Mean native capture |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `baseline` | 1,353,064 events/s | reference | 8.56% | 84.3 ms | N/A | 0 |
+| `nodrop-targeted` | 496,682 events/s | -63.3% | 1.31% | 477.2 ms | 100% | 6.52 MB |
+| `sysdig-kmod-filtered` | 1,153,911 events/s | -14.7% | 13.14% | 154.7 ms | 93.51% | 10.69 MB |
+| `sysdig-modern-bpf-filtered` | 1,132,553 events/s | -16.3% | 6.39% | 673.7 ms | 100% | 10.64 MB |
+
+NoDrop completed all ten runs with exact receipt/threadlet/raw-line conservation and zero drop, skip, filter, attach, or invariant counters. It emitted a mean 62,248 target events per run. Sysdig kmod and modern-BPF wrote means of 127,098 and 123,072 events while their globally ingesting drivers observed 141,971 and 134,090 events; both reported zero driver drops. The kmod path nevertheless missed 25,979 of 400,000 oracle markers across the ten runs.
+
+NoDrop admits the target `comm` in the capture path. Stock Sysdig 0.41.4 applies `proc.name=nodrop_common_e` as a userspace output filter while its driver continues to ingest globally. The table therefore measures a controlled workload-output comparison, not kernel-side selector equivalence. `.buf` and `.scap` sizes are native I/O costs and are not compared as encoding efficiency. These rows are not an accepted release series, a system-global result, or evidence that correction 109 is closed.
+
+### NoDrop overhead without the super producer
+
+A separate NoDrop-only experiment measures ordinary-load overhead rather than saturation throughput. Each case lasts 20 seconds and contains 20,000 absolute one-millisecond wakeups. `producer disabled` performs no active producer writes; `rate-limited producer` performs one 1-byte `/dev/null` write per millisecond, about 1,000 writes/s, without file-I/O pressure. Each mode has ten repetitions. Extra CPU is `(workload CPU + collector CPU) - baseline workload CPU`; the final column expresses that cost as percentage points of one CPU over the 20-second case.
+
+| Workload | Mode | Mean P50 | Mean P99 | P99 CV | P99 versus baseline | Extra total CPU / 20 s | Extra one-CPU utilization |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| producer disabled | `baseline` | 83.67 us | 95.20 us | 9.05% | reference | 0 | 0 |
+| producer disabled | `raw` | 83.57 us | 97.42 us | 8.19% | +2.33% | 211.9 ms | +1.06 pp |
+| producer disabled | `lua-count` | 83.02 us | 94.30 us | 1.50% | -0.94% | 210.3 ms | +1.05 pp |
+| producer disabled | `lua-selective` | 78.95 us | 92.30 us | 5.56% | -3.05% | 176.0 ms | +0.88 pp |
+| rate-limited producer | `baseline` | 85.22 us | 95.26 us | 6.25% | reference | 0 | 0 |
+| rate-limited producer | `raw` | 81.97 us | 93.47 us | 6.89% | -1.88% | 220.0 ms | +1.10 pp |
+| rate-limited producer | `lua-count` | 80.40 us | 92.90 us | 8.02% | -2.48% | 238.2 ms | +1.19 pp |
+| rate-limited producer | `lua-selective` | 77.73 us | 93.73 us | 6.21% | -1.61% | 291.3 ms | +1.46 pp |
+
+The fixed wakeup cadence remained approximately 1,000/s in every mode. P99 changes range from -3.05% to +2.33% and do not show a repeatable latency regression; negative deltas are not claimed as improvements. The observed mean resource cost is roughly 0.88-1.46 percentage points of one CPU. CPU variation is retained as diagnostic uncertainty, so these values are not precise regression thresholds. All eight latency blocks completed 10/10 and passed their block gates, but their containing formal batch was not accepted because its separate super-producer baseline had 5.90% throughput CV. `raw` writes the lossless `.buf` stream, while both Lua modes retain that raw stream and add analysis.
+
+The stress and ordinary-load tables are complementary, not one joined ranking: they use different workloads, dedicated VMs, source evidence commits, and mode sets.
+
+The release-grade Sysdig comparison remains global-to-global:
 
 - `baseline`: workload only;
 - `nodrop-global`: NoDrop with `--uid all` and snaplen 80;
@@ -61,11 +95,15 @@ make sysdig-bench-smoke VM=nodrop-compare-68
 make sysdig-bench VM=nodrop-compare-68 \
   BENCH_REPEATS=10 BENCH_SEED=20260713
 
+make sysdig-targeted-bench-smoke VM=nodrop-compare-68
+make sysdig-targeted-bench VM=nodrop-compare-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+
 make results-publish INTERNAL_SERIES=... SYSDIG_SERIES=...
 make results-check
 ```
 
-Formal numbers are published only from a clean source commit, a conclusive complete matrix, and an accepted Host/Guest attestation. See [Benchmarking](docs/developer/benchmarking.md) and [published results](results/linux-6.8-x86_64/README.md).
+Release-facing numbers are published only from a clean source commit, a conclusive complete matrix, and an accepted Host/Guest attestation. The bounded diagnostic tables above remain outside `results-publish`. See [Benchmarking](docs/developer/benchmarking.md) and [published results](results/linux-6.8-x86_64/README.md).
 
 ## Demo
 
