@@ -6,6 +6,16 @@ NoDrop BPF 是一条面向系统调用观测和在线分析的无丢失的 Linux
 
 它与常见的 `eBPF -> ring buffer -> userspace daemon` 采集器在所有权上不同。每个被跟踪线程拥有自己的采集状态和 backlog。当缓冲达到水位、线程即将退出或采集停止时，该线程会先运行自己的 monitor，再恢复或离开系统调用路径。任何非零 drop 或 invariant failure 都是对无丢失契约的违背，不是正常运行状态。
 
+## 四句话理解项目
+
+**解决什么问题。** 在系统调用审计中，超级生产者可以比 daemon 更快地填满共享异步缓冲，使采集不稳定并影响无关 workload。
+
+**为什么普通采集器不够。** 传统的 `eBPF -> ring buffer -> userspace daemon` 没有保留进程或线程级 backlog 所有权；独立 daemon 也无法让制造积压的生产线程排空自己的 backlog，再从保存的上下文继续执行。
+
+**关键设计取舍。** eBPF 负责 syscall 选择、参数提取和 schema；同步 typed-kfunc 保留生产者的 `current` 身份，由 `nodrop_bpf.ko` 维护每线程 buffer/threadlet 状态，在生命周期 flush 时让同一线程运行 monitor 并恢复上下文。这样主链路不需要中心事件 ring，模块也不重复解析 syscall，代价是每线程内存以及更严格的生命周期和上下文恢复工作。
+
+**已验证边界。** 公开功能证据覆盖 Linux 6.8 x86-64 的系统调用审计链路：带类型事件构造、原始 `.buf` 输出、可选 Lua 分析、策略接纳事件的精确守恒、零 drop/invariant gate，以及一次性 Guest 中的 stop/unload 恢复。
+
 ## 为什么需要 NoDrop BPF
 
 仓库最初从基于 kprobe 的原型起步。其成熟的 Ubuntu 18.04 / Linux 4.15.0-171 基线主要通过 `sys_exit` tracepoint 采集普通系统调用事件，`sys_call_table` interposition 则处理 `exit`、`exit_group` 和 monitor 内存保护相关路径。Legacy 实现后来加入了 Linux 4.17 syscall wrapper、Linux 5.3+ CR0.WP 写入路径和 Linux 5.7+ 符号查找的兼容代码。
@@ -49,6 +59,10 @@ capture status/counters -> capture exporter (:9108)
 exporter + sidecar -> Prometheus -> Grafana
 ```
 
+如果不搭建内核实验室，可先打开或下载[脱敏功能 smoke 证据](docs/assets/nodrop-bpf-quick-start-evidence.txt)，用两到五分钟查看事件采集、Lua 分析、零丢弃/invariant gate 以及停止和清理恢复四个阶段。
+
+下面的命令是维护者复现路径；`make demo-showcase` 需要配置好的、由 libvirt 管理的一次性 Guest。
+
 ```bash
 make demo-up
 make demo-check
@@ -60,9 +74,15 @@ Sidecar 只读取 analysis JSONL。即使 sidecar 停止，采集和原始 `.buf
 
 ![一次性 Guest 中的 NoDrop BPF 分析面板](docs/assets/nodrop-bpf-analysis.zh-CN.png)
 
-_截图来自一次性 `kmod-noble-68` 中的 `SHOWCASE READY` 阶段。红色高频面板是分析策略告警；无丢失 gate、Lua 就绪、新鲜度、降级、非法行和 Lua 错误均保持显式可见。这是功能 Demo 证据，不是性能结果。_
+_截图来自一次性 `kmod-noble-68` 中的 `SHOWCASE READY` 阶段。红色高频面板是分析策略告警；无丢失 gate、Lua 就绪、新鲜度、降级、非法行和 Lua 错误均保持显式可见。_
 
 ## 快速开始
+
+### 不搭建实验室查看
+
+打开[脱敏功能 smoke 证据](docs/assets/nodrop-bpf-quick-start-evidence.txt)。这是一个只保留聚合字段的可下载短 transcript，面试官无需安装内核模块或重建私有 Guest 环境，即可依次查看采集、Lua、守恒和恢复。
+
+### 构建与运行
 
 构建环境需要 x86-64 Linux、与目标内核匹配的 headers、kernel BTF、Clang/LLVM、CMake、bpftool 和递归 Git submodule。
 
@@ -76,7 +96,7 @@ make bootstrap
 make build
 ```
 
-涉及内核的验证应放在可恢复 VM 中：
+维护者涉及内核的验证路径使用可恢复的 libvirt Guest：
 
 ```bash
 make vm-build VM=kmod-noble-68

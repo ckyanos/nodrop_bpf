@@ -33,6 +33,7 @@ musl-src/
 /lua/
 bench/
 *.txt
+!docs/assets/nodrop-bpf-quick-start-evidence.txt
 !CMakeLists.txt
 *.out*
 results*

@@ -2,7 +2,18 @@
 
 English | [简体中文](getting-started.zh-CN.md)
 
-This guide builds NoDrop BPF from source, installs its runtime components, and starts a global capture.
+This guide first provides a lab-free functional evidence path, then shows how to build NoDrop BPF from source, install its runtime components, and start a global capture.
+
+## Review a Functional Smoke Without a Lab
+
+Open or download the [sanitized functional smoke evidence](../assets/nodrop-bpf-quick-start-evidence.txt). It is designed for a two-to-five-minute review and contains four phases:
+
+1. event movement through runtime, eBPF, threadlet, and raw `.buf` output;
+2. Lua readiness, exact Lua event processing, and thread/process/global analysis views;
+3. exact four-layer conservation with every drop and invariant gate at zero;
+4. exit/stop settling followed by collector, module, service, Guest, and Host recovery.
+
+Only aggregate fields and source hashes are retained. The file contains no raw events, PIDs/TIDs, host paths, network addresses, or private lab details. The full `make demo-showcase` command remains the maintainer reproduction path and requires the configured libvirt-backed disposable Guest.
 
 ## Requirements
 
@@ -80,4 +91,4 @@ Use `nodrop_bpf doctor` when the load, collector, or status path does not look h
 - Add structured analysis with [Lua Policies](lua-policies.md).
 - Connect the capture path to [Falco](falco-integration.md) or the [observability stack](observability.md).
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260715-001-sysdig-comparison-and-public-project-evidence, DR-20260718-006-refresh-quick-start-and-project-narrative -->

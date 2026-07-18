@@ -6,6 +6,16 @@ NoDrop BPF is a lossless Linux system-event capture pipeline for syscall observa
 
 The difference from a conventional `eBPF -> ring buffer -> userspace daemon` collector is ownership. Each traced thread owns its capture state and backlog. When its buffer reaches a watermark, the thread is about to exit, or capture is stopped, that thread runs its own monitor before resuming or leaving the system call path. A nonzero drop or invariant failure is a violation of the lossless contract, not an expected operating mode.
 
+## Project in four sentences
+
+**Problem.** In system-call auditing, a super-producer can fill a shared asynchronous buffer faster than a daemon can drain it, making capture unstable for unrelated work.
+
+**Why ordinary collectors fall short.** A conventional `eBPF -> ring buffer -> userspace daemon` pipeline does not keep backlog ownership at process or thread level, and its independent daemon cannot make the producer thread drain and resume its own saved context.
+
+**Design trade-off.** eBPF owns syscall selection, parameter extraction, and schema; a synchronous typed-kfunc keeps `current` as the producer while `nodrop_bpf.ko` maintains per-thread buffer/threadlet state and invokes a same-thread monitor at lifecycle flushes before restoring context. This removes a central event ring and duplicate syscall parsing, at the cost of per-thread memory and stricter lifecycle/context-restoration work.
+
+**Verified boundary.** Public functional evidence covers the Linux 6.8 x86-64 syscall-audit path: typed event construction, raw `.buf` output, optional Lua analysis, exact conservation for events admitted by policy, zero-drop/invariant gates, and stop/unload recovery in a disposable Guest.
+
 ## Why NoDrop BPF
 
 The repository began with a kprobe-based prototype. Its mature Ubuntu 18.04 / Linux 4.15.0-171 baseline collected ordinary syscall events mainly from the `sys_exit` tracepoint, while `sys_call_table` interposition handled `exit`, `exit_group`, and monitor-memory protection paths. The legacy implementation accumulated compatibility code for the Linux 4.17 syscall-wrapper change, the Linux 5.3+ CR0.WP write path, and Linux 5.7+ symbol lookup.
@@ -49,6 +59,10 @@ capture status/counters -> capture exporter (:9108)
 exporter + sidecar -> Prometheus -> Grafana
 ```
 
+For a two-to-five-minute review without a kernel lab, open or download the [sanitized functional smoke evidence](docs/assets/nodrop-bpf-quick-start-evidence.txt). Its four short phases show event capture, Lua analysis, the zero-drop/invariant gate, and stop/cleanup recovery.
+
+The commands below are the maintainer reproduction path. `make demo-showcase` requires the configured libvirt-backed disposable Guest.
+
 ```bash
 make demo-up
 make demo-check
@@ -60,9 +74,15 @@ The sidecar reads analysis JSONL only. If it stops, capture and raw `.buf` outpu
 
 ![NoDrop BPF Analysis dashboard in the disposable Guest](docs/assets/nodrop-bpf-analysis.png)
 
-_Captured after `SHOWCASE READY` in disposable `kmod-noble-68`. The red high-rate panel is an analysis-policy alert; the lossless gate, Lua readiness, freshness, degradation, invalid-line, and Lua-error panels remain explicit. This is functional Demo evidence, not a performance result._
+_Captured after `SHOWCASE READY` in disposable `kmod-noble-68`. The red high-rate panel is an analysis-policy alert; the lossless gate, Lua readiness, freshness, degradation, invalid-line, and Lua-error panels remain explicit._
 
 ## Quick start
+
+### Review without a lab
+
+Open the [sanitized functional smoke evidence](docs/assets/nodrop-bpf-quick-start-evidence.txt). It is a small downloadable transcript with aggregate fields only, so a reviewer can follow capture, Lua, conservation, and recovery without installing a kernel module or reproducing the private Guest environment.
+
+### Build and run
 
 Requirements include x86-64 Linux, matching kernel headers, kernel BTF, Clang/LLVM, CMake, bpftool, and recursive Git submodules.
 
@@ -76,7 +96,7 @@ make bootstrap
 make build
 ```
 
-Run kernel-facing validation in a recoverable VM:
+The maintainer kernel-facing validation path uses a recoverable libvirt Guest:
 
 ```bash
 make vm-build VM=kmod-noble-68

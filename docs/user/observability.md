@@ -43,7 +43,9 @@ sudo nodrop_bpf start --mode global --uid all \
 
 `showcase.lua` emits one non-empty record per thread, syscall, and one-second event-time window. The sidecar derives Top syscall counts, result-based error rates, and high-rate state at thread, process, and global scope. Existing per-thread policies remain useful when downstream aggregation is not required.
 
-For a complete disposable-Guest demonstration, run:
+For a lab-free view of the same acceptance sequence, open or download the [sanitized functional smoke evidence](../assets/nodrop-bpf-quick-start-evidence.txt). It walks through event capture, Lua analysis, the zero-drop/invariant gate, and cleanup recovery without exposing raw captures or lab identities.
+
+For maintainer reproduction in the configured disposable Guest, run:
 
 ```bash
 make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
@@ -54,7 +56,7 @@ The target runs a deterministic multi-process, multi-thread workload, prints Gra
 
 ![Live NoDrop BPF Analysis dashboard](../assets/nodrop-bpf-analysis.png)
 
-This real dashboard was captured after `SHOWCASE READY` in disposable `kmod-noble-68`. It demonstrates live aggregation and visible zero-loss/analysis-health gates only; it is not benchmark or publication evidence.
+This real dashboard was captured after `SHOWCASE READY` in disposable `kmod-noble-68`. It demonstrates live aggregation and visible zero-loss/analysis-health gates.
 
 ## Services and Dashboards
 
@@ -123,4 +125,4 @@ make demo-down
 
 Stopping the observability containers does not change NoDrop's kernel data path. Stop capture separately with `sudo nodrop_bpf stop` when it is no longer required.
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence, DR-20260718-006-refresh-quick-start-and-project-narrative -->

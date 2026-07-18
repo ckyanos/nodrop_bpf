@@ -42,8 +42,10 @@ syscall tracepoints
 | `http://localhost:9108/metrics` | 可选 Prometheus exporter 端点 |
 | `http://localhost:9109/api/v1/snapshot` | 可选 analysis sidecar API |
 
-如需自包含展示，可运行 `make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 ALLOW_MODULE_RELOAD=1`，在一次性 Guest 内执行确定性 workload 和 Analysis dashboard 验收。通过条件包括分析结果可见、Lua 与 sidecar 健康、丢弃为零且架构不变量异常为零。
+如需不搭建实验室即可查看，可打开或下载[脱敏功能 smoke 证据](../assets/nodrop-bpf-quick-start-evidence.txt)。它只保留聚合字段，展示采集流动、Lua 分析、精确的零丢弃/invariant 守恒以及停止和清理恢复。
+
+维护者可以用 `make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 ALLOW_MODULE_RELOAD=1` 复现完整 dashboard 流程。该命令需要配置好的 libvirt 一次性 Guest；通过条件包括分析结果可见、Lua 与 sidecar 健康、丢弃为零、架构不变量异常为零以及运行时状态恢复。
 
 如需了解源码构建、测试和子系统修改，请参阅[开发者指南](../developer/README.zh-CN.md)。
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260718-006-refresh-quick-start-and-project-narrative -->

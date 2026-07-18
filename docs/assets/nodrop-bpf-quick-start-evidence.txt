@@ -1,0 +1,62 @@
+NoDrop BPF — sanitized functional smoke evidence (v1)
+======================================================
+
+This small transcript is a downloadable, lab-free view of the functional
+path. It is derived from an accepted disposable-Guest showcase run and keeps
+only aggregate fields: no raw event lines, process/thread identities, host
+paths, network addresses, or private lab details are included.
+
+Source snapshot
+---------------
+source_commit=f0ff2240df4bff2546fcae46a422aa5e34005365
+kernel=Linux 6.8 x86-64
+capture_policy=showcase syscall audit
+source_metadata_sha256=6d8b80026b7d4cc70529fd72bdf646eec31a114647a1c3a3721fa1c0d4901609
+source_settled_state_sha256=bd38ae04b09a7c1e66db78fbf25bd623a7185389014fa6940a0adc3ddf35cdcb
+source_cleanup_sha256=5b243d27e77e8de613b72f40ecde238ff9eada4fe402f1b0c1ae358a7d9df35d
+
+[1/4] Event capture / 事件采集
+--------------------------------
+capture_status=running
+capture_gate=1
+raw_buf_lines=35455
+runtime_seen=35455 runtime_emitted=35455
+ebpf_seen=35455 ebpf_emitted=35455
+threadlet_seen=35455 threadlet_emitted=35455
+
+[2/4] Lua analysis / Lua 分析
+--------------------------------
+lua_state=ready
+lua_events_seen=35455 lua_events_processed=35455
+lua_result_records=224
+lua_runtime_errors=0 lua_result_errors=0
+analysis_status=healthy
+analysis_thread_views=20 analysis_process_views=4 analysis_global_view=present
+analysis_recent_high_rate=1
+policy_observed_syscall_errors=24
+
+[3/4] Zero-drop gate / 零丢弃门禁
+--------------------------------------
+dropped=0
+dropped_ring_full=0 dropped_not_ready=0
+skipped=0 filtered=0
+attach_fail=0 invariant_violation=0
+lua_load_errors=0 lua_init_errors=0 lua_unknown_field_errors=0
+four_layer_event_conservation=PASS
+two_settled_snapshots=identical
+
+[4/4] Stop and recovery / 停止与恢复
+------------------------------------------
+exit_flushes=20
+active_threads_after_settle=0
+raw_manifest_lines=35455
+analysis_retained_events=35455
+cleanup_rc=0
+module_loaded_after=0
+collector_running_after=0
+observability_services_after=0
+guest_state=shut_off_clean
+host_safety=clean
+
+PASS: event capture, Lua analysis, zero-drop gate, stop/drain, and cleanup
+recovery are represented by the fields above.

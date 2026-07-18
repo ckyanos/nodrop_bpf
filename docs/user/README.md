@@ -42,8 +42,10 @@ The primary path does not use a centralized event buffer. Event meaning and para
 | `http://localhost:9108/metrics` | Optional Prometheus exporter endpoint |
 | `http://localhost:9109/api/v1/snapshot` | Optional analysis sidecar API |
 
-For a self-contained demonstration, `make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 ALLOW_MODULE_RELOAD=1` runs the deterministic workload and Analysis dashboard acceptance in a disposable Guest. Success requires live analysis results, healthy Lua and sidecar state, zero drops, and zero invariant failures.
+For a lab-free review, open or download the [sanitized functional smoke evidence](../assets/nodrop-bpf-quick-start-evidence.txt). It shows capture movement, Lua analysis, exact zero-drop/invariant conservation, and stop/cleanup recovery using aggregate fields only.
+
+Maintainers can reproduce the full dashboard flow with `make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 ALLOW_MODULE_RELOAD=1`. That command requires the configured libvirt-backed disposable Guest; success requires live analysis results, healthy Lua and sidecar state, zero drops, zero invariant failures, and restored runtime state.
 
 For source builds, testing, and subsystem changes, see the [Developer Guide](../developer/README.md).
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260718-006-refresh-quick-start-and-project-narrative -->

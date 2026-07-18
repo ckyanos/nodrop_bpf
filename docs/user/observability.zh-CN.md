@@ -43,7 +43,9 @@ sudo nodrop_bpf start --mode global --uid all \
 
 `showcase.lua` 在每个线程、syscall 和一秒事件时间窗口内生成一条非空记录。Sidecar 据此派生 Top syscall 计数、基于返回结果的错误率，以及 thread、process 和 global 三层高频状态。不需要下游聚合时，现有每线程策略仍可独立使用。
 
-如需完整的一次性 Guest 展示，运行：
+如需不搭建实验室即可查看同一验收顺序，可打开或下载[脱敏功能 smoke 证据](../assets/nodrop-bpf-quick-start-evidence.txt)。它依次展示事件采集、Lua 分析、零丢弃/invariant gate 和清理恢复，不暴露原始捕获或实验室身份信息。
+
+维护者如需在配置好的一次性 Guest 中复现，运行：
 
 ```bash
 make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
@@ -54,7 +56,7 @@ make demo-showcase VM=kmod-noble-68 DEMO_HOLD_SEC=300 \
 
 ![NoDrop BPF 实时分析面板](../assets/nodrop-bpf-analysis.zh-CN.png)
 
-这张真实 dashboard 截取自一次性 `kmod-noble-68` 的 `SHOWCASE READY` 阶段，只用于展示实时聚合以及显式的无丢失/分析健康 gate；它不是 benchmark 或公开发布证据。
+这张真实 dashboard 截取自一次性 `kmod-noble-68` 的 `SHOWCASE READY` 阶段，用于展示实时聚合以及显式的无丢失/分析健康 gate。
 
 ## 服务与面板
 
@@ -123,4 +125,4 @@ make demo-down
 
 停止可观测性 containers 不会改变 NoDrop 的内核数据链路。不再需要采集时，使用 `sudo nodrop_bpf stop` 单独停止 NoDrop。
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260713-013-lua-performance-evidence-and-aggregate-analysis-demo, DR-20260715-001-sysdig-comparison-and-public-project-evidence, DR-20260718-006-refresh-quick-start-and-project-narrative -->

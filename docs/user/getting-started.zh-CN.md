@@ -2,7 +2,18 @@
 
 [English](getting-started.md) | 简体中文
 
-本指南将从源码构建 NoDrop BPF，安装运行时组件，并启动一次全局采集。
+本指南先提供无需实验室的功能证据入口，再说明如何从源码构建 NoDrop BPF、安装运行时组件并启动一次全局采集。
+
+## 不搭建实验室查看功能 smoke
+
+打开或下载[脱敏功能 smoke 证据](../assets/nodrop-bpf-quick-start-evidence.txt)。它适合用两到五分钟查看四个阶段：
+
+1. 事件如何经过 runtime、eBPF、threadlet 并进入原始 `.buf` 输出；
+2. Lua 就绪、Lua 事件精确处理以及 thread/process/global 分析视图；
+3. 四层事件精确守恒，且所有 drop 与 invariant gate 为零；
+4. exit/stop settle，以及 collector、模块、服务、Guest 和 Host 的清理恢复。
+
+文件只保留聚合字段和来源哈希，不包含原始事件、PID/TID、Host 路径、网络地址或私有实验室细节。完整的 `make demo-showcase` 仍是维护者复现路径，需要配置好的 libvirt 一次性 Guest。
 
 ## 环境要求
 
@@ -78,4 +89,4 @@ sudo nodrop_bpf stop
 - 使用 [Lua 策略](lua-policies.zh-CN.md)增加结构化分析。
 - 将采集链路连接到 [Falco](falco-integration.zh-CN.md) 或[可观测性栈](observability.zh-CN.md)。
 
-<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260715-001-sysdig-comparison-and-public-project-evidence -->
+<!-- Development records: DR-20260713-012-bilingual-documentation-structure-reorganization, DR-20260715-001-sysdig-comparison-and-public-project-evidence, DR-20260718-006-refresh-quick-start-and-project-narrative -->
