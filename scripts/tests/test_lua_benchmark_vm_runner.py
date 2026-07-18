@@ -5738,6 +5738,13 @@ check_selection()
 }
 check_selection sysdig-bench-smoke 1 1 "${fixed_modes}" common_event_oracle 1 20260713 0
 check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 42 0
+CONTROLLED_TARGETED_PROFILE=normal-1k
+check_selection sysdig-bench-smoke 1 1 "${fixed_modes}" common_event_oracle 1 42 0
+check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 42 0
+check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 11 42 2
+CONTROLLED_TARGETED_PROFILE=invalid
+check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 42 2
+CONTROLLED_TARGETED_PROFILE=burst
 check_selection sysdig-bench-formal 1 0 "${fixed_modes}" common_event_oracle 10 42 2
 check_selection sysdig-bench-smoke 2 0 "${fixed_modes}" common_event_oracle 10 42 2
 check_selection sysdig-bench-smoke 1 2 "${fixed_modes}" common_event_oracle 10 42 2
@@ -5772,11 +5779,14 @@ check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 4
         for required in (
             "sysdig-targeted-bench-smoke:",
             "sysdig-targeted-bench:",
+            "sysdig-targeted-normal-bench-smoke:",
+            "sysdig-targeted-normal-bench:",
             "override CONTROLLED_TARGETED := 1",
             "override CONTROLLED_TARGETED_SMOKE := 1",
             "override CONTROLLED_TARGETED_SMOKE := 0",
             "$(call run_vm,sysdig-bench-smoke)",
             "--suite controlled-targeted",
+            '--oracle-profile "$(CONTROLLED_TARGETED_PROFILE)"',
             f'--modes "$(CONTROLLED_TARGETED_MODES)"',
             '--workloads "$(CONTROLLED_TARGETED_WORKLOADS)"',
         ):
@@ -5786,11 +5796,19 @@ check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 4
         self.assertIn(
             "CONTROLLED_TARGETED_WORKLOADS ?= common_event_oracle", makefile
         )
+        self.assertIn("CONTROLLED_TARGETED_PROFILE ?= burst", makefile)
+        self.assertIn(
+            "override CONTROLLED_TARGETED_PROFILE := normal-1k", makefile
+        )
         self.assertEqual(
             source.count("CONTROLLED_TARGETED='${CONTROLLED_TARGETED}'"), 2
         )
         self.assertEqual(
             source.count("CONTROLLED_TARGETED_SMOKE='${CONTROLLED_TARGETED_SMOKE}'"),
+            2,
+        )
+        self.assertEqual(
+            source.count("CONTROLLED_TARGETED_PROFILE='${CONTROLLED_TARGETED_PROFILE}'"),
             2,
         )
         self.assertIn('benchmark_suite="controlled-targeted"', source)
@@ -5805,10 +5823,12 @@ check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 4
 
     def test_controlled_targeted_make_dry_run_is_fixed_and_vm_backed(self) -> None:
         cases = (
-            ("sysdig-targeted-bench-smoke", "1", "1", "900"),
-            ("sysdig-targeted-bench", "10", "0", "14400"),
+            ("sysdig-targeted-bench-smoke", "1", "1", "900", "burst"),
+            ("sysdig-targeted-bench", "10", "0", "14400", "burst"),
+            ("sysdig-targeted-normal-bench-smoke", "1", "1", "900", "normal-1k"),
+            ("sysdig-targeted-normal-bench", "10", "0", "14400", "normal-1k"),
         )
-        for target, repeats, smoke, timeout in cases:
+        for target, repeats, smoke, timeout, profile in cases:
             with self.subTest(target=target):
                 proc = subprocess.run(
                     ["make", "-n", target],
@@ -5824,6 +5844,7 @@ check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 4
                 self.assertIn(f'VM_TIMEOUT="{timeout}"', proc.stdout)
                 self.assertIn('CONTROLLED_TARGETED="1"', proc.stdout)
                 self.assertIn(f'CONTROLLED_TARGETED_SMOKE="{smoke}"', proc.stdout)
+                self.assertIn(f'CONTROLLED_TARGETED_PROFILE="{profile}"', proc.stdout)
                 self.assertIn(f'BENCH_REPEATS="{repeats}"', proc.stdout)
                 self.assertIn(
                     "./scripts/lab/run-vm.sh sysdig-bench-smoke", proc.stdout

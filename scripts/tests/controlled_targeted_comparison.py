@@ -59,7 +59,7 @@ from sysdig_comparison_suite import (
 
 
 SUITE = "controlled-targeted"
-SCHEMA = "nodrop.benchmark.controlled-targeted/v1"
+SCHEMA = "nodrop.benchmark.controlled-targeted/v2"
 COMPARABILITY = "targeted-workload"
 MODES = (
     "baseline",
@@ -77,6 +77,13 @@ SMOKE_ORACLE_THREADS = 2
 SMOKE_ORACLE_EVENTS_PER_THREAD = 100
 FORMAL_ORACLE_THREADS = 4
 FORMAL_ORACLE_EVENTS_PER_THREAD = 10000
+NORMAL_PROFILE = "normal-1k"
+NORMAL_INTERVAL_US = 1000
+NORMAL_SMOKE_ORACLE_THREADS = 1
+NORMAL_SMOKE_ORACLE_EVENTS_PER_THREAD = 100
+NORMAL_FORMAL_ORACLE_THREADS = 1
+NORMAL_FORMAL_ORACLE_EVENTS_PER_THREAD = 10000
+NORMAL_OVERHEAD_CV_LIMIT = 0.20
 SYSDIG_ORACLE_FORMAT = (
     "*%thread.tid\\t%evt.type\\t%evt.rawarg.fd\\t%evt.arg.size\\t"
     "%evt.arg.pos\\t%evt.buffer"
@@ -85,6 +92,9 @@ SUMMARY_METRICS = (
     "throughput_value",
     "workload_cpu_usec",
     "total_cpu_usec",
+    "workload_window_cpu_usec",
+    "collector_window_cpu_usec",
+    "total_window_cpu_usec",
     "collector_cpu_usec",
     "capture_bytes",
     "driver_events",
@@ -106,11 +116,15 @@ RAW_COLUMNS = [
     "run_ts", "phase", "suite", "workload", "mode", "run_idx", "attempt",
     "order_position", "status", "conclusion", "comparability", "target_comm",
     "workload_command", "collector_command", "capture_scope", "throughput_metric",
-    "throughput_value", "workload_cpu_usec", "workload_user_usec",
+    "oracle_profile", "oracle_interval_us", "oracle_target_events_per_sec",
+    "oracle_elapsed_ns", "workload_elapsed_ns", "throughput_value",
+    "workload_cpu_usec", "workload_user_usec",
     "workload_system_usec", "workload_memory_peak_bytes", "workload_io_rbytes",
     "workload_io_wbytes", "collector_cpu_usec", "collector_user_usec",
     "collector_system_usec", "collector_memory_peak_bytes", "collector_io_rbytes",
-    "collector_io_wbytes", "total_cpu_usec", "capture_bytes", "capture_events", "capture_seen",
+    "collector_io_wbytes", "total_cpu_usec", "workload_window_cpu_usec",
+    "collector_window_cpu_usec", "total_window_cpu_usec", "capture_bytes",
+    "capture_events", "capture_seen",
     "capture_success", "capture_drops", "driver_events", "driver_drops",
     "nodrop_seen", "nodrop_emitted", "nodrop_dropped", "nodrop_skipped",
     "nodrop_filtered", "nodrop_attach_fail", "nodrop_threadlet_skipped",
@@ -123,7 +137,7 @@ RAW_COLUMNS = [
 ]
 
 SUMMARY_COLUMNS = [
-    "suite", "workload", "mode", "comparability", "target_comm", "runs_requested",
+    "suite", "workload", "mode", "comparability", "oracle_profile", "target_comm", "runs_requested",
     "attempts", "runs_ok", "runs_failed", "conclusion", "throughput_metric",
     *[f"{metric}_{q}" for metric in SUMMARY_METRICS for q in ("p50", "p95", "p99", "cv")],
 ]
@@ -131,6 +145,27 @@ SUMMARY_COLUMNS = [
 COMPARISON_COLUMNS = [
     "comparison", "workload", "mode", "reference_mode", "metric",
     "reference_value", "current_value", "delta", "delta_ratio", "result", "notes",
+]
+
+PAIRED_OVERHEAD_COLUMNS = [
+    "oracle_profile", "workload", "run_idx", "mode", "reference_mode",
+    "baseline_workload_window_cpu_usec", "baseline_collector_window_cpu_usec",
+    "baseline_total_window_cpu_usec", "mode_workload_window_cpu_usec",
+    "mode_collector_window_cpu_usec", "mode_total_window_cpu_usec",
+    "delta_total_cpu_usec", "relative_overhead_pct",
+    "baseline_workload_elapsed_us", "mode_workload_elapsed_us",
+    "extra_single_core_pct", "oracle_success_ratio", "driver_drops", "result",
+    "notes",
+]
+
+OVERHEAD_SUMMARY_COLUMNS = [
+    "oracle_profile", "workload", "mode", "reference_mode", "samples",
+    "result", "notes",
+    *[
+        f"{metric}_{stat}"
+        for metric in ("delta_total_cpu_usec", "relative_overhead_pct", "extra_single_core_pct")
+        for stat in ("mean", "p50", "p95", "p99", "cv")
+    ],
 ]
 
 VIOLATION_COLUMNS = [
@@ -178,6 +213,46 @@ def _number(value: object) -> Optional[float]:
     except (TypeError, ValueError):
         return None
     return number if math.isfinite(number) else None
+
+
+def oracle_profile_contract(profile: str, smoke: bool) -> Dict[str, int | str]:
+    """Return the fixed event budget and pacing for one controlled profile."""
+    if profile == "burst":
+        return {
+            "profile": profile,
+            "threads": SMOKE_ORACLE_THREADS if smoke else FORMAL_ORACLE_THREADS,
+            "events_per_thread": (
+                SMOKE_ORACLE_EVENTS_PER_THREAD
+                if smoke
+                else FORMAL_ORACLE_EVENTS_PER_THREAD
+            ),
+            "interval_us": 0,
+        }
+    if profile == NORMAL_PROFILE:
+        return {
+            "profile": profile,
+            "threads": (
+                NORMAL_SMOKE_ORACLE_THREADS
+                if smoke
+                else NORMAL_FORMAL_ORACLE_THREADS
+            ),
+            "events_per_thread": (
+                NORMAL_SMOKE_ORACLE_EVENTS_PER_THREAD
+                if smoke
+                else NORMAL_FORMAL_ORACLE_EVENTS_PER_THREAD
+            ),
+            "interval_us": NORMAL_INTERVAL_US,
+        }
+    raise RuntimeError(f"unsupported controlled-targeted oracle profile: {profile}")
+
+
+def _absolute_cv(values: Sequence[float]) -> float:
+    if not values or len(values) == 1:
+        return 0.0
+    mean = statistics.mean(values)
+    if mean == 0.0:
+        return 0.0 if statistics.pstdev(values) == 0.0 else float("inf")
+    return statistics.pstdev(values) / abs(mean)
 
 
 def derive_target_comm(oracle_bin: Path | str) -> str:
@@ -263,8 +338,25 @@ def validate_contract(args: object) -> None:
     workloads = tuple(item.strip() for item in str(getattr(args, "workloads", "") or "").split(",") if item.strip())
     if workloads and workloads != WORKLOADS:
         raise RuntimeError("controlled-targeted uses only common_event_oracle")
-    if int(getattr(args, "oracle_threads", 0) or 0) < 0:
-        raise RuntimeError("oracle thread count must be non-negative")
+    profile = str(getattr(args, "oracle_profile", "burst") or "burst")
+    expected = oracle_profile_contract(profile, bool(getattr(args, "smoke", False)))
+    configured = {
+        "threads": int(getattr(args, "oracle_threads", 0) or 0),
+        "events_per_thread": int(
+            getattr(args, "oracle_events_per_thread", 0) or 0
+        ),
+        "interval_us": int(getattr(args, "oracle_interval_us", 0) or 0),
+    }
+    if any(value < 0 for value in configured.values()):
+        raise RuntimeError("oracle counts and interval must be non-negative")
+    for key, value in configured.items():
+        if value not in (0, int(expected[key])):
+            raise RuntimeError(
+                f"controlled-targeted profile {profile} fixes oracle {key}="
+                f"{expected[key]}"
+            )
+    if profile == NORMAL_PROFILE and not getattr(args, "smoke", False) and repeats != FORMAL_MIN_REPEATS:
+        raise RuntimeError("normal-1k formal runs require exactly 10 repeats")
 
 
 def _read_json_status(ctl: Path, state_file: Path) -> Tuple[Dict[str, object], str]:
@@ -455,6 +547,7 @@ def build_summary(rows: Sequence[Mapping[str, object]], repeats: int, smoke: boo
         summary: Dict[str, object] = {
             "suite": SUITE, "workload": workload, "mode": mode,
             "comparability": COMPARABILITY,
+            "oracle_profile": str(group[0].get("oracle_profile", "burst")),
             "target_comm": str(group[0].get("target_comm", "")),
             "runs_requested": repeats, "attempts": len(group),
             "runs_ok": len(ok), "runs_failed": len(group) - len(ok),
@@ -483,7 +576,7 @@ def build_summary(rows: Sequence[Mapping[str, object]], repeats: int, smoke: boo
 
 
 def validate_completed_result(
-    out_dir: Path | str, *, repeats: int, smoke: bool
+    out_dir: Path | str, *, repeats: int, smoke: bool, oracle_profile: str = "burst"
 ) -> None:
     """Validate the copied controlled-targeted result before reporting it."""
     root = Path(out_dir)
@@ -491,7 +584,16 @@ def validate_completed_result(
     summary_path = root / "summary.tsv"
     raw_path = root / "raw_runs.tsv"
     violations_path = root / "invariant_violations.tsv"
-    for path in (manifest_path, summary_path, raw_path, violations_path):
+    paired_path = root / "paired_overhead.tsv"
+    overhead_summary_path = root / "overhead_summary.tsv"
+    for path in (
+        manifest_path,
+        summary_path,
+        raw_path,
+        violations_path,
+        paired_path,
+        overhead_summary_path,
+    ):
         if not path.is_file():
             raise RuntimeError(f"controlled-targeted result is missing {path.name}")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -505,8 +607,21 @@ def validate_completed_result(
         or filter_contract.get("driver_ingestion_scope") != "global"
     ):
         raise RuntimeError("controlled-targeted Sysdig filter boundary is not recorded")
+    expected_oracle = oracle_profile_contract(oracle_profile, smoke)
     if manifest.get("repeats") != repeats or manifest.get("modes") != list(MODES):
         raise RuntimeError("controlled-targeted manifest contract does not match")
+    if manifest.get("oracle_profile") != oracle_profile:
+        raise RuntimeError("controlled-targeted oracle profile does not match")
+    overhead_contract = manifest.get("overhead_comparison", {})
+    if oracle_profile == NORMAL_PROFILE:
+        if overhead_contract.get("status") != "complete":
+            raise RuntimeError("normal-1k overhead comparison is incomplete")
+        if overhead_contract.get("stability") != "conclusive":
+            raise RuntimeError("normal-1k overhead stability is inconclusive")
+    oracle_contract = manifest.get("oracle", {})
+    for key in ("threads", "events_per_thread", "interval_us"):
+        if int(oracle_contract.get(key, -1)) != int(expected_oracle[key]):
+            raise RuntimeError(f"controlled-targeted oracle {key} does not match")
     expected_rows = len(MODES) * (1 + repeats)
     raw_lines = raw_path.read_text(encoding="utf-8").splitlines()
     if len(raw_lines) != expected_rows + 1:
@@ -517,6 +632,27 @@ def validate_completed_result(
     raw_values = [dict(zip(raw_header, line.split("\t"))) for line in raw_lines[1:]]
     if any(row.get("status") != "ok" for row in raw_values):
         raise RuntimeError("controlled-targeted result contains a failed row")
+    if any(row.get("oracle_profile") != oracle_profile for row in raw_values):
+        raise RuntimeError("controlled-targeted raw rows mix oracle profiles")
+    if any(
+        int(row.get("oracle_interval_us", "-1"))
+        != int(expected_oracle["interval_us"])
+        for row in raw_values
+    ):
+        raise RuntimeError("controlled-targeted raw rows mix pacing intervals")
+    if oracle_profile == NORMAL_PROFILE:
+        for row in raw_values:
+            for field in (
+                "oracle_elapsed_ns",
+                "workload_elapsed_ns",
+                "workload_window_cpu_usec",
+                "collector_window_cpu_usec",
+                "total_window_cpu_usec",
+            ):
+                if _number(row.get(field)) is None:
+                    raise RuntimeError(
+                        f"controlled-targeted raw row is missing {field}"
+                    )
     summary_lines = summary_path.read_text(encoding="utf-8").splitlines()
     if len(summary_lines) != len(MODES) + 1:
         raise RuntimeError("controlled-targeted summary does not contain four modes")
@@ -536,6 +672,57 @@ def validate_completed_result(
             raise RuntimeError(f"controlled-targeted throughput CV exceeds 5%: {row.get('mode')}")
     if len(violations_path.read_text(encoding="utf-8").splitlines()) != 1:
         raise RuntimeError("controlled-targeted invariant violations are non-empty")
+    paired_lines = paired_path.read_text(encoding="utf-8").splitlines()
+    if (
+        oracle_profile == NORMAL_PROFILE
+        and len(paired_lines) != (len(MODES) - 1) * repeats + 1
+    ):
+        raise RuntimeError("controlled-targeted paired overhead row count is invalid")
+    paired_header = paired_lines[0].split("\t")
+    paired_rows = [
+        dict(zip(paired_header, line.split("\t"))) for line in paired_lines[1:]
+    ]
+    if any(row.get("oracle_profile") != oracle_profile for row in paired_rows):
+        raise RuntimeError("controlled-targeted paired overhead profile is invalid")
+    if oracle_profile == NORMAL_PROFILE and not overhead_comparison_complete(
+        paired_rows, repeats
+    ):
+        raise RuntimeError(
+            "normal-1k controlled-targeted overhead evidence is incomplete"
+        )
+    overhead_lines = overhead_summary_path.read_text(encoding="utf-8").splitlines()
+    if len(overhead_lines) != len(MODES):
+        raise RuntimeError("controlled-targeted overhead summary row count is invalid")
+    overhead_header = overhead_lines[0].split("\t")
+    overhead_rows = [
+        dict(zip(overhead_header, line.split("\t")))
+        for line in overhead_lines[1:]
+    ]
+    if {row.get("mode") for row in overhead_rows} != set(MODES[1:]):
+        raise RuntimeError("controlled-targeted overhead summary modes are invalid")
+    if oracle_profile == NORMAL_PROFILE:
+        for row in overhead_rows:
+            if row.get("samples") != str(repeats):
+                raise RuntimeError("controlled-targeted overhead summary is incomplete")
+            for field in (
+                "relative_overhead_pct_mean",
+                "extra_single_core_pct_mean",
+            ):
+                if _number(row.get(field)) is None:
+                    raise RuntimeError(
+                        f"controlled-targeted overhead summary is missing {field}"
+                    )
+            for field in (
+                "relative_overhead_pct_cv",
+                "extra_single_core_pct_cv",
+            ):
+                value = row.get(field)
+                if _number(value) is None and not (
+                    value == "inf" and row.get("result") == "inconclusive-cv"
+                ):
+                    raise RuntimeError(
+                        f"controlled-targeted overhead summary is missing {field}"
+                    )
 
 
 def build_comparisons(summary: Sequence[Mapping[str, object]]) -> List[Dict[str, object]]:
@@ -548,7 +735,13 @@ def build_comparisons(summary: Sequence[Mapping[str, object]]) -> List[Dict[str,
         current = by_mode.get(mode)
         if current is None:
             continue
-        for metric in ("throughput_value", "workload_cpu_usec", "collector_cpu_usec", "capture_bytes"):
+        for metric in (
+            "throughput_value",
+            "workload_cpu_usec",
+            "collector_cpu_usec",
+            "total_window_cpu_usec",
+            "capture_bytes",
+        ):
             reference = _number(baseline.get(f"{metric}_p50"))
             value = _number(current.get(f"{metric}_p50"))
             if reference is None or value is None:
@@ -572,6 +765,192 @@ def build_comparisons(summary: Sequence[Mapping[str, object]]) -> List[Dict[str,
     return rows
 
 
+def build_paired_overhead(
+    rows: Sequence[Mapping[str, object]],
+) -> List[Dict[str, object]]:
+    """Pair every measured tool row with the same run-index baseline."""
+    indexed: Dict[Tuple[int, str], Mapping[str, object]] = {}
+    for row in rows:
+        if row.get("phase") != "measured" or row.get("status") != "ok":
+            continue
+        indexed[(int(row.get("run_idx", 0)), str(row.get("mode", "")))] = row
+
+    paired: List[Dict[str, object]] = []
+    run_indices = sorted({run_idx for run_idx, mode in indexed if mode == "baseline"})
+    for run_idx in run_indices:
+        baseline = indexed.get((run_idx, "baseline"))
+        if baseline is None:
+            continue
+        baseline_workload = _number(baseline.get("workload_window_cpu_usec"))
+        baseline_collector = _number(baseline.get("collector_window_cpu_usec"))
+        baseline_total = _number(baseline.get("total_window_cpu_usec"))
+        baseline_elapsed_ns = _number(baseline.get("workload_elapsed_ns"))
+        if None in (
+            baseline_workload,
+            baseline_collector,
+            baseline_total,
+            baseline_elapsed_ns,
+        ) or baseline_elapsed_ns <= 0:
+            continue
+        for mode in MODES[1:]:
+            current = indexed.get((run_idx, mode))
+            if current is None:
+                continue
+            current_workload = _number(current.get("workload_window_cpu_usec"))
+            current_collector = _number(current.get("collector_window_cpu_usec"))
+            current_total = _number(current.get("total_window_cpu_usec"))
+            elapsed_ns = _number(current.get("workload_elapsed_ns"))
+            if None in (
+                current_workload,
+                current_collector,
+                current_total,
+                elapsed_ns,
+            ) or elapsed_ns <= 0:
+                continue
+            delta = current_total - baseline_total
+            baseline_elapsed_us = baseline_elapsed_ns / 1000.0
+            elapsed_us = elapsed_ns / 1000.0
+            oracle_ratio = _number(current.get("oracle_success_ratio"))
+            driver_drops = _number(current.get("driver_drops"))
+            strict_result = "conclusive"
+            oracle_complete = (
+                oracle_ratio == 1.0
+                and _number(current.get("oracle_missing")) == 0.0
+                and _number(current.get("oracle_duplicates")) == 0.0
+                and _number(current.get("oracle_unexpected")) == 0.0
+            )
+            if not oracle_complete:
+                strict_result = "incomplete-oracle"
+            if mode.startswith("sysdig-") and driver_drops != 0.0:
+                strict_result = "incomplete-driver-drops"
+            paired.append({
+                "oracle_profile": str(current.get("oracle_profile", "burst")),
+                "workload": str(current.get("workload", "")),
+                "run_idx": run_idx,
+                "mode": mode,
+                "reference_mode": "baseline",
+                "baseline_workload_window_cpu_usec": f"{baseline_workload:.6f}",
+                "baseline_collector_window_cpu_usec": f"{baseline_collector:.6f}",
+                "baseline_total_window_cpu_usec": f"{baseline_total:.6f}",
+                "mode_workload_window_cpu_usec": f"{current_workload:.6f}",
+                "mode_collector_window_cpu_usec": f"{current_collector:.6f}",
+                "mode_total_window_cpu_usec": f"{current_total:.6f}",
+                "delta_total_cpu_usec": f"{delta:.6f}",
+                "relative_overhead_pct": (
+                    ""
+                    if baseline_total == 0
+                    else f"{delta / baseline_total * 100.0:.6f}"
+                ),
+                "baseline_workload_elapsed_us": f"{baseline_elapsed_us:.6f}",
+                "mode_workload_elapsed_us": f"{elapsed_us:.6f}",
+                "extra_single_core_pct": f"{100.0 * (current_total / elapsed_us - baseline_total / baseline_elapsed_us):.6f}",
+                "oracle_success_ratio": (
+                    "" if oracle_ratio is None else f"{oracle_ratio:.6f}"
+                ),
+                "driver_drops": (
+                    "" if driver_drops is None else f"{driver_drops:.6f}"
+                ),
+                "result": strict_result,
+                "notes": (
+                    "steady workload window; Sysdig proc.name is a userspace "
+                    "output filter and driver ingestion remains global"
+                ),
+            })
+    return paired
+
+
+def build_overhead_summary(
+    paired: Sequence[Mapping[str, object]], repeats: int
+) -> List[Dict[str, object]]:
+    grouped: Dict[str, List[Mapping[str, object]]] = {}
+    for row in paired:
+        grouped.setdefault(str(row.get("mode", "")), []).append(row)
+    summaries: List[Dict[str, object]] = []
+    for mode in MODES[1:]:
+        group = grouped.get(mode, [])
+        results = {str(row.get("result", "")) for row in group}
+        result = "conclusive" if results == {"conclusive"} else ",".join(sorted(results))
+        summary: Dict[str, object] = {
+            "oracle_profile": str(group[0].get("oracle_profile", "")) if group else "",
+            "workload": str(group[0].get("workload", "")) if group else WORKLOADS[0],
+            "mode": mode,
+            "reference_mode": "baseline",
+            "samples": len(group),
+            "result": "incomplete" if len(group) != repeats else result,
+            "notes": (
+                "paired by run_idx; extra_single_core_pct is the difference "
+                "between mode and baseline CPU-time/elapsed-time ratios"
+            ),
+        }
+        for metric in (
+            "delta_total_cpu_usec",
+            "relative_overhead_pct",
+            "extra_single_core_pct",
+        ):
+            numbers = [
+                number
+                for number in (_number(row.get(metric)) for row in group)
+                if number is not None
+            ]
+            summary[f"{metric}_mean"] = (
+                "" if not numbers else f"{statistics.mean(numbers):.6f}"
+            )
+            for q, label in ((0.50, "p50"), (0.95, "p95"), (0.99, "p99")):
+                summary[f"{metric}_{label}"] = (
+                    "" if not numbers else f"{percentile(numbers, q):.6f}"
+                )
+            summary[f"{metric}_cv"] = (
+                "" if not numbers else f"{_absolute_cv(numbers):.6f}"
+            )
+        relative_cv = _number(summary.get("relative_overhead_pct_cv"))
+        extra_cv = _number(summary.get("extra_single_core_pct_cv"))
+        if (
+            summary["oracle_profile"] == NORMAL_PROFILE
+            and summary["result"] == "conclusive"
+            and (
+                relative_cv is None
+                or extra_cv is None
+                or relative_cv > NORMAL_OVERHEAD_CV_LIMIT
+                or extra_cv > NORMAL_OVERHEAD_CV_LIMIT
+            )
+        ):
+            summary["result"] = "inconclusive-cv"
+        summaries.append(summary)
+    return summaries
+
+
+def overhead_comparison_complete(
+    paired: Sequence[Mapping[str, object]], repeats: int
+) -> bool:
+    """Return whether every non-baseline row is safe for a strict overhead claim."""
+    if len(paired) != (len(MODES) - 1) * repeats:
+        return False
+    required_numeric = (
+        "delta_total_cpu_usec",
+        "relative_overhead_pct",
+        "extra_single_core_pct",
+        "baseline_workload_elapsed_us",
+        "mode_workload_elapsed_us",
+    )
+    for row in paired:
+        if str(row.get("result", "")) != "conclusive":
+            return False
+        if any(_number(row.get(key)) is None for key in required_numeric):
+            return False
+    return True
+
+
+def overhead_summary_stable(summary: Sequence[Mapping[str, object]]) -> bool:
+    return (
+        len(summary) == len(MODES) - 1
+        and all(
+            str(row.get("mode", "")) in MODES[1:]
+            and str(row.get("result", "")) == "conclusive"
+            for row in summary
+        )
+    )
+
+
 class ControlledTargetedComparison:
     """Guest-side runner for the bounded four-mode matrix."""
 
@@ -591,8 +970,17 @@ class ControlledTargetedComparison:
         self.monitor_dir.mkdir(parents=True, exist_ok=True)
         self.target_comm = derive_target_comm(self.oracle_bin)
         self.repeats = int(args.repeats)
-        self.oracle_threads = int(args.oracle_threads or (SMOKE_ORACLE_THREADS if args.smoke else FORMAL_ORACLE_THREADS))
-        self.oracle_events = int(args.oracle_events_per_thread or (SMOKE_ORACLE_EVENTS_PER_THREAD if args.smoke else FORMAL_ORACLE_EVENTS_PER_THREAD))
+        self.oracle_profile = str(getattr(args, "oracle_profile", "burst") or "burst")
+        profile_contract = oracle_profile_contract(self.oracle_profile, bool(args.smoke))
+        self.oracle_threads = int(
+            args.oracle_threads or profile_contract["threads"]
+        )
+        self.oracle_events = int(
+            args.oracle_events_per_thread or profile_contract["events_per_thread"]
+        )
+        self.oracle_interval_us = int(
+            getattr(args, "oracle_interval_us", 0) or profile_contract["interval_us"]
+        )
         self.orders = {
             workload: balanced_mode_orders(MODES, self.repeats, args.seed, salt=f"{SUITE}:{workload}")
             for workload in WORKLOADS
@@ -682,16 +1070,20 @@ class ControlledTargetedComparison:
         command = [
             str(self.oracle_bin), "--threads", str(self.oracle_threads),
             "--events-per-thread", str(self.oracle_events),
+            "--interval-us", str(self.oracle_interval_us),
             "--expected", str(case_dir / "oracle.expected.jsonl"),
             "--data-file", str(case_dir / "oracle.data"),
         ]
         write_text(case_dir / "workload.command.txt", shlex.join(command) + "\n")
+        started_ns = time.monotonic_ns()
         result = run_command(command, timeout=180, preexec_fn=cgroups.preexec("workload"))
+        window_elapsed_ns = time.monotonic_ns() - started_ns
         write_text(case_dir / "workload.stdout.log", result.stdout)
         write_text(case_dir / "workload.stderr.log", result.stderr)
         if result.returncode != 0:
             raise RuntimeError(f"common_event_oracle failed ({result.returncode})")
         values = parse_key_values((result.stdout or "") + "\n" + (result.stderr or ""))
+        values["oracle_window_elapsed_ns"] = str(window_elapsed_ns)
         if int(values.get("oracle_failures", "-1")) != 0:
             raise RuntimeError("common_event_oracle reported failures")
         expected = self.oracle_threads * self.oracle_events
@@ -702,6 +1094,33 @@ class ControlledTargetedComparison:
         throughput = _number(values.get("oracle_events_per_sec"))
         if throughput is None or throughput <= 0:
             raise RuntimeError("common_event_oracle reported invalid throughput")
+        if int(values.get("oracle_interval_us", "-1")) != self.oracle_interval_us:
+            raise RuntimeError("common_event_oracle reported an unexpected interval")
+        expected_rate = (
+            0.0
+            if self.oracle_interval_us == 0
+            else self.oracle_threads * 1_000_000.0 / self.oracle_interval_us
+        )
+        reported_rate = _number(values.get("oracle_target_events_per_sec"))
+        if reported_rate is None or abs(reported_rate - expected_rate) > 0.01:
+            raise RuntimeError("common_event_oracle reported an unexpected target rate")
+        minimum_elapsed_ns = max(
+            0,
+            (self.oracle_events - 1)
+            * self.oracle_interval_us
+            * 1000,
+        )
+        if int(values.get("oracle_elapsed_ns", "0")) < int(minimum_elapsed_ns * 0.95):
+            raise RuntimeError("common_event_oracle did not honor the pacing interval")
+        if self.oracle_profile == NORMAL_PROFILE:
+            target_rate = self.oracle_threads * 1_000_000.0 / self.oracle_interval_us
+            lower = 0.50 if self.args.smoke else 0.80
+            upper = 1.50 if self.args.smoke else 1.20
+            achieved_ratio = throughput / target_rate
+            if not lower <= achieved_ratio <= upper:
+                raise RuntimeError(
+                    "common_event_oracle achieved rate is outside the normal-1k pacing gate"
+                )
         return values, result
 
     def _start_nodrop(self, case_dir: Path, cgroups: CaseCgroups) -> Tuple[Path, Dict[str, object], set[Path]]:
@@ -896,11 +1315,16 @@ class ControlledTargetedComparison:
         nodrop_stop_pending = False
         nodrop_stop_attempted = False
         before_dmesg: List[str] = []
+        window_before: Dict[str, Dict[str, int]] = {}
+        window_after: Dict[str, Dict[str, int]] = {}
         try:
             before_result = run_command(["dmesg"], timeout=15)
             if before_result.returncode == 0:
                 before_dmesg = before_result.stdout.splitlines()
-            cgroups = CaseCgroups(case_name, required=not self.args.smoke)
+            cgroups = CaseCgroups(
+                case_name,
+                required=not self.args.smoke or self.oracle_profile == NORMAL_PROFILE,
+            )
             row["capture_scope"] = COMPARABILITY
             if mode == "nodrop-targeted":
                 module_started = "nodrop_bpf"
@@ -914,10 +1338,42 @@ class ControlledTargetedComparison:
                 captures = [capture]
             if (case_dir / "collector.command.txt").is_file():
                 row["collector_command"] = (case_dir / "collector.command.txt").read_text(encoding="utf-8").strip()
+            for role in ("workload", "collector"):
+                window_before[role] = cgroups.metrics(
+                    role,
+                    strict=not self.args.smoke or self.oracle_profile == NORMAL_PROFILE,
+                )
             values, _ = self._run_oracle(case_dir, cgroups)
+            for role in ("workload", "collector"):
+                window_after[role] = cgroups.metrics(
+                    role,
+                    strict=not self.args.smoke or self.oracle_profile == NORMAL_PROFILE,
+                )
+                before_cpu = int(window_before[role].get("cpu_usec", 0))
+                after_cpu = int(window_after[role].get("cpu_usec", 0))
+                if after_cpu < before_cpu:
+                    raise RuntimeError(f"{role} cgroup CPU decreased in workload window")
+                row[f"{role}_window_cpu_usec"] = after_cpu - before_cpu
+            row["total_window_cpu_usec"] = (
+                int(row["workload_window_cpu_usec"])
+                + int(row["collector_window_cpu_usec"])
+            )
+            write_json_atomic(
+                case_dir / "measurement-window.json",
+                {"before": window_before, "after": window_after},
+            )
             row["workload_command"] = (case_dir / "workload.command.txt").read_text(encoding="utf-8").strip() if (case_dir / "workload.command.txt").is_file() else ""
             row["throughput_metric"] = "events_per_sec"
             row["throughput_value"] = values.get("oracle_events_per_sec", "")
+            row["oracle_profile"] = self.oracle_profile
+            row["oracle_interval_us"] = values.get("oracle_interval_us", "")
+            row["oracle_target_events_per_sec"] = values.get(
+                "oracle_target_events_per_sec", ""
+            )
+            row["oracle_elapsed_ns"] = values.get("oracle_elapsed_ns", "")
+            row["workload_elapsed_ns"] = values.get(
+                "oracle_window_elapsed_ns", ""
+            )
 
             if mode == "nodrop-targeted":
                 assert state_file is not None
@@ -1073,9 +1529,12 @@ class ControlledTargetedComparison:
                         cleanup_errors.append(str(exc))
             if cgroups is not None:
                 try:
-                    metrics = cgroups.metrics("workload", strict=not self.args.smoke)
+                    strict_cgroup = (
+                        not self.args.smoke or self.oracle_profile == NORMAL_PROFILE
+                    )
+                    metrics = cgroups.metrics("workload", strict=strict_cgroup)
                     row.update(_metric_prefix("workload", metrics))
-                    metrics = cgroups.metrics("collector", strict=not self.args.smoke)
+                    metrics = cgroups.metrics("collector", strict=strict_cgroup)
                     row.update(_metric_prefix("collector", metrics))
                     row["total_cpu_usec"] = (
                         int(row.get("workload_cpu_usec") or 0)
@@ -1138,13 +1597,36 @@ class ControlledTargetedComparison:
     def _write_outputs(self) -> List[Dict[str, object]]:
         summary = build_summary(self.rows, self.repeats, self.args.smoke)
         comparisons = build_comparisons(summary)
+        paired_overhead = build_paired_overhead(self.rows)
+        overhead_summary = build_overhead_summary(paired_overhead, self.repeats)
+        strict_overhead_complete = overhead_comparison_complete(
+            paired_overhead, self.repeats
+        )
+        overhead_stable = overhead_summary_stable(overhead_summary)
         write_tsv(self.out_dir / "raw_runs.tsv", RAW_COLUMNS, self.rows)
         write_tsv(self.out_dir / "summary.tsv", SUMMARY_COLUMNS, summary)
         write_tsv(self.out_dir / "comparisons.tsv", COMPARISON_COLUMNS, comparisons)
+        write_tsv(
+            self.out_dir / "paired_overhead.tsv",
+            PAIRED_OVERHEAD_COLUMNS,
+            paired_overhead,
+        )
+        write_tsv(
+            self.out_dir / "overhead_summary.tsv",
+            OVERHEAD_SUMMARY_COLUMNS,
+            overhead_summary,
+        )
         write_tsv(self.out_dir / "invariant_violations.tsv", VIOLATION_COLUMNS, self.violations)
         expected_conclusion = "smoke" if self.args.smoke else "conclusive"
         summary_conclusions = {str(row.get("conclusion")) for row in summary}
-        if len(summary) != len(MODES) or "failed" in summary_conclusions:
+        if (
+            len(summary) != len(MODES)
+            or "failed" in summary_conclusions
+            or (
+                self.oracle_profile == NORMAL_PROFILE
+                and len(paired_overhead) != (len(MODES) - 1) * self.repeats
+            )
+        ):
             manifest_status = "failed"
             manifest_conclusion = "failed"
         elif "inconclusive" in summary_conclusions:
@@ -1167,7 +1649,21 @@ class ControlledTargetedComparison:
                 "successful_case_policy": "remove only after fsync/hash and oracle double-parse",
                 "failure_case_policy": "retain for diagnosis",
             },
+            "overhead_comparison": {
+                "status": "complete" if strict_overhead_complete else "incomplete",
+                "stability": "conclusive" if overhead_stable else "inconclusive-cv",
+                "cv_limit": NORMAL_OVERHEAD_CV_LIMIT,
+                "strict_rows_required": (len(MODES) - 1) * self.repeats,
+                "strict_rows_observed": len(paired_overhead),
+                "rule": "all oracle identities complete and all Sysdig driver drops are zero",
+            },
         })
+        if self.oracle_profile == NORMAL_PROFILE and not strict_overhead_complete:
+            self.manifest["status"] = "failed"
+            self.manifest["conclusion"] = "incomplete-overhead"
+        elif self.oracle_profile == NORMAL_PROFILE and not overhead_stable:
+            self.manifest["status"] = "failed"
+            self.manifest["conclusion"] = "inconclusive-overhead-cv"
         write_json_atomic(self.out_dir / "manifest.json", self.manifest)
         return summary
 
@@ -1183,7 +1679,25 @@ class ControlledTargetedComparison:
             "seed": int(self.args.seed), "case_retries": 0, "snaplen": SNAPLEN,
             "target_comm": self.target_comm,
             "targeted_state_mode": TARGETED_STATE_MODE,
-            "oracle": {"threads": self.oracle_threads, "events_per_thread": self.oracle_events},
+            "oracle_profile": self.oracle_profile,
+            "oracle": {
+                "threads": self.oracle_threads,
+                "events_per_thread": self.oracle_events,
+                "interval_us": self.oracle_interval_us,
+                "target_events_per_sec": (
+                    0.0
+                    if self.oracle_interval_us == 0
+                    else self.oracle_threads * 1_000_000.0 / self.oracle_interval_us
+                ),
+                "pacing": "absolute-monotonic-no-catch-up",
+                "achieved_rate_ratio_gate": (
+                    {"minimum": 0.50, "maximum": 1.50}
+                    if self.args.smoke and self.oracle_profile == NORMAL_PROFILE
+                    else {"minimum": 0.80, "maximum": 1.20}
+                    if self.oracle_profile == NORMAL_PROFILE
+                    else None
+                ),
+            },
             "mode_orders": self.orders,
             "preflight": preflight,
             "sysdig_filter": {
@@ -1192,13 +1706,17 @@ class ControlledTargetedComparison:
                 "driver_ingestion_scope": "global",
                 "exactly_one_positional_filter": True,
             },
-            "comparison_contract": "same workload, comm scope, snaplen, VM, output filesystem, warm-up, balanced order, and repeats",
+            "comparison_contract": "same workload, comm scope, snaplen, VM, output filesystem, warm-up, balanced order, repeats, and oracle pacing profile",
             "environment_control": {
                 "scope": "targeted workload selector; unrelated workload execution is not intentionally changed",
                 "noise_mutation": "none in this runner",
                 "restoration_owner": "disposable-Guest VM runner and clean snapshot",
                 "module_state_contract": "NoDrop/Sysdig modules must be absent after every successful case and at suite end",
                 "evidence_class": "smoke/debug" if self.args.smoke else "controlled-targeted-measured",
+                "cpu_accounting": {
+                    "steady_window": "cgroup cpu delta from immediately before to immediately after oracle workload",
+                    "lifecycle": "full case cgroup CPU retained in raw_runs.tsv",
+                },
             },
             "environment": {
                 "kernel": os.uname().release,
@@ -1209,7 +1727,11 @@ class ControlledTargetedComparison:
             },
             "native_capture_formats": {"nodrop-targeted": "formatted-text-buf", "sysdig-kmod-filtered": "binary-scap", "sysdig-modern-bpf-filtered": "binary-scap", "bytes_are_not_encoding_efficiency": True},
             "commands": {
-                "oracle": [str(self.oracle_bin), "--threads", str(self.oracle_threads), "--events-per-thread", str(self.oracle_events)],
+                "oracle": [
+                    str(self.oracle_bin), "--threads", str(self.oracle_threads),
+                    "--events-per-thread", str(self.oracle_events),
+                    "--interval-us", str(self.oracle_interval_us),
+                ],
                 "nodrop_start_template": nodrop_start_argv(self.nodrop_ctl, target_comm=self.target_comm, state_file="<case>/nodrop.state", stats_file="<case>/nodrop.stats.env", log_file="<case>/nodrop.collector.log", output_dir=self.monitor_dir, nodrop_bin=self.nodrop_bin, ring_size_mb=int(self.args.thread_ring_size_mb)),
                 "sysdig_kmod_template": sysdig_capture_argv(self.sysdig_bin, "sysdig-kmod-filtered", "<case>/capture.scap", self.target_comm),
                 "sysdig_modern_bpf_template": sysdig_capture_argv(self.sysdig_bin, "sysdig-modern-bpf-filtered", "<case>/capture.scap", self.target_comm),
@@ -1243,6 +1765,11 @@ class ControlledTargetedComparison:
             raise RuntimeError(
                 f"{sum(row.get('status') != 'ok' for row in self.rows)} controlled-targeted case(s) failed; inspect {self.out_dir / 'raw_runs.tsv'}"
             )
+        if self.manifest.get("status") != "complete":
+            raise RuntimeError(
+                "controlled-targeted strict overhead evidence is incomplete; "
+                "inspect paired_overhead.tsv and manifest.json"
+            )
         if len(summary) != len(MODES) or any(
             row.get("conclusion") != ("smoke" if self.args.smoke else "conclusive")
             for row in summary
@@ -1251,7 +1778,15 @@ class ControlledTargetedComparison:
                 "controlled-targeted result is failed or inconclusive; inspect summary.tsv"
             )
         print("PASS: controlled-targeted comparison completed", flush=True)
-        for name in ("manifest.json", "raw_runs.tsv", "summary.tsv", "comparisons.tsv", "invariant_violations.tsv"):
+        for name in (
+            "manifest.json",
+            "raw_runs.tsv",
+            "summary.tsv",
+            "comparisons.tsv",
+            "paired_overhead.tsv",
+            "overhead_summary.tsv",
+            "invariant_violations.tsv",
+        ):
             print(f"{name.removesuffix('.json').removesuffix('.tsv')}={self.out_dir / name}", flush=True)
 
 
@@ -1261,9 +1796,12 @@ def run_controlled_targeted_comparison(args) -> None:
 
 __all__ = [
     "SUITE", "SCHEMA", "COMPARABILITY", "MODES", "WORKLOADS", "SNAPLEN",
+    "NORMAL_PROFILE", "oracle_profile_contract",
     "TARGETED_STATE_MODE", "derive_target_comm", "nodrop_start_argv",
     "sysdig_capture_argv", "validate_targeted_state", "validate_contract",
     "double_parse_oracle", "build_summary", "build_comparisons",
+    "build_paired_overhead", "build_overhead_summary",
+    "overhead_comparison_complete", "overhead_summary_stable",
     "ControlledTargetedComparison", "run_controlled_targeted_comparison",
     "validate_nodrop_completion", "validate_completed_result",
 ]
@@ -1278,9 +1816,17 @@ def _cli() -> int:
     validate.add_argument("--out-dir", type=Path, required=True)
     validate.add_argument("--repeats", type=int, required=True)
     validate.add_argument("--smoke", action="store_true")
+    validate.add_argument(
+        "--oracle-profile", choices=("burst", NORMAL_PROFILE), default="burst"
+    )
     args = parser.parse_args()
     if args.command == "validate-result":
-        validate_completed_result(args.out_dir, repeats=args.repeats, smoke=args.smoke)
+        validate_completed_result(
+            args.out_dir,
+            repeats=args.repeats,
+            smoke=args.smoke,
+            oracle_profile=args.oracle_profile,
+        )
         print("PASS: controlled-targeted result validation", flush=True)
         return 0
     return 2

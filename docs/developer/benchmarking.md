@@ -40,7 +40,15 @@ make sysdig-bench VM=nodrop-compare-68 \
   BENCH_REPEATS=10 BENCH_SEED=20260713
 ```
 
-After both series are accepted, publish and recheck the sanitized package:
+After provisioning, run the independent paced normal-load comparison through its dedicated entry points:
+
+```bash
+make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68
+make sysdig-targeted-normal-bench VM=nodrop-compare-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+```
+
+After the Lua and system-global Sysdig series are accepted, publish and recheck the sanitized package:
 
 ```bash
 make results-publish INTERNAL_SERIES=... SYSDIG_SERIES=...
@@ -119,7 +127,35 @@ make sysdig-targeted-bench VM=nodrop-compare-68 \
 
 NoDrop admits only the declared workload `comm`. In Sysdig 0.41.4, `proc.name=<comm>` is evaluated in userspace before events are written to `.scap`; the driver still ingests global events. Therefore the report must keep Sysdig driver-event/drop counters separate from the filtered event oracle and must not claim kernel-side scope equivalence.
 
-Every mode uses the same VM, kernel, workload budget, warm-up, seed/order, snaplen, output filesystem, and ten measured repetitions. The runner records exact selectors/argv, workload and collector cgroup CPU/I/O, native capture bytes, oracle completeness, Sysdig driver events/drops, NoDrop loss counters, and cleanup/restoration evidence. A successful controlled series is a README-scoped measurement only: it is not an input to `results-publish` and does not close correction 109 or establish system-global behavior.
+Every mode uses the same VM, kernel, workload budget, warm-up, seed/order, snaplen, output filesystem, and ten measured repetitions. The runner records exact selectors/argv, workload and collector cgroup CPU/I/O, native capture bytes, oracle completeness, Sysdig driver events/drops, NoDrop loss counters, and cleanup/restoration evidence. A successful controlled series is internal benchmark evidence only: it is not an input to `results-publish`, is not a source for README performance claims, and does not close correction 109 or establish system-global behavior.
+
+### Paced normal-load profile
+
+`normal-1k` is a second, independent workload-scoped paced/no-intentional-super-producer track. It controls the declared oracle workload, not every process in the Guest: the runner records `noise_mutation=none` and does not claim that ambient Guest activity has no producer. It uses the same four modes listed above, but it does not reuse or aggregate with the burst-oriented `common_event_oracle` series. Run it only through:
+
+```bash
+make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68
+make sysdig-targeted-normal-bench VM=nodrop-compare-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+```
+
+The profile has one workload thread and schedules one uniquely marked `pwrite64` every 1,000 microseconds. The runner records `oracle_interval_us=1000` and `oracle_target_events_per_sec=1000.000000`; pacing uses `CLOCK_MONOTONIC` absolute deadlines and does not catch up missed ticks. A formal case performs exactly 10,000 marked calls, giving an approximately ten-second steady window (the first call also waits one interval). Each mode has one warm-up followed by exactly ten measured runs in seed-balanced order; the formal normal-load contract rejects any other measured-repeat count. The smoke profile keeps the same one-thread, 1,000-microsecond pacing contract but performs 100 marked calls; it is a functional and pacing check, not formal performance evidence.
+
+The achieved-rate gate is the reported `oracle_events_per_sec` divided by the 1,000 events/second target: formal rows must remain in `0.80–1.20`, while smoke rows must remain in `0.50–1.50`. A ratio outside its gate invalidates the pacing row. Throughput is only this pacing gate, not a ranking metric or a headline performance result.
+
+The primary CPU metric is steady-window CPU, paired by `run_idx`. Retain workload and collector CPU separately and define their sum for each row as `C = workload CPU + collector CPU`; the absent collector contribution in `baseline` is zero. For each non-baseline mode and its baseline row with the same `run_idx`, report:
+
+```text
+relative CPU overhead (%) = 100 * (C_mode - C_baseline) / C_baseline
+additional single-core occupancy (%) =
+    100 * ((C_mode / T_mode) - (C_baseline / T_baseline))
+```
+
+`T_mode` and `T_baseline` are the corresponding measured steady-window wall times. The second value is the added occupancy of one logical CPU, in percentage points, rather than a percentage change relative to a small baseline. `paired_overhead.tsv` records both `mode_workload_elapsed_us` and `baseline_workload_elapsed_us`. Preserve those paired rows and aggregate them in `overhead_summary.tsv`; do not replace pairing with a difference between independently aggregated mode means.
+
+Keep complete workload and collector lifecycle CPU as separate secondary evidence so collector startup, drain, stop, and cleanup cost remains visible. Lifecycle CPU must not replace the steady-window metric. Marked-call count, elapsed time, achieved event rate, and pacing validity are gates proving that every row executed `normal-1k`. After the ten measured rows, `overhead_summary.tsv` marks a mode `inconclusive-cv` when `extra_single_core_pct_cv > 0.20`; retain every paired row, do not selectively rerun or replace rows, and do not publish that block. Any follow-up must be a new complete ten-run block.
+
+NoDrop remains `--mode targeted --name <comm>`. Sysdig's `proc.name=<comm>` remains a userspace output filter while its driver ingests events globally. Ambient Guest events therefore remain visible in the Sysdig driver event/drop counters, which must be reported separately; do not claim kernel-admission equivalence. This track records `noise_mutation=none` and uses the profile-scoped `nodrop.benchmark.controlled-targeted/v2` manifest with `oracle_profile` as the discriminant; `normal-1k` evidence is not mixed with the burst profile. It must not invoke `nodrop-global`, `--uid all`, the system-global runner, or correction-109 stop-pending resolution. It neither tests nor closes correction 109. Its evidence remains in the development record and dedicated internal artifacts; it must not enter `results-publish` or any README performance section.
 
 ## Sysdig Comparison
 
@@ -215,7 +251,9 @@ NoDrop formal acceptance requires a 1.0 oracle ratio together with exact raw-lin
 
 ### Result and raw-artifact contract
 
-The Guest emits `manifest.json`, `raw_runs.tsv`, `summary.tsv`, `comparisons.tsv`, `invariant_violations.tsv`, `common_event_oracle.tsv`, `artifact_manifest.json`, and per-case logs. A successful native capture is fsynced with its parent directory, hashed twice, parsed completely to EOF twice, checked against the case invariants, and removed only after module/BPF/cgroup/dmesg cleanup succeeds. `artifact_manifest.json` retains the original identity plus a case-verification removal receipt. The first failed formal case retains its raw capture and stops the suite immediately.
+The system-global Sysdig suite emits `manifest.json`, `raw_runs.tsv`, `summary.tsv`, `comparisons.tsv`, `invariant_violations.tsv`, `common_event_oracle.tsv`, `artifact_manifest.json`, and per-case logs. `common_event_oracle.tsv` and `artifact_manifest.json` belong to that system-global suite; they are not controlled-targeted outputs. A successful system-global native capture is fsynced with its parent directory, hashed twice, parsed completely to EOF twice, checked against the case invariants, and removed only after module/BPF/cgroup/dmesg cleanup succeeds. `artifact_manifest.json` retains the original identity plus a case-verification removal receipt. The first failed system-global formal case retains its raw capture and stops the suite immediately.
+
+The profile-scoped v2 controlled-targeted runner uses `oracle_profile` to distinguish profiles. The `normal-1k` track emits only `manifest.json`, `raw_runs.tsv`, `summary.tsv`, `comparisons.tsv`, `invariant_violations.tsv`, `paired_overhead.tsv`, `overhead_summary.tsv`, and per-case logs; these remain internal evidence and are not publication inputs.
 
 Each retained `collector.command.txt` is validated as an exact mode-specific argv grammar. NoDrop must use the fixed `build-vm/nodrop_bpf_ctl start --mode global --uid all --data-snaplen 80 --ring-size-mb 8` sequence and the authenticated case/output/binary paths. Sysdig must use the pinned `sysdig-artifacts/sysdig`, the exact kmod or `--modern-bpf` flag sequence, `-s 80`, and the case-owned `.scap` path. Missing, reordered, duplicated, legacy, compressed, selector, or trailing filter tokens invalidate the series.
 
@@ -297,7 +335,7 @@ For every mode/workload/run, retain:
 - stdout/stderr, status, dmesg delta, and invariant violations;
 - cleanup result and final module state.
 
-The Lua suite emits `manifest.json`, `raw_runs.tsv`, `summary.tsv`, `comparisons.tsv`, `invariant_violations.tsv`, and per-case logs. The Sysdig suite adds `common_event_oracle.tsv` and `artifact_manifest.json`. Keep raw tables as the source for derived charts. The Lua v2 deferred Guest retains raw files for Host-owned post-acceptance housekeeping. The Sysdig suite instead deletes each successful capture in the Guest after complete per-case verification and records `removed-after-case-verification`; the Host attests those receipts after collection. A failed Sysdig case retains at most that first failed raw capture and cannot be attested or published.
+The Lua suite emits `manifest.json`, `raw_runs.tsv`, `summary.tsv`, `comparisons.tsv`, `invariant_violations.tsv`, and per-case logs. The system-global Sysdig suite adds `common_event_oracle.tsv` and `artifact_manifest.json`. The controlled-targeted `normal-1k` suite instead uses its profile-scoped v2 manifest and emits only `manifest.json`, `raw_runs.tsv`, `summary.tsv`, `comparisons.tsv`, `invariant_violations.tsv`, `paired_overhead.tsv`, `overhead_summary.tsv`, and per-case logs. Keep raw tables as the source for derived charts. The Lua v2 deferred Guest retains raw files for Host-owned post-acceptance housekeeping. The system-global Sysdig suite instead deletes each successful capture in the Guest after complete per-case verification and records `removed-after-case-verification`; the Host attests those receipts after collection. A failed system-global Sysdig case retains at most that first failed raw capture and cannot be attested or published.
 
 ## Settled Capture Evidence
 

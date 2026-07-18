@@ -352,6 +352,11 @@ class CodexHookGuardTests(unittest.TestCase):
             "make sysdig-targeted-bench VM=nodrop-compare-68 "
             "BENCH_REPEATS=12 BENCH_SEED=42"
         )
+        self.assert_allowed("make sysdig-targeted-normal-bench-smoke")
+        self.assert_allowed(
+            "make sysdig-targeted-normal-bench VM=nodrop-compare-68 "
+            "BENCH_REPEATS=10 BENCH_SEED=42"
+        )
 
     def test_controlled_targeted_target_rejects_scope_overrides(self) -> None:
         commands = (
@@ -382,6 +387,20 @@ class CodexHookGuardTests(unittest.TestCase):
                 "SYSDIG_BENCH_SMOKE_MODES=nodrop-global "
                 "SYSDIG_BENCH_SMOKE_WORKLOADS=common_event_oracle",
                 "cannot take global Sysdig selections",
+            ),
+            (
+                "make sysdig-targeted-normal-bench "
+                "CONTROLLED_TARGETED_PROFILE=burst",
+                "CONTROLLED_TARGETED_PROFILE=normal-1k",
+            ),
+            (
+                "make sysdig-targeted-normal-bench BENCH_REPEATS=12",
+                "BENCH_REPEATS=10",
+            ),
+            (
+                "make sysdig-targeted-bench "
+                "CONTROLLED_TARGETED_PROFILE=normal-1k",
+                "CONTROLLED_TARGETED_PROFILE=burst",
             ),
         )
         for command, message in commands:

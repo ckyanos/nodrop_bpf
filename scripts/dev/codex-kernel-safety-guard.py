@@ -38,6 +38,8 @@ COMPLETE_SMOKE_TARGETS = {
 CONTROLLED_TARGETED_TARGETS = {
     "sysdig-targeted-bench-smoke",
     "sysdig-targeted-bench",
+    "sysdig-targeted-normal-bench-smoke",
+    "sysdig-targeted-normal-bench",
 }
 SYSDIG_MODES = {
     "baseline",
@@ -271,6 +273,10 @@ def controlled_targeted_assignments(
     expected_smoke = "1" if target.endswith("-smoke") else "0"
     if smoke not in (None, expected_smoke):
         return False, f"{target} fixes CONTROLLED_TARGETED_SMOKE={expected_smoke}"
+    profile = one("CONTROLLED_TARGETED_PROFILE")
+    expected_profile = "normal-1k" if "-normal-" in target else "burst"
+    if profile not in (None, expected_profile):
+        return False, f"{target} fixes CONTROLLED_TARGETED_PROFILE={expected_profile}"
     modes = one("CONTROLLED_TARGETED_MODES")
     if modes not in (None, CONTROLLED_TARGETED_MODE_CSV):
         return False, "controlled targeted modes are fixed"
@@ -293,7 +299,9 @@ def controlled_targeted_assignments(
     if repeats is not None:
         if target.endswith("-smoke") and repeats != "1":
             return False, "controlled targeted smoke requires BENCH_REPEATS=1"
-        if target == "sysdig-targeted-bench" and int(repeats) < 10:
+        if "-normal-" in target and not target.endswith("-smoke") and repeats != "10":
+            return False, "normal-load controlled targeted benchmark requires BENCH_REPEATS=10"
+        if not target.endswith("-smoke") and int(repeats) < 10:
             return False, "controlled targeted benchmark requires BENCH_REPEATS>=10"
     return True, None
 

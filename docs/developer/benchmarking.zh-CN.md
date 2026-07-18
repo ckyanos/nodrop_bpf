@@ -40,7 +40,15 @@ make sysdig-bench VM=nodrop-compare-68 \
   BENCH_REPEATS=10 BENCH_SEED=20260713
 ```
 
-两套 series 都 accepted 后，发布并复查脱敏结果包：
+完成 provision 后，通过专用入口运行独立的 paced normal-load 对比：
+
+```bash
+make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68
+make sysdig-targeted-normal-bench VM=nodrop-compare-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+```
+
+Lua 和 system-global Sysdig 两套 series 都 accepted 后，发布并复查脱敏结果包：
 
 ```bash
 make results-publish INTERNAL_SERIES=... SYSDIG_SERIES=...
@@ -119,7 +127,35 @@ make sysdig-targeted-bench VM=nodrop-compare-68 \
 
 NoDrop 只接纳声明的 workload `comm`。在 Sysdig 0.41.4 中，`proc.name=<comm>` 会在 userspace 中、写入 `.scap` 之前执行；driver 仍然接收全局事件。因此报告必须把 Sysdig driver 事件/drop 计数与过滤后的事件 oracle 分开，不能声称两边具有内核级 scope 等价性。
 
-每种模式使用相同 VM、内核、workload 预算、warm-up、seed/顺序、snaplen、输出文件系统和十次测量重复。runner 会记录精确 selector/argv、workload 与 collector cgroup CPU/I/O、原生 capture 大小、oracle 完整性、Sysdig driver 事件/drop、NoDrop loss 计数以及清理/恢复证据。成功的受控 series 只作为 README 范围内的测量结果，不进入 `results-publish`，也不关闭 correction 109 或证明 system-global 行为。
+每种模式使用相同 VM、内核、workload 预算、warm-up、seed/顺序、snaplen、输出文件系统和十次测量重复。runner 会记录精确 selector/argv、workload 与 collector cgroup CPU/I/O、原生 capture 大小、oracle 完整性、Sysdig driver 事件/drop、NoDrop loss 计数以及清理/恢复证据。成功的受控 series 只作为内部 benchmark 证据，不进入 `results-publish`，不作为 README 性能结论来源，也不关闭 correction 109 或证明 system-global 行为。
+
+### Paced normal-load profile
+
+`normal-1k` 是第二条独立的 workload-scoped、paced、no-intentional-super-producer 轨道。它只控制声明的 oracle workload，不声称 Guest 中所有进程都没有 producer：runner 记录 `noise_mutation=none`，不主动改变 ambient Guest activity。它使用上表相同的四种模式，但不得与 burst-oriented `common_event_oracle` series 混用或聚合。只能通过以下入口运行：
+
+```bash
+make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68
+make sysdig-targeted-normal-bench VM=nodrop-compare-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+```
+
+该 profile 使用一个 workload 线程，每 1,000 microseconds 调度一次带唯一 marker 的 `pwrite64`。runner 会记录 `oracle_interval_us=1000` 和 `oracle_target_events_per_sec=1000.000000`；节拍使用 `CLOCK_MONOTONIC` 的绝对 deadline，错过的 tick 不会追赶补发。每个正式 case 恰好执行 10,000 次带 marker 的调用，形成约十秒 steady window（首个调用也会先等待一个 interval）。每种模式先执行一次 warm-up，再按 seed-balanced 顺序执行恰好十次 measured run；normal-load 正式合同拒绝任何其他 measured 重复次数。Smoke profile 保持相同的单线程、1,000-microsecond pacing 合同，但只执行 100 次带 marker 的调用；它只用于功能与 pacing 检查，不是正式性能证据。
+
+Achieved-rate gate 是报告的 `oracle_events_per_sec` 除以 1,000 events/second 目标：正式 row 必须处于 `0.80–1.20`，smoke row 必须处于 `0.50–1.50`。超出对应门禁的 ratio 会使 pacing row 无效。吞吐只用于这个 pacing 门禁，不是排名指标或主要性能结论。
+
+主要 CPU 指标是按 `run_idx` 配对的 steady-window CPU。分别保留 workload 和 collector CPU，并将每行两者之和定义为 `C = workload CPU + collector CPU`；`baseline` 中不存在的 collector 贡献按零计算。对于每个非 baseline 模式及其相同 `run_idx` 的 baseline 行，报告：
+
+```text
+相对 CPU 开销（%） = 100 * (C_mode - C_baseline) / C_baseline
+额外单核占用（%） =
+    100 * ((C_mode / T_mode) - (C_baseline / T_baseline))
+```
+
+`T_mode` 与 `T_baseline` 是对应的实测 steady-window wall time。第二个值表示一个 logical CPU 的额外占用百分点，而不是相对较小 baseline 的百分比变化。`paired_overhead.tsv` 同时记录 `mode_workload_elapsed_us` 与 `baseline_workload_elapsed_us`。这些配对行会聚合到 `overhead_summary.tsv`；不得用各模式独立聚合后的均值之差替代逐 `run_idx` 配对。
+
+完整 workload 和 collector lifecycle CPU 作为独立次要证据保留，使 collector 启动、drain、停止与清理成本仍然可见。Lifecycle CPU 不得替代 steady-window 指标。带 marker 的调用数、elapsed time、实际事件速率和 pacing 有效性只作为证明每行都执行了 `normal-1k` 的门禁。十次 measured row 完成后，如果 `overhead_summary.tsv` 中某 mode 的 `extra_single_core_pct_cv > 0.20`，就将该 mode 标记为 `inconclusive-cv`；保留全部 paired row，不选择性重跑或替换 row，也不发布该 block。后续若要复测，必须新开完整十次 run block。
+
+NoDrop 保持使用 `--mode targeted --name <comm>`。Sysdig 的 `proc.name=<comm>` 仍是 userspace 输出过滤器，而 driver 会全局接收事件。因此 ambient Guest event 仍会出现在 Sysdig driver event/drop counters 中，必须单独报告；不得声称两边具有 kernel-admission 等价性。该轨道记录 `noise_mutation=none`，使用 profile-scoped 的 `nodrop.benchmark.controlled-targeted/v2` manifest，并以 `oracle_profile` 作为 discriminant；`normal-1k` 证据不得与 burst profile 混合。它不得调用 `nodrop-global`、`--uid all`、system-global runner 或 correction 109 的 stop-pending 解析流程；既不测试也不关闭 correction 109。证据只保存在开发记录和专用内部 artifact 中，不得进入 `results-publish` 或任何 README 性能章节。
 
 ## Sysdig 对比
 
@@ -215,7 +251,9 @@ NoDrop 正式验收要求 oracle ratio 为 1.0，同时 raw line/threadlet 精�
 
 ### 结果与原始 artifact 合约
 
-Guest 生成 `manifest.json`、`raw_runs.tsv`、`summary.tsv`、`comparisons.tsv`、`invariant_violations.tsv`、`common_event_oracle.tsv`、`artifact_manifest.json` 和每 case 日志。成功的原生捕获会先对文件和父目录执行 fsync，完成两次 hash、两次完整 EOF 解析和 case invariant 检查，并且只有在 module/BPF/cgroup/dmesg 清理成功后才删除。`artifact_manifest.json` 保留原始身份和绑定 case verification 的删除回执。正式套件遇到第一个失败 case 时会保留该 raw capture 并立即停止。
+system-global Sysdig 套件会生成 `manifest.json`、`raw_runs.tsv`、`summary.tsv`、`comparisons.tsv`、`invariant_violations.tsv`、`common_event_oracle.tsv`、`artifact_manifest.json` 和每 case 日志。`common_event_oracle.tsv` 与 `artifact_manifest.json` 只属于 system-global 套件，不是 controlled-targeted 输出。成功的 system-global 原生捕获会先对文件和父目录执行 fsync，完成两次 hash、两次完整 EOF 解析和 case invariant 检查，并且只有在 module/BPF/cgroup/dmesg 清理成功后才删除。`artifact_manifest.json` 保留原始身份和绑定 case verification 的删除回执。system-global 正式套件遇到第一个失败 case 时会保留该 raw capture 并立即停止。
+
+profile-scoped v2 的 controlled-targeted runner 使用 `oracle_profile` 区分 profile。`normal-1k` 轨道只生成 `manifest.json`、`raw_runs.tsv`、`summary.tsv`、`comparisons.tsv`、`invariant_violations.tsv`、`paired_overhead.tsv`、`overhead_summary.tsv` 和每 case 日志；这些只作为内部证据，不是发布输入。
 
 每个保留的 `collector.command.txt` 都会按模式使用精确 argv grammar 验证。NoDrop 必须使用固定的 `build-vm/nodrop_bpf_ctl start --mode global --uid all --data-snaplen 80 --ring-size-mb 8` 顺序以及经过认证的 case/output/binary 路径。Sysdig 必须使用固定 bundle 中的 `sysdig-artifacts/sysdig`、精确的 kmod 或 `--modern-bpf` flag 顺序、`-s 80` 和 case-owned `.scap` 路径。缺失、重排、重复、legacy、压缩、selector 或尾随 filter token 都会使 series 无效。
 
@@ -297,7 +335,7 @@ VM 仍活动时，Runner 会先记录稳定的 pre-restore 视图，完成最后
 - stdout/stderr、状态、dmesg delta 和 invariant violation；
 - 清理结果和最终模块状态。
 
-Lua 套件会生成 `manifest.json`、`raw_runs.tsv`、`summary.tsv`、`comparisons.tsv`、`invariant_violations.tsv` 和每 case 日志。Sysdig 套件增加 `common_event_oracle.tsv` 和 `artifact_manifest.json`。派生图表必须以 raw table 为事实来源。Lua v2 deferred Guest 仍保留 raw 文件，交由 Host 在 accepted 后清理。Sysdig 套件则在每个成功 case 完整验证后于 Guest 内删除 capture，并记录 `removed-after-case-verification`；Host 收集后认证这些删除回执。失败的 Sysdig case 最多保留首个失败 raw capture，且不得被认证或发布。
+Lua 套件会生成 `manifest.json`、`raw_runs.tsv`、`summary.tsv`、`comparisons.tsv`、`invariant_violations.tsv` 和每 case 日志。system-global Sysdig 套件增加 `common_event_oracle.tsv` 和 `artifact_manifest.json`。controlled-targeted `normal-1k` 套件改用 profile-scoped v2 manifest，只生成 `manifest.json`、`raw_runs.tsv`、`summary.tsv`、`comparisons.tsv`、`invariant_violations.tsv`、`paired_overhead.tsv`、`overhead_summary.tsv` 和每 case 日志。派生图表必须以 raw table 为事实来源。Lua v2 deferred Guest 仍保留 raw 文件，交由 Host 在 accepted 后清理。system-global Sysdig 套件则在每个成功 case 完整验证后于 Guest 内删除 capture，并记录 `removed-after-case-verification`；Host 收集后认证这些回执。失败的 system-global Sysdig case 最多保留首个失败 raw capture，且不得被认证或发布。
 
 ## Settled 采集证据
 

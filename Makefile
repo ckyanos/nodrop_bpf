@@ -36,6 +36,7 @@ SYSDIG_BENCH_SMOKE_MODES ?=
 SYSDIG_BENCH_SMOKE_WORKLOADS ?=
 CONTROLLED_TARGETED ?= 0
 CONTROLLED_TARGETED_SMOKE ?= 0
+CONTROLLED_TARGETED_PROFILE ?= burst
 CONTROLLED_TARGETED_MODES ?= baseline,nodrop-targeted,sysdig-kmod-filtered,sysdig-modern-bpf-filtered
 CONTROLLED_TARGETED_WORKLOADS ?= common_event_oracle
 SYSDIG_BENCH_RESULT_BUDGET_BYTES ?= 9663676416
@@ -126,6 +127,8 @@ help:
 		'  make sysdig-bench     - run the formal offline NoDrop/Sysdig comparison' \
 		'  make sysdig-targeted-bench-smoke - run the controlled workload-filtered comparison smoke' \
 		'  make sysdig-targeted-bench - run the controlled workload-filtered comparison' \
+		'  make sysdig-targeted-normal-bench-smoke - run the paced normal-load comparison smoke' \
+		'  make sysdig-targeted-normal-bench - run the paced normal-load comparison' \
 		'  make bench-smoke     - compatibility alias for sysdig-bench-smoke' \
 		'  make bench           - compatibility alias for sysdig-bench' \
 		'  make results-publish - publish two clean accepted benchmark series' \
@@ -147,7 +150,8 @@ help:
 		'BENCH_ACCEPTED_BASELINE, BENCH_WRITE_ACCEPTED_BASELINE, BENCH_GOVERNOR, FALCO_VERSION,' \
 		'SYSDIG_BENCH_ARTIFACT_DIR, SYSDIG_BENCH_MIN_FREE_GB, SYSDIG_BENCH_VM_TIMEOUT,' \
 		'SYSDIG_BENCH_SMOKE_MODES, SYSDIG_BENCH_SMOKE_WORKLOADS,' \
-		'CONTROLLED_TARGETED, CONTROLLED_TARGETED_SMOKE, CONTROLLED_TARGETED_MODES,' \
+		'CONTROLLED_TARGETED, CONTROLLED_TARGETED_SMOKE, CONTROLLED_TARGETED_PROFILE,' \
+		'CONTROLLED_TARGETED_MODES,' \
 		'CONTROLLED_TARGETED_WORKLOADS,' \
 		'INTERNAL_SERIES, SYSDIG_SERIES.'
 
@@ -238,6 +242,7 @@ RAW_HOUSEKEEPING_TIMEOUT_SEC="$(RAW_HOUSEKEEPING_TIMEOUT_SEC)" \
 	SYSDIG_BENCH_VM_GROWTH_BUDGET_BYTES="$(SYSDIG_BENCH_VM_GROWTH_BUDGET_BYTES)" \
 	SYSDIG_BENCH_RESERVE_BYTES="$(SYSDIG_BENCH_RESERVE_BYTES)" \
 	CONTROLLED_TARGETED="$(CONTROLLED_TARGETED)" CONTROLLED_TARGETED_SMOKE="$(CONTROLLED_TARGETED_SMOKE)" \
+	CONTROLLED_TARGETED_PROFILE="$(CONTROLLED_TARGETED_PROFILE)" \
 	CONTROLLED_TARGETED_MODES="$(CONTROLLED_TARGETED_MODES)" \
 	CONTROLLED_TARGETED_WORKLOADS="$(CONTROLLED_TARGETED_WORKLOADS)" \
 	./scripts/lab/run-vm.sh $(1)
@@ -296,6 +301,7 @@ sysdig-bench-smoke:
 # separate controlled-targeted suite and a fixed workload/mode contract.
 sysdig-targeted-bench-smoke sysdig-targeted-bench: VM = nodrop-compare-68
 sysdig-targeted-bench-smoke sysdig-targeted-bench: override CONTROLLED_TARGETED := 1
+sysdig-targeted-bench-smoke sysdig-targeted-bench: override CONTROLLED_TARGETED_PROFILE := burst
 sysdig-targeted-bench-smoke: override CONTROLLED_TARGETED_SMOKE := 1
 sysdig-targeted-bench-smoke: override BENCH_REPEATS := 1
 sysdig-targeted-bench: override CONTROLLED_TARGETED_SMOKE := 0
@@ -305,6 +311,23 @@ sysdig-targeted-bench-smoke:
 	@$(call run_vm,sysdig-bench-smoke)
 
 sysdig-targeted-bench:
+	@$(call run_vm,sysdig-bench-smoke)
+
+# Normal-load controlled comparison.  The profile is locked separately from
+# the historical burst target so evidence cannot be relabeled across tracks.
+sysdig-targeted-normal-bench-smoke sysdig-targeted-normal-bench: VM = nodrop-compare-68
+sysdig-targeted-normal-bench-smoke sysdig-targeted-normal-bench: override CONTROLLED_TARGETED := 1
+sysdig-targeted-normal-bench-smoke sysdig-targeted-normal-bench: override CONTROLLED_TARGETED_PROFILE := normal-1k
+sysdig-targeted-normal-bench-smoke: override CONTROLLED_TARGETED_SMOKE := 1
+sysdig-targeted-normal-bench-smoke: override BENCH_REPEATS := 1
+sysdig-targeted-normal-bench: override CONTROLLED_TARGETED_SMOKE := 0
+sysdig-targeted-normal-bench: override BENCH_REPEATS := 10
+sysdig-targeted-normal-bench: VM_TIMEOUT = $(SYSDIG_BENCH_VM_TIMEOUT)
+
+sysdig-targeted-normal-bench-smoke:
+	@$(call run_vm,sysdig-bench-smoke)
+
+sysdig-targeted-normal-bench:
 	@$(call run_vm,sysdig-bench-smoke)
 
 sysdig-bench:
@@ -462,11 +485,18 @@ guest-sysdig-bench-smoke: guest-build
 		suite_args=( \
 			--suite controlled-targeted \
 			--repeats "$(BENCH_REPEATS)" \
+			--oracle-profile "$(CONTROLLED_TARGETED_PROFILE)" \
 			--modes "$(CONTROLLED_TARGETED_MODES)" \
 			--workloads "$(CONTROLLED_TARGETED_WORKLOADS)" \
 		); \
 		if [[ "$(CONTROLLED_TARGETED_SMOKE)" == "1" ]]; then suite_args+=(--smoke); fi; \
-		if [[ "$(CONTROLLED_TARGETED_SMOKE)" == "1" ]]; then \
+		if [[ "$(CONTROLLED_TARGETED_PROFILE)" == "normal-1k" ]]; then \
+			if [[ "$(CONTROLLED_TARGETED_SMOKE)" == "1" ]]; then \
+				suite_args+=(--oracle-threads 1 --oracle-events-per-thread 100 --oracle-interval-us 1000); \
+			else \
+				suite_args+=(--oracle-threads 1 --oracle-events-per-thread 10000 --oracle-interval-us 1000); \
+			fi; \
+		elif [[ "$(CONTROLLED_TARGETED_SMOKE)" == "1" ]]; then \
 			suite_args+=(--oracle-threads 2 --oracle-events-per-thread 100); \
 		else \
 			suite_args+=(--oracle-threads 4 --oracle-events-per-thread 10000); \

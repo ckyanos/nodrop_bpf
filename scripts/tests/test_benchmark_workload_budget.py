@@ -25,10 +25,15 @@ class BenchmarkWorkloadBudgetTest(unittest.TestCase):
         cls.temp = Path(cls._temp.name)
         cls.io_binary = cls.temp / "nodrop_io_bench"
         cls.latency_binary = cls.temp / "latency_isolation"
+        cls.oracle_binary = cls.temp / "nodrop_common_event_oracle"
         compiler = os.environ.get("CC", "cc")
         for source, binary in (
             (REPO_ROOT / "scripts/tests/nodrop_io_bench.c", cls.io_binary),
             (REPO_ROOT / "scripts/tests/latency_isolation.c", cls.latency_binary),
+            (
+                REPO_ROOT / "scripts/tests/nodrop_common_event_oracle.c",
+                cls.oracle_binary,
+            ),
         ):
             build = subprocess.run(
                 [
@@ -159,6 +164,44 @@ class BenchmarkWorkloadBudgetTest(unittest.TestCase):
                 proc = self.run_command(command)
                 self.assertEqual(proc.returncode, 2)
                 self.assertIn(expected, proc.stderr)
+
+    def test_common_event_oracle_interval_paces_without_changing_budget(self):
+        expected = self.temp / "oracle-paced.expected.jsonl"
+        data = self.temp / "oracle-paced.data"
+        events = 8
+        interval_us = 1000
+        proc = self.run_command(
+            [
+                self.oracle_binary,
+                "--threads",
+                "1",
+                "--events-per-thread",
+                str(events),
+                "--interval-us",
+                str(interval_us),
+                "--expected",
+                expected,
+                "--data-file",
+                data,
+            ],
+            timeout=5.0,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        values = key_values(proc.stdout)
+        self.assertEqual(values["oracle_threads"], "1")
+        self.assertEqual(values["oracle_events_per_thread"], str(events))
+        self.assertEqual(values["oracle_interval_us"], str(interval_us))
+        self.assertEqual(values["oracle_expected"], str(events))
+        self.assertEqual(values["oracle_failures"], "0")
+        self.assertEqual(values["oracle_target_events_per_sec"], "1000.000000")
+        # The first event is scheduled one interval after release and every
+        # later event has an absolute one-millisecond deadline.  Check only
+        # the lower bound; scheduler overhead makes an upper bound brittle.
+        self.assertGreaterEqual(
+            int(values["oracle_elapsed_ns"]), events * interval_us * 1000
+        )
+        self.assertEqual(len(expected.read_text(encoding="utf-8").splitlines()), events)
+        self.assertEqual(data.stat().st_size, ((events - 1) * 64) + 48)
 
     def test_latency_workers_are_ready_before_one_released_round(self):
         producer_cpu, latency_cpu = self.latency_cpus()

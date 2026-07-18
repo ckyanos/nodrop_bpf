@@ -103,6 +103,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--oracle-threads", type=int, default=0)
     parser.add_argument("--oracle-events-per-thread", type=int, default=0)
     parser.add_argument(
+        "--oracle-profile",
+        choices=("burst", "normal-1k"),
+        default="burst",
+        help="controlled-targeted oracle pacing contract",
+    )
+    parser.add_argument(
+        "--oracle-interval-us",
+        type=int,
+        default=0,
+        help="minimum interval between oracle events; zero keeps burst behavior",
+    )
+    parser.add_argument(
         "--nginx-bin",
         default=f"{repo_root}/benchmark/nginx/nginx_/sbin/nginx",
     )
