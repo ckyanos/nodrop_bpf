@@ -4,12 +4,12 @@ title: Controlled targeted NoDrop Sysdig performance comparison
 status: accepted
 type: benchmark
 created_at: 2026-07-18T10:59:14Z
-updated_at: 2026-07-18T16:14:16Z
+updated_at: 2026-07-18T16:21:00Z
 branch: observability
 base_commit: cdb9b48e35d9289f41d08f5fc20f4ae82bd5e318
 completion_commit: SELF
 risk_level: high
-runtime_validation: controlled-targeted 44-row matrix and current-runtime normal-load overhead evidence audited; diagnostic README report pending
+runtime_validation: controlled-targeted 44-row matrix and current-runtime normal-load overhead evidence audited; diagnostic README report complete
 benchmark_phase: not-applicable
 benchmark_failure_gate: clear
 benchmark_blocker: none
