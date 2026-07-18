@@ -4,20 +4,20 @@ title: controlled normal-load NoDrop Sysdig overhead comparison
 status: in_progress
 type: benchmark
 created_at: 2026-07-18T20:25:02Z
-updated_at: 2026-07-18T21:35:00Z
+updated_at: 2026-07-18T21:45:00Z
 branch: observability
 base_commit: fe3c4323f7b0d5bc4a62171aa2edf56843928f9f
 completion_commit: pending
 risk_level: high
 runtime_validation: pending
-benchmark_phase: complete-smoke
+benchmark_phase: formal
 benchmark_failure_gate: clear
 benchmark_blocker: none
 benchmark_focused_evidence: /srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260718T210211Z-fe3c432/
 benchmark_focused_commit: 2047d47b4a2d484053f5f93426b0b5c4e2881226
-benchmark_complete_smoke_evidence: pending
-benchmark_complete_smoke_commit: pending
-benchmark_candidate_commit: SELF
+benchmark_complete_smoke_evidence: /srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T213057Z-d71d0ac/guest-results/bench/
+benchmark_complete_smoke_commit: d71d0ac43e5ffa4039b9f6c5f7107e79bef5a087
+benchmark_candidate_commit: d71d0ac43e5ffa4039b9f6c5f7107e79bef5a087
 ---
 
 # Goal and success criteria
@@ -119,6 +119,7 @@ Success requires:
 | 2026-07-18 21:15 | Focused regression pass after the review fixes: Python compile, shell syntax, diff check, controlled runner (16/16), oracle workload (7/7), and Hook (23/23). | PASS. Burst profile keeps optional cgroup/paired accounting behavior; normal-1k alone is strict about steady-window overhead fields and exact ten repeats. |
 | 2026-07-18 21:16 | A follow-up `py_compile` after tightening the normal stability validator failed with `IndentationError` at the newly added manifest gate. | The patch had one extra indentation level; corrected immediately before any runtime command. Correction `normal-validator-indent-001` recorded. |
 | 2026-07-18 21:35 | Committed the focused candidate with `Dev-Record: DR-20260718-007-controlled-normal-load-nodrop-sysdig-overhead-comparison` at `2047d47b4a2d484053f5f93426b0b5c4e2881226`; reran the repository acceptance Hook checks during commit. | Source tree is clean; candidate is frozen for one normal-load complete smoke. |
+| 2026-07-18 21:45 | `make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68` on the frozen candidate; audited `manifest.json`, `summary.tsv`, `paired_overhead.tsv`, `overhead_summary.tsv`, raw rows, runner log, and restoration evidence. | PASS. Profile is `normal-1k`; all eight rows succeeded; oracle ratio is 1.0; NoDrop conservation/drop fields are zero; both Sysdig modes report zero driver drops and complete oracle; overhead stability is `conclusive`; Guest/Host restoration is clean. Evidence: `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T213057Z-d71d0ac/`. Candidate is advanced to the formal phase without source changes. |
 
 # Change summary
 
