@@ -4,7 +4,7 @@ title: Controlled targeted NoDrop Sysdig performance comparison
 status: in_progress
 type: benchmark
 created_at: 2026-07-18T10:59:14Z
-updated_at: 2026-07-18T10:59:14Z
+updated_at: 2026-07-18T12:33:34Z
 branch: observability
 base_commit: cdb9b48e35d9289f41d08f5fc20f4ae82bd5e318
 completion_commit: pending
@@ -13,8 +13,8 @@ runtime_validation: pending
 benchmark_phase: focused
 benchmark_failure_gate: clear
 benchmark_blocker: none
-benchmark_focused_evidence: pending
-benchmark_focused_commit: pending
+benchmark_focused_evidence: docs/development-records/DR-20260718-003-controlled-targeted-nodrop-sysdig-performance-comparison.md#validation-matrix
+benchmark_focused_commit: 311266056da7742ebadb30ff3432385cf41796ac
 benchmark_complete_smoke_evidence: pending
 benchmark_complete_smoke_commit: pending
 benchmark_candidate_commit: pending
@@ -79,9 +79,11 @@ Success requires:
 | 2026-07-18 11:12 | Ran the Skill Creator validator and focused bilingual/link checks. | `nodrop-benchmark` Skill is valid; bilingual documentation structure and Markdown links pass. No VM or runtime action occurred. |
 | 2026-07-18 12:05 | Audited the first runner implementation against the existing Sysdig/Lua lifecycle before Guest execution. | Found and corrected output-root mismatch, weak NoDrop receipt/final-stat checks, missing Sysdig exit/EOF failure gate, missing throughput validation, non-enforced CV conclusion, non-fail-fast cleanup, missing cgroup-root cleanup, and modular-test import path. Added a lightweight copied-result validator and recorded provenance/provision hashes. No VM, module, or physical-Host runtime action occurred. |
 | 2026-07-18 12:20 | Tightened the Host wrapper for the non-smoke controlled measurement. | It now requires a clean source/clean snapshot, performance governor and CPU-control lifecycle, stopped peer VMs, source-tree final check, result-rsync failure closure, and controlled-result validation, while remaining outside the system-global attestation/publisher path. |
-| 2026-07-18 12:34 | Focused unit batch exposed a regression in an existing cleanup fixture after adding `performance_control` gates. | The extracted cleanup function is tested in isolation without the new global variable, so `set -u` treated the unset variable as a fatal error. | Use a defaulted expansion (`${performance_control:-0}`) inside the reusable cleanup function and rerun the same focused test. | `test_cleanup_continues_after_virsh_timeout_fixture` first failed with rc=127; the fix is local to the Host wrapper and no runtime action occurred. | test; promoted into the existing cleanup fixture boundary. |
-| 2026-07-18 12:40 | Re-ran the focused validation batch after the cleanup-fixture fix. | All 109 controlled-runner, VM-wiring, and Hook tests passed; Python and Shell syntax checks passed. | Proceed to one VM-backed controlled smoke. | Test output above; no module/BPF/Guest runtime action occurred. | none-with-reason; no unresolved focused validation failure. |
-| 2026-07-18 12:48 | Ran `make check` and `make agent-check` at the pre-Guest acceptance boundary. | Both passed, including deterministic table/filler, documentation/link, ABI, record/history, Hook, and Agent workflow checks. | Freeze the implementation candidate before the VM smoke. | Command output above; physical Host safety remains unchanged and no Guest runtime action occurred. | none-with-reason; no unresolved static gate. |
+| 2026-07-18 12:25 | Focused unit batch exposed a regression in an existing cleanup fixture after adding `performance_control` gates. | The extracted cleanup function is tested in isolation without the new global variable, so `set -u` treated the unset variable as a fatal error. | Use a defaulted performance-control expansion that falls back to the legacy formal flag inside the reusable cleanup function and rerun the same focused test. | `test_cleanup_continues_after_virsh_timeout_fixture` first failed with rc=127; the fix is local to the Host wrapper and no runtime action occurred. | test; promoted into the existing cleanup fixture boundary. |
+| 2026-07-18 12:28 | Re-ran the focused validation batch after the cleanup-fixture fix. | All 109 controlled-runner, VM-wiring, and Hook tests passed; Python and Shell syntax checks passed. | Proceed to one VM-backed controlled smoke. | Test output above; no module/BPF/Guest runtime action occurred. | none-with-reason; no unresolved focused validation failure. |
+| 2026-07-18 12:31 | Ran `make check` and `make agent-check` at the pre-Guest acceptance boundary. | Both passed, including deterministic table/filler, documentation/link, ABI, record/history, Hook, and Agent workflow checks. | Freeze the implementation candidate before the VM smoke. | Command output above; physical Host safety remains unchanged and no Guest runtime action occurred. | none-with-reason; no unresolved static gate. |
+| 2026-07-18 12:33 | Committed the implementation candidate as `3112660` with the required development-record trailer. | Worktree is clean; focused evidence and source commit are now bound in this record. No VM or runtime action occurred. |
+| 2026-07-18 12:33 | `make dev-check` briefly rejected the updated record. | The record placeholder scanner interpreted a literal shell parameter-expansion example as an unresolved template. | Reworded the correction note without placeholder syntax; `make dev-check` then passed. | The failed check was a record-format issue only; no source or runtime state changed. | docs; retained as a development-record validation lesson. |
 
 # Change summary
 
