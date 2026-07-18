@@ -5713,6 +5713,122 @@ check_selection sysdig-bench-smoke "sysdig-kmod'bad" io_pwrite_6s 2
         )
         self.assertLess(validation_at, source.index('mkdir -p "${LOCK_DIR}"'))
 
+    def test_controlled_targeted_selection_validation_is_fail_closed(self) -> None:
+        source = (ROOT / "scripts/lab/run-vm.sh").read_text(encoding="utf-8")
+        start = source.index("\nvalidate_controlled_targeted_selection()\n") + 1
+        end = source.index('\ncase "${ACTION}" in', start)
+        function = source[start:end]
+        script = function + r'''
+set -euo pipefail
+SYSDIG_BENCH_SMOKE_MODES=
+SYSDIG_BENCH_SMOKE_WORKLOADS=
+fixed_modes=baseline,nodrop-targeted,sysdig-kmod-filtered,sysdig-modern-bpf-filtered
+check_selection()
+{
+    local action="$1" enabled="$2" smoke="$3" modes="$4"
+    local workloads="$5" repeats="$6" seed="$7" expected="$8"
+    local actual=0
+    set +e
+    validate_controlled_targeted_selection \
+        "${action}" "${enabled}" "${smoke}" "${modes}" \
+        "${workloads}" "${repeats}" "${seed}" >/dev/null 2>&1
+    actual=$?
+    set -e
+    [[ "${actual}" -eq "${expected}" ]]
+}
+check_selection sysdig-bench-smoke 1 1 "${fixed_modes}" common_event_oracle 1 20260713 0
+check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 42 0
+check_selection sysdig-bench-formal 1 0 "${fixed_modes}" common_event_oracle 10 42 2
+check_selection sysdig-bench-smoke 2 0 "${fixed_modes}" common_event_oracle 10 42 2
+check_selection sysdig-bench-smoke 1 2 "${fixed_modes}" common_event_oracle 10 42 2
+check_selection sysdig-bench-smoke 1 0 baseline common_event_oracle 10 42 2
+check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" io_pwrite_6s 10 42 2
+check_selection sysdig-bench-smoke 1 1 "${fixed_modes}" common_event_oracle 2 42 2
+check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 9 42 2
+check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle ten 42 2
+check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 bad 2
+CONTROLLED_TARGETED_SMOKE=1
+check_selection sysdig-bench-smoke 0 1 "${fixed_modes}" common_event_oracle 1 42 2
+CONTROLLED_TARGETED_SMOKE=0
+SYSDIG_BENCH_SMOKE_MODES=nodrop-global
+check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 42 2
+'''
+        proc = subprocess.run(
+            ["bash", "-c", script],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_controlled_targeted_entrypoints_reuse_sysdig_smoke_lifecycle(self) -> None:
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        source = (ROOT / "scripts/lab/run-vm.sh").read_text(encoding="utf-8")
+        fixed_modes = (
+            "baseline,nodrop-targeted,sysdig-kmod-filtered,"
+            "sysdig-modern-bpf-filtered"
+        )
+        for required in (
+            "sysdig-targeted-bench-smoke:",
+            "sysdig-targeted-bench:",
+            "override CONTROLLED_TARGETED := 1",
+            "override CONTROLLED_TARGETED_SMOKE := 1",
+            "override CONTROLLED_TARGETED_SMOKE := 0",
+            "$(call run_vm,sysdig-bench-smoke)",
+            "--suite controlled-targeted",
+            f'--modes "$(CONTROLLED_TARGETED_MODES)"',
+            '--workloads "$(CONTROLLED_TARGETED_WORKLOADS)"',
+        ):
+            with self.subTest(required=required):
+                self.assertIn(required, makefile)
+        self.assertIn(f"CONTROLLED_TARGETED_MODES ?= {fixed_modes}", makefile)
+        self.assertIn(
+            "CONTROLLED_TARGETED_WORKLOADS ?= common_event_oracle", makefile
+        )
+        self.assertEqual(
+            source.count("CONTROLLED_TARGETED='${CONTROLLED_TARGETED}'"), 2
+        )
+        self.assertEqual(
+            source.count("CONTROLLED_TARGETED_SMOKE='${CONTROLLED_TARGETED_SMOKE}'"),
+            2,
+        )
+        self.assertIn('benchmark_suite="controlled-targeted"', source)
+        self.assertIn("controlled_targeted_measurement=1", source)
+        self.assertIn("performance_control=1", source)
+        self.assertIn("controlled-targeted-result-validation.log", source)
+        self.assertIn('"${controlled_targeted_measurement}" == "1"', source)
+        validation_at = source.index(
+            'validate_controlled_targeted_selection "${ACTION}"'
+        )
+        self.assertLess(validation_at, source.index('mkdir -p "${LOCK_DIR}"'))
+
+    def test_controlled_targeted_make_dry_run_is_fixed_and_vm_backed(self) -> None:
+        cases = (
+            ("sysdig-targeted-bench-smoke", "1", "1", "900"),
+            ("sysdig-targeted-bench", "10", "0", "14400"),
+        )
+        for target, repeats, smoke, timeout in cases:
+            with self.subTest(target=target):
+                proc = subprocess.run(
+                    ["make", "-n", target],
+                    cwd=ROOT,
+                    text=True,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertIn('VM="nodrop-compare-68"', proc.stdout)
+                self.assertIn('VM_SNAPSHOT="clean"', proc.stdout)
+                self.assertIn(f'VM_TIMEOUT="{timeout}"', proc.stdout)
+                self.assertIn('CONTROLLED_TARGETED="1"', proc.stdout)
+                self.assertIn(f'CONTROLLED_TARGETED_SMOKE="{smoke}"', proc.stdout)
+                self.assertIn(f'BENCH_REPEATS="{repeats}"', proc.stdout)
+                self.assertIn(
+                    "./scripts/lab/run-vm.sh sysdig-bench-smoke", proc.stdout
+                )
+
     def test_runner_static_ordering_contract(self) -> None:
         source = (ROOT / "scripts/lab/run-vm.sh").read_text(encoding="utf-8")
         self.assertIn('formal lua benchmark requires VM=nodrop-perf-68', source)

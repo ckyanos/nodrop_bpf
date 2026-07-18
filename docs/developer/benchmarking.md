@@ -96,6 +96,31 @@ The Guest also derives a disk budget from the complete remaining attempt matrix.
 
 The Host uses the same Guest estimator before starting the VM. It groups every writable qcow2 image, the future result copy, and a pending baseline by filesystem device; the current single-filesystem layout requires 44,946,082,816 bytes (41.86 GiB). Immediately before rsync, the runner replaces the result estimate with `du -sb` from the Guest and checks again. `guest-disk-plan.json`, `host-disk-budget.json`, and the initial/pre-rsync/completion logs preserve the decision without recording sensitive path strings in the JSON evidence.
 
+## Controlled Workload-Filtered Comparison
+
+This is a separate, deliberately controlled comparison track. It isolates one workload's reported event stream from unrelated Guest activity; that scope reduction is an experimental control, not a defect or a fallback for the system-global suite.
+
+The first bounded track uses `common_event_oracle` with four modes:
+
+| Mode | Meaning |
+| --- | --- |
+| `baseline` | Workload only; neither NoDrop nor Sysdig is active |
+| `nodrop-targeted` | NoDrop `--mode targeted --name <comm>` for the oracle executable's 15-character Linux task `comm` |
+| `sysdig-kmod-filtered` | Sysdig kernel-module driver, snaplen 80, and positional `proc.name=<comm>` output filter |
+| `sysdig-modern-bpf-filtered` | Sysdig modern-BPF driver with the same snaplen and output filter |
+
+Run the bounded track only through its dedicated entry points:
+
+```bash
+make sysdig-targeted-bench-smoke VM=nodrop-compare-68
+make sysdig-targeted-bench VM=nodrop-compare-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+```
+
+NoDrop admits only the declared workload `comm`. In Sysdig 0.41.4, `proc.name=<comm>` is evaluated in userspace before events are written to `.scap`; the driver still ingests global events. Therefore the report must keep Sysdig driver-event/drop counters separate from the filtered event oracle and must not claim kernel-side scope equivalence.
+
+Every mode uses the same VM, kernel, workload budget, warm-up, seed/order, snaplen, output filesystem, and ten measured repetitions. The runner records exact selectors/argv, workload and collector cgroup CPU/I/O, native capture bytes, oracle completeness, Sysdig driver events/drops, NoDrop loss counters, and cleanup/restoration evidence. A successful controlled series is a README-scoped measurement only: it is not an input to `results-publish` and does not close correction 109 or establish system-global behavior.
+
 ## Sysdig Comparison
 
 The primary comparison is system-global to system-global. It never substitutes targeted NoDrop capture when the global path fails.

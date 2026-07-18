@@ -46,6 +46,10 @@ SYSDIG_BENCH_ARTIFACT_DIR="${SYSDIG_BENCH_ARTIFACT_DIR:-${LAB_ROOT}/artifacts/no
 SYSDIG_BENCH_MIN_FREE_GB="${SYSDIG_BENCH_MIN_FREE_GB:-14}"
 SYSDIG_BENCH_SMOKE_MODES="${SYSDIG_BENCH_SMOKE_MODES:-}"
 SYSDIG_BENCH_SMOKE_WORKLOADS="${SYSDIG_BENCH_SMOKE_WORKLOADS:-}"
+CONTROLLED_TARGETED="${CONTROLLED_TARGETED:-0}"
+CONTROLLED_TARGETED_SMOKE="${CONTROLLED_TARGETED_SMOKE:-0}"
+CONTROLLED_TARGETED_MODES="${CONTROLLED_TARGETED_MODES:-baseline,nodrop-targeted,sysdig-kmod-filtered,sysdig-modern-bpf-filtered}"
+CONTROLLED_TARGETED_WORKLOADS="${CONTROLLED_TARGETED_WORKLOADS:-common_event_oracle}"
 SYSDIG_BENCH_RESULT_BUDGET_BYTES="${SYSDIG_BENCH_RESULT_BUDGET_BYTES:-9663676416}"
 SYSDIG_BENCH_VM_GROWTH_BUDGET_BYTES="${SYSDIG_BENCH_VM_GROWTH_BUDGET_BYTES:-15032385536}"
 SYSDIG_BENCH_RESERVE_BYTES="${SYSDIG_BENCH_RESERVE_BYTES:-5368709120}"
@@ -116,6 +120,8 @@ formal_benchmark=0
 formal_benchmark_suite=""
 benchmark_action=0
 benchmark_suite=""
+controlled_targeted_measurement=0
+performance_control=0
 deferred_noise_restore=0
 source_snapshot_sha256=""
 guest_source_snapshot_sha256=""
@@ -668,6 +674,75 @@ validate_sysdig_smoke_selection()
 	done
 }
 
+validate_controlled_targeted_selection()
+{
+	local action="${1}"
+	local enabled="${2}"
+	local smoke="${3}"
+	local modes="${4}"
+	local workloads="${5}"
+	local repeats="${6}"
+	local seed="${7}"
+	local expected_modes="baseline,nodrop-targeted,sysdig-kmod-filtered,sysdig-modern-bpf-filtered"
+	local expected_workloads="common_event_oracle"
+
+	case "${enabled}" in
+		0)
+			[[ "${smoke}" == "0" ]] || {
+				echo "CONTROLLED_TARGETED_SMOKE requires CONTROLLED_TARGETED=1" >&2
+				return 2
+			}
+			return 0
+			;;
+		1)
+			[[ "${action}" == "sysdig-bench-smoke" ]] || {
+				echo "controlled targeted benchmark requires the sysdig-bench-smoke VM action" >&2
+				return 2
+			}
+			[[ "${smoke}" == "0" || "${smoke}" == "1" ]] || {
+				echo "CONTROLLED_TARGETED_SMOKE must be 0 or 1" >&2
+				return 2
+			}
+			[[ "${modes}" == "${expected_modes}" ]] || {
+				echo "controlled targeted benchmark modes are fixed: ${expected_modes}" >&2
+				return 2
+			}
+			[[ "${workloads}" == "${expected_workloads}" ]] || {
+				echo "controlled targeted benchmark workload is fixed: ${expected_workloads}" >&2
+				return 2
+			}
+			[[ -z "${SYSDIG_BENCH_SMOKE_MODES}" && -z "${SYSDIG_BENCH_SMOKE_WORKLOADS}" ]] || {
+				echo "controlled targeted benchmark cannot use global Sysdig smoke selections" >&2
+				return 2
+			}
+			[[ "${repeats}" =~ ^[0-9]+$ ]] || {
+				echo "controlled targeted BENCH_REPEATS must be a non-negative integer" >&2
+				return 2
+			}
+			[[ "${seed}" =~ ^[0-9]+$ ]] || {
+				echo "controlled targeted BENCH_SEED must be a non-negative integer" >&2
+				return 2
+			}
+			if [[ "${smoke}" == "1" ]]; then
+				[[ "${repeats}" == "1" ]] || {
+					echo "controlled targeted smoke requires BENCH_REPEATS=1" >&2
+					return 2
+				}
+			else
+				((repeats >= 10)) || {
+					echo "controlled targeted benchmark requires BENCH_REPEATS>=10" >&2
+					return 2
+				}
+			fi
+			return 0
+			;;
+		*)
+			echo "CONTROLLED_TARGETED must be 0 or 1" >&2
+			return 2
+			;;
+	esac
+}
+
 case "${ACTION}" in
 	build|smoke|lua-smoke|falco-smoke|demo-runtime|demo-showcase|monitor-mt-smoke|watermark-smoke|raw-output-failure-smoke|armed-stop-smoke|xstate-smoke|sysdig-bench-provision|sysdig-bench-smoke|sysdig-bench-formal|lua-bench-smoke|lua-bench|lua-bench-noise-smoke)
 		;;
@@ -679,9 +754,14 @@ esac
 
 validate_sysdig_smoke_selection "${ACTION}" \
 	"${SYSDIG_BENCH_SMOKE_MODES}" "${SYSDIG_BENCH_SMOKE_WORKLOADS}" || exit $?
+validate_controlled_targeted_selection "${ACTION}" \
+	"${CONTROLLED_TARGETED}" "${CONTROLLED_TARGETED_SMOKE}" \
+	"${CONTROLLED_TARGETED_MODES}" "${CONTROLLED_TARGETED_WORKLOADS}" \
+	"${BENCH_REPEATS}" "${BENCH_SEED}" || exit $?
 
 if [[ "${ACTION}" == "lua-bench" ]]; then
 	formal_benchmark=1
+	performance_control=1
 	formal_benchmark_suite="lua-overhead"
 	benchmark_action=1
 	benchmark_suite="lua-overhead"
@@ -710,6 +790,7 @@ fi
 
 if [[ "${ACTION}" == "sysdig-bench-formal" ]]; then
 	formal_benchmark=1
+	performance_control=1
 	formal_benchmark_suite="sysdig-comparison"
 	benchmark_action=1
 	benchmark_suite="sysdig-comparison"
@@ -759,6 +840,33 @@ fi
 if [[ "${ACTION}" == "sysdig-bench-smoke" ]]; then
 	benchmark_action=1
 	benchmark_suite="sysdig-comparison"
+	if [[ "${CONTROLLED_TARGETED}" == "1" ]]; then
+		benchmark_suite="controlled-targeted"
+		if [[ "${CONTROLLED_TARGETED_SMOKE}" == "0" ]]; then
+			controlled_targeted_measurement=1
+			performance_control=1
+			[[ "${VM}" == "nodrop-compare-68" ]] || {
+				echo "controlled targeted measurement requires VM=nodrop-compare-68" >&2
+				exit 2
+			}
+			[[ "${VM_SNAPSHOT}" == "clean" ]] || {
+				echo "controlled targeted measurement requires VM_SNAPSHOT=clean" >&2
+				exit 2
+			}
+			[[ "${BENCH_GOVERNOR}" == "performance" ]] || {
+				echo "controlled targeted measurement requires BENCH_GOVERNOR=performance" >&2
+				exit 2
+			}
+			[[ "${KEEP_VM_ON_FAILURE}" == "0" ]] || {
+				echo "controlled targeted measurement cannot leave a failed VM running" >&2
+				exit 2
+			}
+			[[ "${SOURCE_DIRTY}" == "0" ]] || {
+				echo "controlled targeted measurement requires a clean source worktree" >&2
+				exit 2
+			}
+		fi
+	fi
 fi
 
 if [[ "${ACTION}" == "lua-bench-smoke" || \
@@ -891,7 +999,8 @@ PY
 	sysdig_artifacts_validated=1
 fi
 
-if [[ "${deferred_noise_restore}" == "1" ]]; then
+if [[ "${deferred_noise_restore}" == "1" ||
+      "${controlled_targeted_measurement}" == "1" ]]; then
 	deferred_vm_uuid_before="$(
 		run_virsh deferred-domain-uuid-before domuuid "${VM}" | tr -d '\r\n'
 	)"
@@ -917,6 +1026,13 @@ PY
 	deferred_snapshot_before_sha256="$(
 		sha256sum "${DEFERRED_SNAPSHOT_BEFORE_XML}" | awk '{print $1}'
 	)"
+fi
+
+if [[ "${controlled_targeted_measurement}" == "1" ]]; then
+	if ! require_no_other_active_vms preflight "${ACTIVE_VMS_PREFLIGHT}"; then
+		echo "controlled targeted measurement requires all other VMs stopped; evidence=${ACTIVE_VMS_PREFLIGHT}" >&2
+		exit 1
+	fi
 fi
 
 if [[ "${formal_benchmark}" == "1" ]]; then
@@ -1543,7 +1659,7 @@ cleanup()
 	cleanup_in_progress=1
 	block_cleanup_signals
 	stop_serial_console
-	if [[ "${formal_benchmark}" == "1" && -f "${HOST_CPU_SHIELD_BEFORE}" ]]; then
+	if [[ "${performance_control:-${formal_benchmark:-0}}" == "1" && -f "${HOST_CPU_SHIELD_BEFORE}" ]]; then
 		if capture_host_cpu_shield "${HOST_CPU_SHIELD_PRE_RESTORE}" && \
 		   verify_host_cpu_shield_pre_restore "${HOST_CPU_SHIELD_PRE_RESTORE}" \
 			"${HOST_CPU_SHIELD_PLAN}" "${HOST_CPU_SHIELD_BEFORE}" \
@@ -1557,7 +1673,7 @@ cleanup()
 			cleanup_rc=1
 		fi
 	fi
-	if [[ "${formal_benchmark}" == "1" && -f "${HOST_GOVERNORS_BEFORE}" ]]; then
+	if [[ "${performance_control:-${formal_benchmark:-0}}" == "1" && -f "${HOST_GOVERNORS_BEFORE}" ]]; then
 		if capture_host_governors "${HOST_GOVERNORS_PRE_RESTORE}" && \
 		   verify_host_governors "${HOST_GOVERNORS_PRE_RESTORE}" "${BENCH_GOVERNOR}" && \
 		   cmp -s "${HOST_GOVERNORS_ACTIVE}" "${HOST_GOVERNORS_PRE_RESTORE}"; then
@@ -1674,13 +1790,13 @@ cleanup()
 	        "${final_snapshot}" == "${VM_SNAPSHOT}" ]]; then
 		vm_reverted=1
 	fi
-	if [[ "${formal_benchmark}" == "1" ]]; then
+	if [[ "${performance_control:-${formal_benchmark:-0}}" == "1" ]]; then
 		if ! require_no_other_active_vms before-shield-restore \
 			"${ACTIVE_VMS_BEFORE_SHIELD_RESTORE}"; then
 			cleanup_rc=1
 		fi
 	fi
-	if [[ "${formal_benchmark}" == "1" &&
+	if [[ "${performance_control:-${formal_benchmark:-0}}" == "1" &&
 	      ( "${host_cpu_shield_changed}" == "1" || -f "${HOST_CPU_SHIELD_BEFORE}" ) ]]; then
 		if ! restore_host_cpu_shield; then
 			echo "Host CPU shield restoration failed" | tee -a "${LOG_DIR}/runner.log" >&2
@@ -1889,7 +2005,7 @@ on_exit()
 trap on_exit EXIT
 arm_signal_traps
 
-if [[ "${formal_benchmark}" == "1" ]]; then
+if [[ "${performance_control}" == "1" ]]; then
 	set_host_governor "${BENCH_GOVERNOR}"
 elif [[ "${benchmark_action}" == "1" ]]; then
 	capture_host_governors "${HOST_GOVERNORS_BEFORE}"
@@ -1903,7 +2019,7 @@ if [[ "${benchmark_action}" == "1" ]]; then
 		>"${LOG_DIR}/vm-emulatorpin.txt"
 	run_virsh config-domain-xml dumpxml "${VM}" \
 		>"${LOG_DIR}/vm-domain.xml"
-	if [[ "${formal_benchmark}" == "1" ]]; then
+	if [[ "${performance_control}" == "1" ]]; then
 		plan_host_cpu_shield "${LOG_DIR}/vm-domain.xml" "${HOST_CPU_SHIELD_PLAN}"
 		# Claim restoration ownership before the separately managed apply process
 		# can make its first systemd mutation.
@@ -1919,7 +2035,7 @@ if [[ "${benchmark_action}" == "1" ]]; then
 		"${LOG_DIR}/vm-emulatorpin.txt" "${LOG_DIR}/vm-domain.xml" \
 		"${VM}" "${VM_SNAPSHOT}" "${BENCH_GOVERNOR}" "${LAB_ROOT}" \
 		"${ROOT_DIR}" \
-		"${formal_benchmark}" "${HOST_CPU_SHIELD_PLAN}" \
+		"${performance_control}" "${HOST_CPU_SHIELD_PLAN}" \
 		"${HOST_CPU_SHIELD_BEFORE}" "${HOST_CPU_SHIELD_ACTIVE}" \
 		"${ACTIVE_VMS_PREFLIGHT}" "${deferred_vm_uuid_before}" \
 		"${deferred_snapshot_before_sha256}" "${benchmark_suite}" <<'PY'
@@ -1988,7 +2104,7 @@ for relative in (
     path = Path(root_dir) / relative
     runner_contract.update(relative.encode("utf-8"))
     runner_contract.update(path.read_bytes())
-if benchmark_suite == "sysdig-comparison":
+if benchmark_suite in ("sysdig-comparison", "controlled-targeted"):
     relative = "scripts/lab/provision-sysdig-bench.sh"
     path = Path(root_dir) / relative
     runner_contract.update(relative.encode("utf-8"))
@@ -2065,7 +2181,7 @@ else:
     }
 Path(out).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
-	if [[ "${formal_benchmark}" == "1" ]]; then
+	if [[ "${performance_control}" == "1" ]]; then
 		python3 "${ROOT_DIR}/scripts/lab/validate-benchmark-baseline.py" \
 			--environment "${HOST_ENVIRONMENT_JSON}" --expected-vm "${VM}" \
 			>"${LOG_DIR}/benchmark-host-validation.log"
@@ -2469,9 +2585,9 @@ fi
 if [[ -n "${guest_build_dependency_evidence}" ]]; then
 	build_dependency_env="NODROP_BPF_BUILD_DEPENDENCY_EVIDENCE='${guest_build_dependency_evidence}' "
 fi
-remote_command="cd '${REMOTE_DIR}' && sudo -E env PATH=\"\$PATH\" NODROP_BPF_GUEST_MARKER='${MARKER}' NODROP_BPF_RUN_ID='${RUN_ID}' NODROP_BPF_SOURCE_COMMIT='${SOURCE_COMMIT}' NODROP_BPF_SOURCE_DIRTY='${SOURCE_DIRTY}' NODROP_BPF_SOURCE_SNAPSHOT_SHA256='${source_snapshot_sha256}' NODROP_BPF_VM_NAME='${VM}' ${noise_restore_env}${egress_isolation_env}${build_dependency_env}BUILD_DIR=build-vm BUILD_TYPE='${BUILD_TYPE}' TARGET_UID='${TARGET_UID}' DURATION_SEC='${runtime_duration}' MONITOR_MT_ROUNDS='${MONITOR_MT_ROUNDS}' MONITOR_MT_WRITES='${MONITOR_MT_WRITES}' MONITOR_MT_TIMEOUT_SEC='${MONITOR_MT_TIMEOUT_SEC}' MONITOR_MT_READY_TIMEOUT_SEC='${MONITOR_MT_READY_TIMEOUT_SEC}' WATERMARK_TIMEOUT_SEC='${WATERMARK_TIMEOUT_SEC}' WATERMARK_READY_TIMEOUT_SEC='${WATERMARK_READY_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC}' ARMED_STOP_PROBE_CALLS='${ARMED_STOP_PROBE_CALLS}' ARMED_STOP_TIMEOUT_SEC='${ARMED_STOP_TIMEOUT_SEC}' ARMED_STOP_READY_TIMEOUT_SEC='${ARMED_STOP_READY_TIMEOUT_SEC}' DEMO_HOLD_SEC='${DEMO_HOLD_SEC}' ALLOW_MODULE_RELOAD='${ALLOW_MODULE_RELOAD}' FALCO_VERSION='${FALCO_VERSION}' SYSDIG_VERSION='${SYSDIG_VERSION}' SYSDIG_COMMIT='${SYSDIG_COMMIT}' SYSDIG_BENCH_SMOKE_MODES='${SYSDIG_BENCH_SMOKE_MODES}' SYSDIG_BENCH_SMOKE_WORKLOADS='${SYSDIG_BENCH_SMOKE_WORKLOADS}' SYSDIG_BENCH_ARTIFACT_DIR='${sysdig_artifact_bundle_guest}' BENCH_REPEATS='${BENCH_REPEATS}' BENCH_SEED='${BENCH_SEED}' BENCH_OUT='${remote_result}/bench' BENCH_SMOKE_OUT='${remote_result}/bench-smoke' BENCH_HOST_ENVIRONMENT='${guest_host_environment}' BENCH_ACCEPTED_BASELINE='${guest_baseline_input}' BENCH_WRITE_ACCEPTED_BASELINE='${guest_baseline_output}' make '${guest_target}'"
+remote_command="cd '${REMOTE_DIR}' && sudo -E env PATH=\"\$PATH\" NODROP_BPF_GUEST_MARKER='${MARKER}' NODROP_BPF_RUN_ID='${RUN_ID}' NODROP_BPF_SOURCE_COMMIT='${SOURCE_COMMIT}' NODROP_BPF_SOURCE_DIRTY='${SOURCE_DIRTY}' NODROP_BPF_SOURCE_SNAPSHOT_SHA256='${source_snapshot_sha256}' NODROP_BPF_VM_NAME='${VM}' ${noise_restore_env}${egress_isolation_env}${build_dependency_env}BUILD_DIR=build-vm BUILD_TYPE='${BUILD_TYPE}' TARGET_UID='${TARGET_UID}' DURATION_SEC='${runtime_duration}' MONITOR_MT_ROUNDS='${MONITOR_MT_ROUNDS}' MONITOR_MT_WRITES='${MONITOR_MT_WRITES}' MONITOR_MT_TIMEOUT_SEC='${MONITOR_MT_TIMEOUT_SEC}' MONITOR_MT_READY_TIMEOUT_SEC='${MONITOR_MT_READY_TIMEOUT_SEC}' WATERMARK_TIMEOUT_SEC='${WATERMARK_TIMEOUT_SEC}' WATERMARK_READY_TIMEOUT_SEC='${WATERMARK_READY_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC}' ARMED_STOP_PROBE_CALLS='${ARMED_STOP_PROBE_CALLS}' ARMED_STOP_TIMEOUT_SEC='${ARMED_STOP_TIMEOUT_SEC}' ARMED_STOP_READY_TIMEOUT_SEC='${ARMED_STOP_READY_TIMEOUT_SEC}' DEMO_HOLD_SEC='${DEMO_HOLD_SEC}' ALLOW_MODULE_RELOAD='${ALLOW_MODULE_RELOAD}' FALCO_VERSION='${FALCO_VERSION}' SYSDIG_VERSION='${SYSDIG_VERSION}' SYSDIG_COMMIT='${SYSDIG_COMMIT}' SYSDIG_BENCH_SMOKE_MODES='${SYSDIG_BENCH_SMOKE_MODES}' SYSDIG_BENCH_SMOKE_WORKLOADS='${SYSDIG_BENCH_SMOKE_WORKLOADS}' CONTROLLED_TARGETED='${CONTROLLED_TARGETED}' CONTROLLED_TARGETED_SMOKE='${CONTROLLED_TARGETED_SMOKE}' CONTROLLED_TARGETED_MODES='${CONTROLLED_TARGETED_MODES}' CONTROLLED_TARGETED_WORKLOADS='${CONTROLLED_TARGETED_WORKLOADS}' SYSDIG_BENCH_ARTIFACT_DIR='${sysdig_artifact_bundle_guest}' BENCH_REPEATS='${BENCH_REPEATS}' BENCH_SEED='${BENCH_SEED}' BENCH_OUT='${remote_result}/bench' BENCH_SMOKE_OUT='${remote_result}/bench-smoke' BENCH_HOST_ENVIRONMENT='${guest_host_environment}' BENCH_ACCEPTED_BASELINE='${guest_baseline_input}' BENCH_WRITE_ACCEPTED_BASELINE='${guest_baseline_output}' make '${guest_target}'"
 if [[ -n "${guest_proxy_url}" ]]; then
-		remote_command="cd '${REMOTE_DIR}' && sudo -E env PATH=\"\$PATH\" HTTP_PROXY='${guest_proxy_url}' HTTPS_PROXY='${guest_proxy_url}' http_proxy='${guest_proxy_url}' https_proxy='${guest_proxy_url}' NO_PROXY='127.0.0.1,localhost' no_proxy='127.0.0.1,localhost' NODROP_BPF_GUEST_MARKER='${MARKER}' NODROP_BPF_RUN_ID='${RUN_ID}' NODROP_BPF_SOURCE_COMMIT='${SOURCE_COMMIT}' NODROP_BPF_SOURCE_DIRTY='${SOURCE_DIRTY}' NODROP_BPF_SOURCE_SNAPSHOT_SHA256='${source_snapshot_sha256}' NODROP_BPF_VM_NAME='${VM}' ${noise_restore_env}${egress_isolation_env}${build_dependency_env}BUILD_DIR=build-vm BUILD_TYPE='${BUILD_TYPE}' TARGET_UID='${TARGET_UID}' DURATION_SEC='${runtime_duration}' MONITOR_MT_ROUNDS='${MONITOR_MT_ROUNDS}' MONITOR_MT_WRITES='${MONITOR_MT_WRITES}' MONITOR_MT_TIMEOUT_SEC='${MONITOR_MT_TIMEOUT_SEC}' MONITOR_MT_READY_TIMEOUT_SEC='${MONITOR_MT_READY_TIMEOUT_SEC}' WATERMARK_TIMEOUT_SEC='${WATERMARK_TIMEOUT_SEC}' WATERMARK_READY_TIMEOUT_SEC='${WATERMARK_READY_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC}' ARMED_STOP_PROBE_CALLS='${ARMED_STOP_PROBE_CALLS}' ARMED_STOP_TIMEOUT_SEC='${ARMED_STOP_TIMEOUT_SEC}' ARMED_STOP_READY_TIMEOUT_SEC='${ARMED_STOP_READY_TIMEOUT_SEC}' DEMO_HOLD_SEC='${DEMO_HOLD_SEC}' ALLOW_MODULE_RELOAD='${ALLOW_MODULE_RELOAD}' FALCO_VERSION='${FALCO_VERSION}' SYSDIG_VERSION='${SYSDIG_VERSION}' SYSDIG_COMMIT='${SYSDIG_COMMIT}' SYSDIG_BENCH_SMOKE_MODES='${SYSDIG_BENCH_SMOKE_MODES}' SYSDIG_BENCH_SMOKE_WORKLOADS='${SYSDIG_BENCH_SMOKE_WORKLOADS}' SYSDIG_BENCH_ARTIFACT_DIR='${sysdig_artifact_bundle_guest}' BENCH_REPEATS='${BENCH_REPEATS}' BENCH_SEED='${BENCH_SEED}' BENCH_OUT='${remote_result}/bench' BENCH_SMOKE_OUT='${remote_result}/bench-smoke' BENCH_HOST_ENVIRONMENT='${guest_host_environment}' BENCH_ACCEPTED_BASELINE='${guest_baseline_input}' BENCH_WRITE_ACCEPTED_BASELINE='${guest_baseline_output}' make '${guest_target}'"
+		remote_command="cd '${REMOTE_DIR}' && sudo -E env PATH=\"\$PATH\" HTTP_PROXY='${guest_proxy_url}' HTTPS_PROXY='${guest_proxy_url}' http_proxy='${guest_proxy_url}' https_proxy='${guest_proxy_url}' NO_PROXY='127.0.0.1,localhost' no_proxy='127.0.0.1,localhost' NODROP_BPF_GUEST_MARKER='${MARKER}' NODROP_BPF_RUN_ID='${RUN_ID}' NODROP_BPF_SOURCE_COMMIT='${SOURCE_COMMIT}' NODROP_BPF_SOURCE_DIRTY='${SOURCE_DIRTY}' NODROP_BPF_SOURCE_SNAPSHOT_SHA256='${source_snapshot_sha256}' NODROP_BPF_VM_NAME='${VM}' ${noise_restore_env}${egress_isolation_env}${build_dependency_env}BUILD_DIR=build-vm BUILD_TYPE='${BUILD_TYPE}' TARGET_UID='${TARGET_UID}' DURATION_SEC='${runtime_duration}' MONITOR_MT_ROUNDS='${MONITOR_MT_ROUNDS}' MONITOR_MT_WRITES='${MONITOR_MT_WRITES}' MONITOR_MT_TIMEOUT_SEC='${MONITOR_MT_TIMEOUT_SEC}' MONITOR_MT_READY_TIMEOUT_SEC='${MONITOR_MT_READY_TIMEOUT_SEC}' WATERMARK_TIMEOUT_SEC='${WATERMARK_TIMEOUT_SEC}' WATERMARK_READY_TIMEOUT_SEC='${WATERMARK_READY_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_TIMEOUT_SEC}' RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC='${RAW_OUTPUT_FAILURE_READY_TIMEOUT_SEC}' ARMED_STOP_PROBE_CALLS='${ARMED_STOP_PROBE_CALLS}' ARMED_STOP_TIMEOUT_SEC='${ARMED_STOP_TIMEOUT_SEC}' ARMED_STOP_READY_TIMEOUT_SEC='${ARMED_STOP_READY_TIMEOUT_SEC}' DEMO_HOLD_SEC='${DEMO_HOLD_SEC}' ALLOW_MODULE_RELOAD='${ALLOW_MODULE_RELOAD}' FALCO_VERSION='${FALCO_VERSION}' SYSDIG_VERSION='${SYSDIG_VERSION}' SYSDIG_COMMIT='${SYSDIG_COMMIT}' SYSDIG_BENCH_SMOKE_MODES='${SYSDIG_BENCH_SMOKE_MODES}' SYSDIG_BENCH_SMOKE_WORKLOADS='${SYSDIG_BENCH_SMOKE_WORKLOADS}' CONTROLLED_TARGETED='${CONTROLLED_TARGETED}' CONTROLLED_TARGETED_SMOKE='${CONTROLLED_TARGETED_SMOKE}' CONTROLLED_TARGETED_MODES='${CONTROLLED_TARGETED_MODES}' CONTROLLED_TARGETED_WORKLOADS='${CONTROLLED_TARGETED_WORKLOADS}' SYSDIG_BENCH_ARTIFACT_DIR='${sysdig_artifact_bundle_guest}' BENCH_REPEATS='${BENCH_REPEATS}' BENCH_SEED='${BENCH_SEED}' BENCH_OUT='${remote_result}/bench' BENCH_SMOKE_OUT='${remote_result}/bench-smoke' BENCH_HOST_ENVIRONMENT='${guest_host_environment}' BENCH_ACCEPTED_BASELINE='${guest_baseline_input}' BENCH_WRITE_ACCEPTED_BASELINE='${guest_baseline_output}' make '${guest_target}'"
 fi
 
 if [[ "${ACTION}" == "demo-showcase" ]]; then
@@ -2499,7 +2615,7 @@ for kind in prog map link; do
 	jq -e 'type == "array"' "${LOG_DIR}/bpf-${kind}-before.json" >/dev/null
 done
 
-if [[ "${formal_benchmark}" == "1" ]]; then
+if [[ "${performance_control}" == "1" ]]; then
 	require_no_other_active_vms before-workload "${ACTIVE_VMS_BEFORE_WORKLOAD}"
 fi
 set +e
@@ -2507,7 +2623,7 @@ run_bounded_ssh_run guest-action "${VM_TIMEOUT}" "${remote_command}" \
 	>"${LOG_DIR}/test.log" 2>&1
 run_rc=$?
 set -e
-if [[ "${formal_benchmark}" == "1" ]] && \
+if [[ "${performance_control}" == "1" ]] && \
    ! require_no_other_active_vms after-workload "${ACTIVE_VMS_AFTER_WORKLOAD}"; then
 	[[ "${run_rc}" -ne 0 ]] || run_rc=79
 fi
@@ -2642,7 +2758,9 @@ if [[ "${result_copy_allowed}" == "1" ]]; then
 	else
 		printf 'guest_result_rsync=failed rc=%s\n' "${result_copy_rc}" | \
 			tee -a "${LOG_DIR}/runner.log" >&2
-		if [[ "${formal_benchmark}" == "1" && "${run_rc}" -eq 0 ]]; then
+		if [[ ( "${formal_benchmark}" == "1" ||
+		        "${controlled_targeted_measurement}" == "1" ) &&
+		      "${run_rc}" -eq 0 ]]; then
 			run_rc=74
 		fi
 	fi
@@ -2653,6 +2771,27 @@ else
 fi
 if [[ "${guest_disk_size_query_failed}" == "1" && "${run_rc}" -eq 0 ]]; then
 	run_rc=73
+fi
+
+if [[ "${run_rc}" -eq 0 && "${CONTROLLED_TARGETED}" == "1" ]]; then
+	controlled_validation_args=(
+		validate-result
+		--out-dir "${LOG_DIR}/guest-results/bench"
+		--repeats "${BENCH_REPEATS}"
+	)
+	if [[ "${CONTROLLED_TARGETED_SMOKE}" == "1" ]]; then
+		controlled_validation_args+=(--smoke)
+	fi
+	if python3 "${ROOT_DIR}/scripts/tests/controlled_targeted_comparison.py" \
+		"${controlled_validation_args[@]}" \
+		>"${LOG_DIR}/controlled-targeted-result-validation.log" 2>&1; then
+		guest_results_collected=1
+		echo "controlled_targeted_result_validation=ok" >>"${LOG_DIR}/runner.log"
+	else
+		echo "controlled targeted result validation failed" | \
+			tee -a "${LOG_DIR}/runner.log" >&2
+		run_rc=75
+	fi
 fi
 
 if [[ "${run_rc}" -eq 0 && "${ACTION}" == "sysdig-bench-provision" ]]; then
@@ -2813,6 +2952,17 @@ fi
 # on_exit invokes the same idempotent function for interruption/error paths.
 if ! cleanup; then
 	[[ "${run_rc}" -ne 0 ]] || run_rc=70
+fi
+
+if [[ "${run_rc}" -eq 0 && "${controlled_targeted_measurement}" == "1" ]]; then
+	if [[ "$(git -C "${ROOT_DIR}" rev-parse HEAD)" != "${SOURCE_COMMIT}" ||
+	      -n "$(git -C "${ROOT_DIR}" status --porcelain --untracked-files=normal)" ]]; then
+		echo "controlled targeted source tree changed during the measurement" | \
+			tee -a "${LOG_DIR}/runner.log" >&2
+		run_rc=82
+	else
+		echo "controlled_targeted_source_final=verified" >>"${LOG_DIR}/runner.log"
+	fi
 fi
 
 if [[ "${ACTION}" == "lua-bench-noise-smoke" && "${run_rc}" -eq 0 ]]; then

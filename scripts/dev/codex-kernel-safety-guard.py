@@ -35,6 +35,10 @@ COMPLETE_SMOKE_TARGETS = {
     "guest-sysdig-bench-smoke",
     "sysdig-bench-smoke",
 }
+CONTROLLED_TARGETED_TARGETS = {
+    "sysdig-targeted-bench-smoke",
+    "sysdig-targeted-bench",
+}
 SYSDIG_MODES = {
     "baseline",
     "nodrop-global",
@@ -48,6 +52,16 @@ SYSDIG_WORKLOADS = {
     "redis_get_300k",
     "redis_set_300k",
 }
+CONTROLLED_TARGETED_MODES = {
+    "baseline",
+    "nodrop-targeted",
+    "sysdig-kmod-filtered",
+    "sysdig-modern-bpf-filtered",
+}
+CONTROLLED_TARGETED_MODE_CSV = (
+    "baseline,nodrop-targeted,sysdig-kmod-filtered,sysdig-modern-bpf-filtered"
+)
+CONTROLLED_TARGETED_WORKLOAD_CSV = "common_event_oracle"
 PLACEHOLDERS = {
     "",
     "none",
@@ -233,6 +247,90 @@ def focused_smoke(all_tokens: list[str]) -> bool:
     )
 
 
+def controlled_targeted_assignments(
+    all_tokens: list[str], target: str
+) -> tuple[bool, str | None]:
+    """Validate the explicit controlled-targeted Make contract.
+
+    The Make target hard-codes the suite, selector, and workload.  User
+    overrides are accepted only for the seed and (for the repeated target)
+    the repetition count; accepting a global Sysdig selector here would make
+    it possible to silently fall back to the system-global suite.
+    """
+
+    def one(key: str) -> str | None:
+        values = assignment_values(all_tokens, key)
+        if len(values) > 1:
+            raise GuardError(f"duplicate controlled targeted assignment: {key}")
+        return values[0] if values else None
+
+    controlled = one("CONTROLLED_TARGETED")
+    if controlled not in (None, "1"):
+        return False, "CONTROLLED_TARGETED must remain 1 for the explicit target"
+    smoke = one("CONTROLLED_TARGETED_SMOKE")
+    expected_smoke = "1" if target.endswith("-smoke") else "0"
+    if smoke not in (None, expected_smoke):
+        return False, f"{target} fixes CONTROLLED_TARGETED_SMOKE={expected_smoke}"
+    modes = one("CONTROLLED_TARGETED_MODES")
+    if modes not in (None, CONTROLLED_TARGETED_MODE_CSV):
+        return False, "controlled targeted modes are fixed"
+    workloads = one("CONTROLLED_TARGETED_WORKLOADS")
+    if workloads not in (None, CONTROLLED_TARGETED_WORKLOAD_CSV):
+        return False, "controlled targeted workload is fixed"
+    if one("SYSDIG_BENCH_SMOKE_MODES") not in (None, "") or one(
+        "SYSDIG_BENCH_SMOKE_WORKLOADS"
+    ) not in (None, ""):
+        return False, "controlled targeted target cannot take global Sysdig selections"
+    vm = one("VM")
+    if vm not in (None, "nodrop-compare-68"):
+        return False, "controlled targeted benchmark requires VM=nodrop-compare-68"
+    seed = one("BENCH_SEED")
+    if seed is not None and not re.fullmatch(r"[0-9]+", seed):
+        return False, "BENCH_SEED must be a non-negative integer"
+    repeats = one("BENCH_REPEATS")
+    if repeats is not None and not re.fullmatch(r"[0-9]+", repeats):
+        return False, "BENCH_REPEATS must be a non-negative integer"
+    if repeats is not None:
+        if target.endswith("-smoke") and repeats != "1":
+            return False, "controlled targeted smoke requires BENCH_REPEATS=1"
+        if target == "sysdig-targeted-bench" and int(repeats) < 10:
+            return False, "controlled targeted benchmark requires BENCH_REPEATS>=10"
+    return True, None
+
+
+def controlled_targeted_actions(
+    all_tokens: list[str], argv: list[str]
+) -> list[tuple[str, str]]:
+    executable = Path(argv[0]).name
+    if executable in {"gmake", "make"}:
+        targets = {
+            token
+            for token in argv[1:]
+            if not is_assignment(token) and not token.startswith("-")
+        }
+        selected = targets.intersection(CONTROLLED_TARGETED_TARGETS)
+        if selected:
+            if len(selected) != 1:
+                raise GuardError("select exactly one controlled targeted benchmark target")
+            target = next(iter(selected))
+            valid, reason = controlled_targeted_assignments(all_tokens, target)
+            if not valid:
+                raise GuardError(reason or "invalid controlled targeted benchmark selection")
+            return [("controlled", "controlled-targeted")]
+        implicit_values = assignment_values(all_tokens, "CONTROLLED_TARGETED")
+        if any(value != "0" for value in implicit_values):
+            raise GuardError(
+                "CONTROLLED_TARGETED=1 is valid only with an explicit controlled targeted Make target"
+            )
+    elif executable == "run-vm.sh":
+        controlled_values = assignment_values(all_tokens, "CONTROLLED_TARGETED")
+        if any(value != "0" for value in controlled_values):
+            raise GuardError(
+                "controlled targeted runs must use an explicit sysdig-targeted-bench Make target"
+            )
+    return []
+
+
 def make_actions(all_tokens: list[str], argv: list[str]) -> list[tuple[str, str]]:
     if Path(argv[0]).name not in {"gmake", "make"}:
         return []
@@ -269,7 +367,9 @@ def runner_actions(all_tokens: list[str], argv: list[str]) -> list[tuple[str, st
 
 
 def benchmark_actions(all_tokens: list[str], argv: list[str]) -> list[tuple[str, str]]:
-    return make_actions(all_tokens, argv) + runner_actions(all_tokens, argv)
+    return controlled_targeted_actions(all_tokens, argv) + make_actions(
+        all_tokens, argv
+    ) + runner_actions(all_tokens, argv)
 
 
 def run_git_result(*args: str) -> subprocess.CompletedProcess[str]:
@@ -495,20 +595,20 @@ def main() -> None:
     payload = json.load(sys.stdin)
     command = command_text(payload)
     actions: list[tuple[str, str]] = []
-    for all_tokens, argv in invocations(command):
-        dangerous = direct_host_action(argv)
-        if dangerous:
-            block(
-                "Blocked physical-host kernel action "
-                f"({dangerous}). Use a repository VM-backed Make target so the "
-                "operation runs in a disposable Guest."
-            )
-        actions.extend(benchmark_actions(all_tokens, argv))
-
-    if not actions:
-        return
-
     try:
+        for all_tokens, argv in invocations(command):
+            dangerous = direct_host_action(argv)
+            if dangerous:
+                block(
+                    "Blocked physical-host kernel action "
+                    f"({dangerous}). Use a repository VM-backed Make target so the "
+                    "operation runs in a disposable Guest."
+                )
+            actions.extend(benchmark_actions(all_tokens, argv))
+
+        if not actions:
+            return
+
         relative, metadata = active_record()
         keys: list[str] = []
         for action, key in actions:
@@ -529,8 +629,10 @@ def main() -> None:
                         f"{reason}. Record source-bound focused and complete-smoke "
                         "evidence, then open a clean formal transition."
                     )
-            keys.append(key)
-        consume_authorizations(metadata["record_id"], keys)
+            if action != "controlled":
+                keys.append(key)
+        if keys:
+            consume_authorizations(metadata["record_id"], keys)
     except GuardError as exc:
         block(f"Blocked benchmark phase transition: {exc}")
 

@@ -343,6 +343,61 @@ class CodexHookGuardTests(unittest.TestCase):
             "SYSDIG_BENCH_SMOKE_WORKLOADS=redis_get_300k"
         )
 
+    def test_explicit_controlled_targeted_targets_are_allowed_without_global_gate(
+        self,
+    ) -> None:
+        self.assert_allowed("make sysdig-targeted-bench-smoke")
+        self.assert_allowed("make sysdig-targeted-bench-smoke BENCH_REPEATS=1")
+        self.assert_allowed(
+            "make sysdig-targeted-bench VM=nodrop-compare-68 "
+            "BENCH_REPEATS=12 BENCH_SEED=42"
+        )
+
+    def test_controlled_targeted_target_rejects_scope_overrides(self) -> None:
+        commands = (
+            (
+                "make sysdig-targeted-bench CONTROLLED_TARGETED=0",
+                "CONTROLLED_TARGETED must remain 1",
+            ),
+            (
+                "make sysdig-targeted-bench BENCH_REPEATS=9",
+                "BENCH_REPEATS>=10",
+            ),
+            (
+                "make sysdig-targeted-bench-smoke BENCH_REPEATS=2",
+                "smoke requires BENCH_REPEATS=1",
+            ),
+            (
+                "make sysdig-targeted-bench "
+                "CONTROLLED_TARGETED_MODES=baseline",
+                "modes are fixed",
+            ),
+            (
+                "make sysdig-targeted-bench "
+                "CONTROLLED_TARGETED_WORKLOADS=io_pwrite_6s",
+                "workload is fixed",
+            ),
+            (
+                "make sysdig-targeted-bench-smoke "
+                "SYSDIG_BENCH_SMOKE_MODES=nodrop-global "
+                "SYSDIG_BENCH_SMOKE_WORKLOADS=common_event_oracle",
+                "cannot take global Sysdig selections",
+            ),
+        )
+        for command, message in commands:
+            with self.subTest(command=command):
+                self.assert_blocked(command, message)
+
+    def test_controlled_targeted_flag_cannot_relabel_a_global_or_direct_action(
+        self,
+    ) -> None:
+        for command in (
+            "make sysdig-bench-smoke CONTROLLED_TARGETED=1",
+            "CONTROLLED_TARGETED=1 scripts/lab/run-vm.sh sysdig-bench-smoke",
+        ):
+            with self.subTest(command=command):
+                self.assert_blocked(command, "explicit")
+
     def test_partial_multi_or_expanded_selector_does_not_bypass_gate(self) -> None:
         commands = (
             "make sysdig-bench-smoke VM=nodrop-compare-68 "

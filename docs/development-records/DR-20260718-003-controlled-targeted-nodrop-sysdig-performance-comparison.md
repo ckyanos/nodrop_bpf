@@ -1,0 +1,137 @@
+---
+record_id: DR-20260718-003-controlled-targeted-nodrop-sysdig-performance-comparison
+title: Controlled targeted NoDrop Sysdig performance comparison
+status: in_progress
+type: benchmark
+created_at: 2026-07-18T10:59:14Z
+updated_at: 2026-07-18T10:59:14Z
+branch: observability
+base_commit: cdb9b48e35d9289f41d08f5fc20f4ae82bd5e318
+completion_commit: pending
+risk_level: high
+runtime_validation: pending
+benchmark_phase: focused
+benchmark_failure_gate: clear
+benchmark_blocker: none
+benchmark_focused_evidence: pending
+benchmark_focused_commit: pending
+benchmark_complete_smoke_evidence: pending
+benchmark_complete_smoke_commit: pending
+benchmark_candidate_commit: pending
+---
+
+# Goal and success criteria
+
+Produce a reproducible controlled-targeted NoDrop-versus-Sysdig performance comparison and publish its bounded result in the English and Simplified Chinese README Performance sections.
+
+Success requires:
+
+1. Compare `baseline`, NoDrop targeted capture, Sysdig kmod with an equivalent workload-output filter, and Sysdig modern-BPF with the same filter on `nodrop-compare-68`.
+2. Use one predeclared `common_event_oracle` workload, the same reported workload/process identity, snaplen 80, output filesystem, VM resources, warm-up, ten measured repetitions, seeded balanced ordering, and zero silent row replacement.
+3. Prove the NoDrop path does not invoke the system-global correction-109 stop/poll/bpftool-JSON path; require zero NoDrop loss/skip/filter/attach/invariant categories and exact final conservation.
+4. Require every selected row to complete, every capture to parse, cleanup/restoration to pass, and the throughput block for every mode to remain within the declared 5% CV gate before placing numeric conclusions in README.
+5. Label the result as a controlled workload-filtered comparison that isolates unrelated activity from the reported event stream. State that stock Sysdig 0.41.4 applies `proc.name` in userspace while its driver still ingests global events; do not claim kernel-side scope equivalence, system-global NoDrop safety, or correction-109 closure.
+6. Preserve raw captures and large logs outside Git; commit only the minimal runner/tests/workflow wording, bilingual README result, and this record after Host/Guest safety is restored.
+
+# Scope and invariants
+
+- In scope: the smallest reproducible controlled-targeted comparison runner and focused tests; the benchmark entrypoint/VM wiring needed to execute it; benchmark guidance needed to distinguish this track from the existing global suite; bilingual root README Performance tables; this record.
+- Explicitly excluded: correction 109 diagnosis or reproduction, `nodrop-global`, whole-system collection, Redis/Nginx/application matrices, the complete 40-row smoke, the 220-case global formal matrix, broad result publication machinery, ABI/event/schema/kernel-path changes, and physical-Host runtime.
+- Preserve the existing global Sysdig suite and its global-to-global contract unchanged. The controlled-targeted track is a separate experiment, not a fallback result relabeled as global.
+- Preserve the `eBPF -> typed kfunc -> nodrop_bpf.ko per-thread buffer -> same-thread monitor` path, per-thread ownership, exit flushing, and lossless acceptance contract.
+- The Sysdig filter and NoDrop selector must name the same workload identity. NoDrop admits only that `comm`; Sysdig writes only matching events after its userspace filter, while driver-global events/drops remain separate diagnostics and must not be normalized against NoDrop target counters.
+- Compare workload and collector CPU together. Treat `.buf` and `.scap` sizes as native I/O cost only, not cross-format encoding efficiency.
+- Never load a project or Sysdig module or attach BPF on the physical Host. All runtime actions must use repository-owned VM targets and restore the disposable Guest to its `clean` snapshot.
+
+# Baseline and environment
+
+| Item | Value |
+| --- | --- |
+| Branch | `observability` tracking `origin/observability` |
+| Base commit | `cdb9b48e35d9289f41d08f5fc20f4ae82bd5e318` |
+| Initial worktree | Clean at the base commit; only this new development record was untracked after `make dev-start`. Deferred correction-109 diagnostics remain isolated in `stash@{0}` and will not be applied. |
+| Host environment | Ubuntu 24.04.4 LTS, Linux `6.8.0-110-generic`, x86-64; Intel Core i5-12400F, 12 logical CPUs; 98 GiB free on the lab filesystem. |
+| Toolchain | GCC 13.3.0; Clang 18.1.3; CMake 3.28.3; Python 3.12.3; Git 2.43.0; GNU Make 4.3 |
+| Initial Host module/BPF/taint | Repository Host safety check passed: no active NoDrop/Sysdig/scap kernel runtime; Host taint `0`. |
+| Initial collector/monitor | No project or Sysdig collector/monitor runtime active according to the Host safety gate. |
+| Initial VM/Guest/taint | `kmod-noble-68`, `nodrop-perf-68`, and `nodrop-compare-68` all `shut off`; `nodrop-compare-68` has the `clean` snapshot. Guest kernel/taint will be recorded by the VM runner. |
+
+# Plan and key decisions
+
+1. Audit the existing Lua targeted runner, Sysdig comparison runner, VM wiring, validators, provision bundle, and README publisher without executing a VM; select the smallest path that keeps both capture scopes identical and bypasses correction 109.
+2. Implement a separate `controlled-targeted` comparison contract rather than weakening or relabeling the existing system-global suite. Predeclare `common_event_oracle` and four modes: `baseline`, `nodrop-targeted`, `sysdig-kmod-filtered`, and `sysdig-modern-bpf-filtered`.
+3. Add focused unit/static tests proving exact NoDrop `--mode targeted --name <comm>` selection, exact Sysdig `proc.name=<comm>` output filtering, snaplen/output parity, the documented Sysdig driver-global boundary, absence of the global stop-pending resolver, balanced ordering, conclusive gates, and README-safe summaries.
+4. Run proportional deterministic/build validation, then exactly one focused smoke mode/workload at a time. Stop immediately on a native crash, kernel/verifier warning, parse/conservation/cleanup/restoration failure, or unexpected invariant; do not retry over a failure.
+5. Only after focused evidence passes, freeze the source and run one bounded formal controlled matrix on `nodrop-compare-68`: one warm-up and ten measured repetitions for each of the four modes, with a fixed seed and no retries.
+6. Audit every row and final state. Insert numeric results into both README files only if all declared acceptance gates pass; otherwise keep the README placeholder and report the exact blocker.
+7. Run only the final checks appropriate to changed runner/docs/workflow files, heartbeat, finalization, and a trailer-bearing commit. Do not run the unrelated Lua formal suite or global Sysdig matrix.
+
+# Chronological development log
+
+| Time (UTC) | Action | Result |
+| --- | --- | --- |
+| 2026-07-18 10:59 | Inspected the branch/worktree and ran `make dev-check` before repository changes. | Worktree was clean at `cdb9b48`; the check failed as designed because no active development record existed. |
+| 2026-07-18 10:59 | Ran `make dev-start TITLE="Controlled targeted NoDrop Sysdig performance comparison" TYPE=benchmark RISK=high`, followed by `make dev-check`. | Created this record; active-record validation passed with status `in_progress`. |
+| 2026-07-18 11:00 | Loaded the development and benchmark Skills, read the benchmark guidance, and captured the Host/toolchain/disk/module/VM baseline. | Host safety passed with taint `0`; 98 GiB is free; all lab VMs are shut off and `nodrop-compare-68` retains `clean`; correction-109 stash remains untouched. |
+| 2026-07-18 11:01 | Began read-only runner/design/publication audits, including three bounded parallel reviews. | Existing Sysdig suite is explicitly global-only and its NoDrop stop path includes the correction-109 boundary; a separate controlled-targeted contract is required unless the audit finds an already isolated reusable path. No VM or runtime command has run. |
+| 2026-07-18 11:05 | Completed the three independent read-only audits and locked the minimal experiment. | Use one fixed `common_event_oracle` workload, four workload-filtered modes, one warm-up plus ten measurements, and a dedicated runner with no bpftool/global armed-map path. The pinned Sysdig provision-v2 bundle and `nodrop-compare-68` clean snapshot are reusable, but all numeric rows must be freshly paired. Sysdig `proc.name` is a userspace output filter, so driver events/drops remain global diagnostics and the README must disclose that asymmetry. |
+| 2026-07-18 11:10 | Updated the benchmark Skill and paired developer guide for the separately authorized controlled-targeted track. | The existing system-global matrix remains mandatory for global claims; the new guidance fixes the controlled modes/entrypoints, forbids the global stop/bpftool resolver, discloses Sysdig userspace filtering and driver-global ingestion, and keeps controlled evidence outside `results-publish`. Runner and VM wiring implementation is proceeding in two path-owned parallel slices. |
+| 2026-07-18 11:12 | Ran the Skill Creator validator and focused bilingual/link checks. | `nodrop-benchmark` Skill is valid; bilingual documentation structure and Markdown links pass. No VM or runtime action occurred. |
+| 2026-07-18 12:05 | Audited the first runner implementation against the existing Sysdig/Lua lifecycle before Guest execution. | Found and corrected output-root mismatch, weak NoDrop receipt/final-stat checks, missing Sysdig exit/EOF failure gate, missing throughput validation, non-enforced CV conclusion, non-fail-fast cleanup, missing cgroup-root cleanup, and modular-test import path. Added a lightweight copied-result validator and recorded provenance/provision hashes. No VM, module, or physical-Host runtime action occurred. |
+| 2026-07-18 12:20 | Tightened the Host wrapper for the non-smoke controlled measurement. | It now requires a clean source/clean snapshot, performance governor and CPU-control lifecycle, stopped peer VMs, source-tree final check, result-rsync failure closure, and controlled-result validation, while remaining outside the system-global attestation/publisher path. |
+| 2026-07-18 12:34 | Focused unit batch exposed a regression in an existing cleanup fixture after adding `performance_control` gates. | The extracted cleanup function is tested in isolation without the new global variable, so `set -u` treated the unset variable as a fatal error. | Use a defaulted expansion (`${performance_control:-0}`) inside the reusable cleanup function and rerun the same focused test. | `test_cleanup_continues_after_virsh_timeout_fixture` first failed with rc=127; the fix is local to the Host wrapper and no runtime action occurred. | test; promoted into the existing cleanup fixture boundary. |
+| 2026-07-18 12:40 | Re-ran the focused validation batch after the cleanup-fixture fix. | All 109 controlled-runner, VM-wiring, and Hook tests passed; Python and Shell syntax checks passed. | Proceed to one VM-backed controlled smoke. | Test output above; no module/BPF/Guest runtime action occurred. | none-with-reason; no unresolved focused validation failure. |
+| 2026-07-18 12:48 | Ran `make check` and `make agent-check` at the pre-Guest acceptance boundary. | Both passed, including deterministic table/filler, documentation/link, ABI, record/history, Hook, and Agent workflow checks. | Freeze the implementation candidate before the VM smoke. | Command output above; physical Host safety remains unchanged and no Guest runtime action occurred. | none-with-reason; no unresolved static gate. |
+
+# Change summary
+
+Implementation is complete pending focused validation and Guest evidence. The change is a separate controlled-targeted comparison path and bilingual README evidence; the existing global suite, kernel/runtime ABI, event schema, generated files, and correction-109 checkpoint remain unchanged.
+
+# Validation matrix
+
+| Command | Result | Evidence and artifact path |
+| --- | --- | --- |
+| `make dev-check` | pass | Active record validated before implementation. |
+| `./scripts/lab/host-safety-check.sh` | pass | No physical-Host NoDrop/Sysdig/scap kernel runtime; Host taint `0`. |
+| `python3 /root/.codex/skills/.system/skill-creator/scripts/quick_validate.py .agents/skills/nodrop-benchmark` | pass | Skill frontmatter and structure are valid. |
+| `python3 scripts/dev/check_documentation_structure.py` | pass | Bilingual documentation structure is consistent after adding the controlled-track guidance. |
+| `python3 scripts/dev/check_markdown_links.py` | pass | Markdown links pass. |
+| `make dev-check`; `python3 -m py_compile scripts/tests/controlled_targeted_comparison.py scripts/tests/unified_capture_bench.py scripts/tests/test_controlled_targeted_comparison.py`; `bash -n scripts/lab/run-vm.sh` | pass | Active record, Python syntax, and Host wrapper syntax validated. |
+| `PYTHONPATH=scripts/tests python3 -m unittest -q scripts.tests.test_controlled_targeted_comparison scripts.tests.test_lua_benchmark_vm_runner scripts.tests.test_codex_hook_guard` | pass | 109 tests passed in 82.873s; no VM/module action. |
+| `make check` | pass | Full deterministic check completed; all suites and documentation/link/ABI checks passed. |
+| `make agent-check` | pass | 18 development records, history inventory, paired documentation, and Agent workflow tests passed. |
+| Focused controlled-targeted VM smoke | pending | One mode/workload at a time; no retries over a failure. |
+| Formal controlled-targeted comparison | pending | One predeclared four-mode, one-workload, ten-repeat matrix if focused evidence passes. |
+| Bilingual README/documentation checks | pending | Required only after accepted numeric evidence exists. |
+
+# Failures and corrections
+
+| correction_id | Kind | Signal or user correction | Root cause | Fix | Evidence | Disposition and promotion action |
+| --- | --- | --- | --- | --- | --- | --- |
+| controlled-targeted-scope-isolation-122 | user_correction | The user corrected the claim that a limited Sysdig comparison is inherently a limitation: deliberately excluding unrelated activity is control-variable isolation and can produce a valid comparison. | The previous interpretation conflated system-global claim breadth with experimental internal validity and treated “not yet paired” as “not comparable.” | Create a symmetric controlled-targeted comparison with the same workload identity and environment on both tools; label its scope explicitly and keep it separate from the global suite/correction 109. | User correction in this task; the runner contract and paired guidance now preserve the distinction, with README wording pending real results. | skill; promoted into `.agents/skills/nodrop-benchmark/SKILL.md` with paired developer guidance. |
+| sysdig-userspace-filter-semantics-123 | lesson | Source and command audit showed that Sysdig 0.41.4 accepts `proc.name=<comm>` for the written event stream, but evaluates the live filter in userspace after driver ingestion; live `--filter-proclist` cannot provide a kernel-side process selector. | The stock Sysdig driver interface does not expose a NoDrop-equivalent per-`comm` kernel admission selector. Treating the positional filter as driver-level targeting would misstate the experiment and hide background driver work. | Preserve the controlled workload-output filter, record exact argv/filter, keep Sysdig driver events/drops separate, and state the driver-global ingestion boundary in the manifest, benchmark guidance, record, and README. | Read-only audit of the pinned Sysdig source/CLI and existing repository runner; the Skill and paired developer guide now encode the boundary. | skill; promoted into `.agents/skills/nodrop-benchmark/SKILL.md` with paired developer guidance. |
+| controlled-runner-acceptance-gaps-124 | lesson | Pre-Guest audit showed that the first runner could report PASS after a Sysdig nonzero exit or throughput CV above 5%, and could continue the matrix after an ordinary case failure. | Row success, summary conclusion, process exit, and suite-fatal cleanup were implemented as separate checks without one final fail-closed decision. | Require positive throughput, zero Sysdig exit status, write evidence after every case, propagate baseline/current inconclusive conclusions, abort on any failed row, and validate the copied result again on the Host. | Focused tests cover CV propagation and copied-result rejection; VM evidence remains pending. | test; promoted into `scripts/tests/test_controlled_targeted_comparison.py` and the Host result validator. |
+| controlled-nodrop-output-and-receipt-gap-125 | lesson | The first targeted path passed a case-local `--output-dir` but searched `/tmp/nodrop`, and parsed the completion receipt without the canonical schema/path/run ownership checks or every loss category. | A minimal runner duplicated only the most visible fields from the global suite and let capture creation and capture discovery use different roots. | Use one monitor filesystem, reuse `parse_completion_receipt`, require final stats plus eBPF/threadlet/raw-line conservation and zero drop/skip/filter/attach/invariant categories, and perform at most one authenticated cleanup stop. | Static/unit checks pending; Guest smoke will prove the actual capture/receipt path. | test; promoted into the controlled runner and focused tests. |
+| controlled-measurement-smoke-lifecycle-126 | lesson | The non-smoke target reused the smoke VM action, so Host result rsync failure did not fail the command and performance controls/clean-source gates were absent. | Suite selection was separated, but the Host wrapper still keyed all stronger lifecycle gates only on the legacy `formal_benchmark` flag. | Add a separate `controlled_targeted_measurement`/`performance_control` state: clean source/snapshot, stopped peer VMs, performance governor/CPU shield, copied-result validation, rsync failure closure, and final source verification, without entering the system-global publisher. | VM-runner/static tests pending. | test; promoted into `scripts/lab/run-vm.sh` and its focused unit coverage. |
+
+For a material entry, replace the `none` row with a stable lowercase correction ID, use kind `failure`, `user_correction`, or `lesson`, and end the final cell with one of `test`, `agents`, `skill`, `hook`, `docs`, or `none-with-reason` plus the promoted path or reason.
+
+# Safety and final state
+
+Pending final capture. No runtime action has occurred yet; the initial Host and VM state is recorded above.
+
+# Tests not run
+
+- No build, VM smoke, benchmark, module/BPF action, or README result publication has run yet; implementation and focused validation must precede runtime.
+- The correction-109 reproducer and system-global Sysdig matrices are explicitly excluded.
+
+# Risks and follow-up
+
+- The existing runner and canonical validator are global-only; the audit must prevent accidental reuse of `_bpftool_json`/global stop handling in the targeted path.
+- A Sysdig output filter must cover exactly the same workload threads as the NoDrop `comm` selector; parent/worker name drift would invalidate the reported event stream, and driver-global ingestion must remain visible rather than being described as targeted capture.
+- The prior targeted I/O baseline CV failure means this experiment must establish its own paired baseline and cannot import the earlier baseline-relative result.
+- Any inconclusive CV block, native failure, kernel warning, parse error, conservation error, cleanup failure, or restoration failure will stop publication and remain explicit evidence.
+
+# Completion
+
+Pending implementation, runtime evidence, reporting, and finalization.

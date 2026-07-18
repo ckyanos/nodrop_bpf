@@ -34,6 +34,10 @@ SYSDIG_BENCH_MIN_FREE_GB ?= 14
 SYSDIG_BENCH_VM_TIMEOUT ?= 14400
 SYSDIG_BENCH_SMOKE_MODES ?=
 SYSDIG_BENCH_SMOKE_WORKLOADS ?=
+CONTROLLED_TARGETED ?= 0
+CONTROLLED_TARGETED_SMOKE ?= 0
+CONTROLLED_TARGETED_MODES ?= baseline,nodrop-targeted,sysdig-kmod-filtered,sysdig-modern-bpf-filtered
+CONTROLLED_TARGETED_WORKLOADS ?= common_event_oracle
 SYSDIG_BENCH_RESULT_BUDGET_BYTES ?= 9663676416
 SYSDIG_BENCH_VM_GROWTH_BUDGET_BYTES ?= 15032385536
 SYSDIG_BENCH_RESERVE_BYTES ?= 5368709120
@@ -77,6 +81,7 @@ endif
 .PHONY: help bootstrap configure build falco-plugin vm-build check agent-check dev-start dev-resume dev-check \
 	dev-finalize workflow-heartbeat hooks-install hooks-test history-audit smoke lua-smoke falco-smoke demo-up demo-down \
 	demo-check demo-runtime monitor-mt-smoke watermark-smoke raw-output-failure-smoke armed-stop-smoke xstate-smoke bench-smoke bench sysdig-bench-provision sysdig-bench-smoke sysdig-bench sysdig-bench-formal guest-build guest-smoke \
+	sysdig-targeted-bench-smoke sysdig-targeted-bench \
 	results-publish results-check \
 	demo-showcase lua-bench-smoke lua-bench lua-bench-noise-smoke guest-lua-smoke guest-falco-smoke guest-demo-runtime \
 	guest-demo-showcase guest-monitor-mt-smoke guest-watermark-smoke guest-raw-output-failure-smoke guest-armed-stop-smoke guest-xstate-smoke guest-bench-smoke guest-bench guest-sysdig-bench-provision guest-sysdig-bench-smoke guest-sysdig-bench-formal guest-lua-bench-smoke guest-lua-bench guest-lua-bench-noise-smoke install uninstall clean \
@@ -119,6 +124,8 @@ help:
 		'  make sysdig-bench-provision - build and cache pinned Sysdig comparison artifacts' \
 		'  make sysdig-bench-smoke - run the short NoDrop/Sysdig comparison in nodrop-compare-68' \
 		'  make sysdig-bench     - run the formal offline NoDrop/Sysdig comparison' \
+		'  make sysdig-targeted-bench-smoke - run the controlled workload-filtered comparison smoke' \
+		'  make sysdig-targeted-bench - run the controlled workload-filtered comparison' \
 		'  make bench-smoke     - compatibility alias for sysdig-bench-smoke' \
 		'  make bench           - compatibility alias for sysdig-bench' \
 		'  make results-publish - publish two clean accepted benchmark series' \
@@ -140,6 +147,8 @@ help:
 		'BENCH_ACCEPTED_BASELINE, BENCH_WRITE_ACCEPTED_BASELINE, BENCH_GOVERNOR, FALCO_VERSION,' \
 		'SYSDIG_BENCH_ARTIFACT_DIR, SYSDIG_BENCH_MIN_FREE_GB, SYSDIG_BENCH_VM_TIMEOUT,' \
 		'SYSDIG_BENCH_SMOKE_MODES, SYSDIG_BENCH_SMOKE_WORKLOADS,' \
+		'CONTROLLED_TARGETED, CONTROLLED_TARGETED_SMOKE, CONTROLLED_TARGETED_MODES,' \
+		'CONTROLLED_TARGETED_WORKLOADS,' \
 		'INTERNAL_SERIES, SYSDIG_SERIES.'
 
 bootstrap: hooks-install
@@ -228,6 +237,9 @@ RAW_HOUSEKEEPING_TIMEOUT_SEC="$(RAW_HOUSEKEEPING_TIMEOUT_SEC)" \
 	SYSDIG_BENCH_RESULT_BUDGET_BYTES="$(SYSDIG_BENCH_RESULT_BUDGET_BYTES)" \
 	SYSDIG_BENCH_VM_GROWTH_BUDGET_BYTES="$(SYSDIG_BENCH_VM_GROWTH_BUDGET_BYTES)" \
 	SYSDIG_BENCH_RESERVE_BYTES="$(SYSDIG_BENCH_RESERVE_BYTES)" \
+	CONTROLLED_TARGETED="$(CONTROLLED_TARGETED)" CONTROLLED_TARGETED_SMOKE="$(CONTROLLED_TARGETED_SMOKE)" \
+	CONTROLLED_TARGETED_MODES="$(CONTROLLED_TARGETED_MODES)" \
+	CONTROLLED_TARGETED_WORKLOADS="$(CONTROLLED_TARGETED_WORKLOADS)" \
 	./scripts/lab/run-vm.sh $(1)
 endef
 
@@ -277,6 +289,22 @@ sysdig-bench-provision:
 	@$(call run_vm,sysdig-bench-provision)
 
 sysdig-bench-smoke:
+	@$(call run_vm,sysdig-bench-smoke)
+
+# Controlled targeted comparison.  These targets deliberately reuse the
+# Sysdig provision/snapshot lifecycle, but the Guest runner selects the
+# separate controlled-targeted suite and a fixed workload/mode contract.
+sysdig-targeted-bench-smoke sysdig-targeted-bench: VM = nodrop-compare-68
+sysdig-targeted-bench-smoke sysdig-targeted-bench: override CONTROLLED_TARGETED := 1
+sysdig-targeted-bench-smoke: override CONTROLLED_TARGETED_SMOKE := 1
+sysdig-targeted-bench-smoke: override BENCH_REPEATS := 1
+sysdig-targeted-bench: override CONTROLLED_TARGETED_SMOKE := 0
+sysdig-targeted-bench: VM_TIMEOUT = $(SYSDIG_BENCH_VM_TIMEOUT)
+
+sysdig-targeted-bench-smoke:
+	@$(call run_vm,sysdig-bench-smoke)
+
+sysdig-targeted-bench:
 	@$(call run_vm,sysdig-bench-smoke)
 
 sysdig-bench:
@@ -409,15 +437,15 @@ guest-sysdig-bench-smoke: guest-build
 	@./scripts/lab/guest-guard.sh
 	@./scripts/lab/provision-sysdig-bench.sh verify --bundle "$(SYSDIG_BENCH_ARTIFACT_DIR)"
 	@cmake --build $(abspath $(BUILD_DIR)) --target nodrop_common_event_oracle nodrop_pwrite_bench -j"$$(nproc)"
-	@python3 ./scripts/tests/unified_capture_bench.py \
-		--suite sysdig-comparison --smoke --repeats 1 --case-retries 0 \
-		--modes "$(SYSDIG_BENCH_SMOKE_MODES)" \
-		--workloads "$(SYSDIG_BENCH_SMOKE_WORKLOADS)" \
-		--seed $(BENCH_SEED) --build-dir $(abspath $(BUILD_DIR)) \
-		--out-dir "$(BENCH_OUT)" --performance-vm-name nodrop-compare-68 \
-		--source-commit "$(NODROP_BPF_SOURCE_COMMIT)" \
-		--source-dirty "$(NODROP_BPF_SOURCE_DIRTY)" \
-		--source-snapshot-sha256 "$(NODROP_BPF_SOURCE_SNAPSHOT_SHA256)" \
+	@set -e; \
+	common_args=( \
+		--case-retries 0 \
+		--seed "$(BENCH_SEED)" --build-dir "$(abspath $(BUILD_DIR))" \
+			--out-dir "$(BENCH_OUT)" --performance-vm-name nodrop-compare-68 \
+			--source-commit "$(NODROP_BPF_SOURCE_COMMIT)" \
+			--source-dirty "$(NODROP_BPF_SOURCE_DIRTY)" \
+			--source-snapshot-sha256 "$(NODROP_BPF_SOURCE_SNAPSHOT_SHA256)" \
+			--host-environment "$(BENCH_HOST_ENVIRONMENT)" \
 		--sysdig-bin "$(SYSDIG_BENCH_ARTIFACT_DIR)/sysdig" \
 		--sysdig-kmod-ko "$(SYSDIG_BENCH_ARTIFACT_DIR)/scap.ko" \
 		--sysdig-artifact-manifest "$(SYSDIG_BENCH_ARTIFACT_DIR)/manifest.json" \
@@ -428,7 +456,30 @@ guest-sysdig-bench-smoke: guest-build
 		--redis-benchmark "$(SYSDIG_BENCH_ARTIFACT_DIR)/workloads/redis-benchmark" \
 		--common-event-oracle-bin "$(abspath $(BUILD_DIR))/scripts/tests/nodrop_common_event_oracle" \
 		--pwrite-bench-bin "$(abspath $(BUILD_DIR))/scripts/tests/nodrop_pwrite_bench" \
-		--oracle-threads 2 --oracle-events-per-thread 100 --strict-invariants
+		--strict-invariants \
+	); \
+	if [[ "$(CONTROLLED_TARGETED)" == "1" ]]; then \
+		suite_args=( \
+			--suite controlled-targeted \
+			--repeats "$(BENCH_REPEATS)" \
+			--modes "$(CONTROLLED_TARGETED_MODES)" \
+			--workloads "$(CONTROLLED_TARGETED_WORKLOADS)" \
+		); \
+		if [[ "$(CONTROLLED_TARGETED_SMOKE)" == "1" ]]; then suite_args+=(--smoke); fi; \
+		if [[ "$(CONTROLLED_TARGETED_SMOKE)" == "1" ]]; then \
+			suite_args+=(--oracle-threads 2 --oracle-events-per-thread 100); \
+		else \
+			suite_args+=(--oracle-threads 4 --oracle-events-per-thread 10000); \
+		fi; \
+	else \
+		suite_args=( \
+			--suite sysdig-comparison --smoke --repeats 1 \
+			--modes "$(SYSDIG_BENCH_SMOKE_MODES)" \
+			--workloads "$(SYSDIG_BENCH_SMOKE_WORKLOADS)" \
+			--oracle-threads 2 --oracle-events-per-thread 100 \
+		); \
+	fi; \
+	python3 ./scripts/tests/unified_capture_bench.py "$${suite_args[@]}" "$${common_args[@]}"
 
 guest-sysdig-bench-formal: guest-build
 	@./scripts/lab/guest-guard.sh

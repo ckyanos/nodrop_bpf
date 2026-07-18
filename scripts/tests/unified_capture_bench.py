@@ -12,6 +12,7 @@ from pathlib import Path
 
 from lua_overhead_suite import run_lua_overhead_suite
 from sysdig_comparison_suite import run_sysdig_comparison_suite
+from controlled_targeted_comparison import run_controlled_targeted_comparison
 
 
 def parse_args() -> argparse.Namespace:
@@ -25,7 +26,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Unified capture benchmark runner")
     parser.add_argument(
         "--suite",
-        choices=("lua-overhead", "sysdig-comparison"),
+        choices=("lua-overhead", "sysdig-comparison", "controlled-targeted"),
         default="lua-overhead",
         help="supported reproducible benchmark suite",
     )
@@ -175,12 +176,12 @@ def parse_args() -> argparse.Namespace:
 
     args = parser.parse_args()
     if args.repeats is None:
-        args.repeats = 10
+        args.repeats = 1 if args.suite == "controlled-targeted" and args.smoke else 10
     if (
         args.suite == "sysdig-comparison"
         and not args.smoke
         and ((args.modes or "").strip() or (args.workloads or "").strip())
-    ):
+        ):
         parser.error(
             "formal sysdig-comparison forbids --modes/--workloads overrides"
         )
@@ -205,7 +206,7 @@ def parse_args() -> argparse.Namespace:
     if not args.performance_vm_name:
         args.performance_vm_name = (
             "nodrop-compare-68"
-            if args.suite == "sysdig-comparison"
+            if args.suite in ("sysdig-comparison", "controlled-targeted")
             else "nodrop-perf-68"
         )
     return args
@@ -217,8 +218,10 @@ def main() -> int:
     try:
         if args.suite == "lua-overhead":
             run_lua_overhead_suite(args)
-        else:
+        elif args.suite == "sysdig-comparison":
             run_sysdig_comparison_suite(args)
+        else:
+            run_controlled_targeted_comparison(args)
         return 0
     except Exception as exc:
         print(f"FAIL: {exc}", file=sys.stderr)

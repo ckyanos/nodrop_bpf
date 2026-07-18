@@ -96,6 +96,31 @@ Guest 还会根据完整的剩余 attempt 矩阵动态计算磁盘预算。估�
 
 Host 在启动 VM 前使用同一个 Guest 估算器。它按文件系统设备归并所有可写 qcow2 镜像、将来的结果副本和 pending baseline；当前单文件系统布局要求 44,946,082,816 bytes（41.86 GiB）。Rsync 前，runner 会用 Guest 的 `du -sb` 实际结果大小替换估算并再次检查。`guest-disk-plan.json`、`host-disk-budget.json` 以及 initial/pre-rsync/completion 日志会保留决策证据，同时 JSON 证据不记录敏感路径字符串。
 
+## 受控 workload-filtered 对比
+
+这是独立的、刻意受控的对比轨道。它把报告中的一个 workload 事件流与 Guest 中无关活动隔离开；缩小范围是实验控制手段，不是缺陷，也不是 system-global 套件失败后的回退。
+
+第一条有限轨道使用 `common_event_oracle`，包含四种模式：
+
+| 模式 | 含义 |
+| --- | --- |
+| `baseline` | 只运行 workload；不启用 NoDrop 或 Sysdig |
+| `nodrop-targeted` | NoDrop 使用 `--mode targeted --name <comm>`，其中 `<comm>` 是 oracle 可执行文件的 15 字符 Linux task `comm` |
+| `sysdig-kmod-filtered` | Sysdig 内核模块 driver、snaplen 80，以及位置参数 `proc.name=<comm>` 输出过滤器 |
+| `sysdig-modern-bpf-filtered` | Sysdig modern-BPF driver，使用相同 snaplen 和输出过滤器 |
+
+受控轨道只能使用专用入口：
+
+```bash
+make sysdig-targeted-bench-smoke VM=nodrop-compare-68
+make sysdig-targeted-bench VM=nodrop-compare-68 \
+  BENCH_REPEATS=10 BENCH_SEED=20260713
+```
+
+NoDrop 只接纳声明的 workload `comm`。在 Sysdig 0.41.4 中，`proc.name=<comm>` 会在 userspace 中、写入 `.scap` 之前执行；driver 仍然接收全局事件。因此报告必须把 Sysdig driver 事件/drop 计数与过滤后的事件 oracle 分开，不能声称两边具有内核级 scope 等价性。
+
+每种模式使用相同 VM、内核、workload 预算、warm-up、seed/顺序、snaplen、输出文件系统和十次测量重复。runner 会记录精确 selector/argv、workload 与 collector cgroup CPU/I/O、原生 capture 大小、oracle 完整性、Sysdig driver 事件/drop、NoDrop loss 计数以及清理/恢复证据。成功的受控 series 只作为 README 范围内的测量结果，不进入 `results-publish`，也不关闭 correction 109 或证明 system-global 行为。
+
 ## Sysdig 对比
 
 主对比坚持系统级全局对系统级全局。全局路径失败时，不能改用 targeted NoDrop 代替。
