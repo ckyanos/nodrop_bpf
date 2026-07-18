@@ -4,20 +4,20 @@ title: Controlled targeted NoDrop Sysdig performance comparison
 status: in_progress
 type: benchmark
 created_at: 2026-07-18T10:59:14Z
-updated_at: 2026-07-18T12:33:34Z
+updated_at: 2026-07-18T12:36:00Z
 branch: observability
 base_commit: cdb9b48e35d9289f41d08f5fc20f4ae82bd5e318
 completion_commit: pending
 risk_level: high
 runtime_validation: pending
-benchmark_phase: focused
+benchmark_phase: complete-smoke
 benchmark_failure_gate: clear
 benchmark_blocker: none
 benchmark_focused_evidence: docs/development-records/DR-20260718-003-controlled-targeted-nodrop-sysdig-performance-comparison.md#validation-matrix
 benchmark_focused_commit: 311266056da7742ebadb30ff3432385cf41796ac
 benchmark_complete_smoke_evidence: pending
 benchmark_complete_smoke_commit: pending
-benchmark_candidate_commit: pending
+benchmark_candidate_commit: SELF
 ---
 
 # Goal and success criteria
@@ -84,6 +84,7 @@ Success requires:
 | 2026-07-18 12:31 | Ran `make check` and `make agent-check` at the pre-Guest acceptance boundary. | Both passed, including deterministic table/filler, documentation/link, ABI, record/history, Hook, and Agent workflow checks. | Freeze the implementation candidate before the VM smoke. | Command output above; physical Host safety remains unchanged and no Guest runtime action occurred. | none-with-reason; no unresolved static gate. |
 | 2026-07-18 12:33 | Committed the implementation candidate as `3112660` with the required development-record trailer. | Worktree is clean; focused evidence and source commit are now bound in this record. No VM or runtime action occurred. |
 | 2026-07-18 12:33 | `make dev-check` briefly rejected the updated record. | The record placeholder scanner interpreted a literal shell parameter-expansion example as an unresolved template. | Reworded the correction note without placeholder syntax; `make dev-check` then passed. | The failed check was a record-format issue only; no source or runtime state changed. | docs; retained as a development-record validation lesson. |
+| 2026-07-18 12:36 | Opened the one-shot controlled complete-smoke phase on source commit `3112660`; the intervening commit `03c3529` changes only this record. | `benchmark_candidate_commit: SELF`, focused evidence and focused commit are present, the worktree is clean, and the failure gate is clear. |
 
 # Change summary
 
