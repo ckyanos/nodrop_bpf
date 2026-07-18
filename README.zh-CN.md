@@ -98,6 +98,8 @@ _截图来自一次性 `kmod-noble-68` 中的 `SHOWCASE READY` 阶段。红色�
 
 构建环境需要 x86-64 Linux、与目标内核匹配的 headers、kernel BTF、Clang/LLVM、CMake、bpftool 和递归 Git submodule。
 
+如需查看常见 libbpf/CO-RE generated skeleton 项目结构的精简示例，可参考 [libbpf-bootstrap](https://github.com/libbpf/libbpf-bootstrap)。它仅作为参考，不是 NoDrop 的额外构建依赖。
+
 ```bash
 git clone --recursive https://github.com/ckyanos/nodrop_bpf.git
 cd nodrop_bpf

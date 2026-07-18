@@ -98,6 +98,8 @@ _Captured after `SHOWCASE READY` in disposable `kmod-noble-68`. The red high-rat
 
 Requirements include x86-64 Linux, matching kernel headers, kernel BTF, Clang/LLVM, CMake, bpftool, and recursive Git submodules.
 
+For a compact example of the common libbpf/CO-RE generated-skeleton project layout, see [libbpf-bootstrap](https://github.com/libbpf/libbpf-bootstrap). It is a reference, not an additional NoDrop dependency.
+
 ```bash
 git clone --recursive https://github.com/ckyanos/nodrop_bpf.git
 cd nodrop_bpf
