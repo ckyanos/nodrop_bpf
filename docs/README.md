@@ -13,6 +13,7 @@ The documentation is organized by audience. Start with the user guide if you wan
 - [Lua policies](user/lua-policies.md)
 - [Falco integration](user/falco-integration.md)
 - [Observability](user/observability.md)
+- [Overhead](user/overhead.md)
 - [Troubleshooting](user/troubleshooting.md)
 
 ## Developer guide

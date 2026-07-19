@@ -202,6 +202,41 @@ class ControlledTargetedContractTests(unittest.TestCase):
                 sum(item == "proc.name=nodrop_common_e" for item in command), 1
             )
 
+    def test_module_unload_waits_for_bounded_sysfs_disappearance(self) -> None:
+        class FakeModulePath:
+            def __init__(self):
+                self.samples = [True, True, False]
+
+            def exists(self) -> bool:
+                return self.samples.pop(0) if self.samples else False
+
+        module_path = FakeModulePath()
+        clock = [0.0]
+
+        def fake_path(value: str):
+            self.assertEqual(value, "/sys/module/nodrop_bpf")
+            return module_path
+
+        def sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        runner = object.__new__(suite.ControlledTargetedComparison)
+        with tempfile.TemporaryDirectory() as temporary, mock.patch.object(
+            suite,
+            "run_command",
+            return_value=types.SimpleNamespace(
+                returncode=0,
+                stdout="",
+                stderr="",
+            ),
+        ), mock.patch.object(suite, "Path", side_effect=fake_path), mock.patch.object(
+            suite.time, "monotonic", side_effect=lambda: clock[0]
+        ), mock.patch.object(suite.time, "sleep", side_effect=sleep):
+            runner._unload("nodrop_bpf", Path(temporary))
+
+        self.assertGreater(clock[0], 0.0)
+        self.assertEqual(module_path.samples, [])
+
     def test_targeted_state_requires_mode_three_and_exact_comm(self) -> None:
         suite.validate_targeted_state({"mode": "3", "target_comm": "oracle"}, "oracle")
         with self.assertRaises(RuntimeError):

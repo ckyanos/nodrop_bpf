@@ -86,7 +86,7 @@ Policies receive a reduced base environment plus `table`, `string`, `math`, and 
 ## Health
 
 ```bash
-nodrop_bpf status --json
+sudo nodrop_bpf status --json
 ```
 
 Lua health moves through `disabled`, `pending`, `ready`, `degraded`, or `failed`. `pending` is expected before the first same-thread monitor invocation. Status includes load, initialization, runtime, unknown-field, processed-event, emitted-result, and result-error counters. `lua_status_available=0` indicates that the control tool is connected to an older module without the Lua status extension.

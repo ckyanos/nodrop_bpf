@@ -13,6 +13,7 @@
 - [Lua 策略](user/lua-policies.zh-CN.md)
 - [Falco 集成](user/falco-integration.zh-CN.md)
 - [可观测性](user/observability.zh-CN.md)
+- [Overhead](user/overhead.zh-CN.md)
 - [故障排查](user/troubleshooting.zh-CN.md)
 
 ## 开发者指南

@@ -4,20 +4,20 @@ title: controlled normal-load NoDrop Sysdig overhead comparison
 status: in_progress
 type: benchmark
 created_at: 2026-07-18T20:25:02Z
-updated_at: 2026-07-19T08:02:07Z
+updated_at: 2026-07-19T12:21:00Z
 branch: observability
 base_commit: fe3c4323f7b0d5bc4a62171aa2edf56843928f9f
 completion_commit: pending
 risk_level: high
-runtime_validation: normal-5k v4 focused tests, VM build, and kmod-noble-68 lifecycle smoke passed at frozen source; normal-5k post-fix runtime oracle remains pending
-benchmark_phase: complete-smoke
-benchmark_failure_gate: clear
-benchmark_blocker: none
-benchmark_focused_evidence: /srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T080036Z-ba44f45/
-benchmark_focused_commit: fa657177fb78fee9d3355dc59952c3fd34c25f29
+runtime_validation: ten same-source normal-1k smoke samples passed oracle/loss/cleanup/restoration gates, but the aggregated primary overhead CV exceeded 20% for all three tools
+benchmark_phase: triage
+benchmark_failure_gate: open
+benchmark_blocker: quick-smoke-10-cv-inconclusive-010
+benchmark_focused_evidence: pending
+benchmark_focused_commit: pending
 benchmark_complete_smoke_evidence: pending
 benchmark_complete_smoke_commit: pending
-benchmark_candidate_commit: SELF
+benchmark_candidate_commit: pending
 ---
 
 # Goal and success criteria
@@ -59,6 +59,13 @@ Success requires:
   runner and validator, VM/Make wiring for a locked normal-load entry point,
   focused tests, the bilingual developer benchmark contract, the benchmark
   Skill, and the resulting internal evidence.
+- User-authorized documentation follow-up: replace the internal-facing README
+  narrative with a reader-first explanation of the super-producer problem and
+  threadlet mechanism; expose the requested overhead percentages on a separate
+  bilingual user page; and make the bilingual Quick Start directly usable for
+  Ubuntu environment setup, installed runtime layout, module lifecycle, and
+  common capture commands. The optional web path is the local Docker Compose
+  Grafana/Prometheus stack, not a separate hosted frontend.
 - Explicitly excluded: system-global NoDrop, correction 109 and its impact
   tests, the global Sysdig formal matrix, `results-publish`, README performance
   sections, public claims, and unrelated benchmark workloads.
@@ -122,7 +129,12 @@ Success requires:
    `/srv/kernel-module-lab/artifacts/nodrop_bpf/sysdig/`; the Guest target must
    verify it before execution.
 10. Keep evidence internal. Do not publish benchmark results or add public
-   README performance text.
+    README performance text.
+11. The later user-authorized public presentation supersedes decision 10 only
+    for the three requested single-core overhead percentages and the
+    reader-facing README/Quick Start. Do not publish absolute measurements, CV,
+    benchmark workflow notes, correction history, or broader performance
+    claims.
 
 ## Redo hypotheses and bound
 
@@ -194,15 +206,39 @@ Success requires:
 | 2026-07-19 08:00 | `make vm-build VM=kmod-noble-68`. | PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T075833Z-ba44f45/`; final VM `shut off/clean`, Host taint before/after `0`, and no Host capture runtime. |
 | 2026-07-19 08:01 | `make smoke VM=kmod-noble-68`. | PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T080036Z-ba44f45/`; module/collector lifecycle and cleanup gates passed, final VM `shut off/clean`, Host taint stayed `0`. |
 | 2026-07-19 08:02 | Record-only transition: bound focused evidence to the frozen source, cleared the normal-5k preparation gate, and opened `complete-smoke` with `benchmark_candidate_commit: SELF`. | The only next runtime action is the one dedicated normal-5k four-mode smoke; formal remains forbidden until that smoke is audited. |
+| 2026-07-19 08:59 | User narrowed the deliverable to a one-hour internal diagnostic: reuse the existing `normal-1k` smoke entry point, run three independent seeds, and compare baseline, NoDrop targeted, Sysdig kmod, and Sysdig modern-BPF. | This is explicitly non-formal and non-publishable. It uses one warm-up plus one measured row per mode per seed (three measured rows per tool), stops on the first crash/oracle/drop/cleanup/restoration failure, and does not change code, public pages, correction 109, or system-global scope. |
+| 2026-07-19 09:00 | `make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68 BENCH_SEED=20260719` | PASS. Artifact `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T085957Z-d58101b/`; all four modes had one successful measured row, NoDrop and both Sysdig modes had oracle ratio `1.0`, driver drops `0`, NoDrop loss counters `0`, `dmesg_bad_count=0`, and VM/Host restored (`shut off/clean`, taint `0`). Diagnostic only; no formal gate advancement. |
+| 2026-07-19 09:04 | `make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68 BENCH_SEED=20260720` | FAILED and stopped. Artifact `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T090207Z-d58101b/`; warm-ups passed, but the first measured `nodrop-targeted` row failed the cleanup gate because `rmmod` returned before `/sys/module/nodrop_bpf` disappeared. NoDrop oracle/loss counters were exact and dmesg showed `nodrop_bpf: uninstalled`; the VM ended `shut off/clean`, Host taint `0`. No third batch or retry launched. |
+| 2026-07-19 09:21 | Fixed only the failed cleanup boundary: after successful `rmmod`, the controlled runner now polls `/sys/module/<module>` for at most two seconds at 50ms intervals before failing. | The exact delayed-disappearance unit test passed; no broad repository check, build, complete smoke, formal suite, documentation, commit, or push was run. |
+| 2026-07-19 09:23 | Re-ran the fresh seed-20260720 diagnostic after the cleanup fix. | PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T092213Z-d58101b/`; four measured rows `ok`, oracle ratio `1.0` for every capture mode, zero Sysdig driver drops and NoDrop loss/invariant counters, final module absent, dmesg clean, VM `shut off/clean`, Host taint `0`. |
+| 2026-07-19 09:25 | Ran the third and final requested sample with `BENCH_SEED=20260721`, then audited only its manifest/raw/overhead evidence. | PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T092405Z-d58101b/` with the same oracle/loss/cleanup/restoration gates. Stopped at three valid samples. Across the three valid batches, mean additional single-core occupancy was NoDrop `2.597525%`, Sysdig kmod `2.510749%`, and Sysdig modern-BPF `7.808397%`; mean relative overhead was `47.566803%`, `37.949606%`, and `130.477977%`, respectively. Diagnostic only. |
+| 2026-07-19 10:02 | User required test-only execution with no commit. After fixing the Sysdig post-workload truncation using a 250ms drain outside the steady CPU window, ran and individually audited ten same-source smoke batches. | All ten batches passed exact oracle, zero-drop/loss/invariant, cleanup, dmesg, module, VM, and Host restoration gates. Aggregate extra-single-core means were NoDrop `2.792502%`, Sysdig kmod `1.659001%`, and Sysdig modern-BPF `8.824412%`; CVs were `83.92%`, `136.33%`, and `58.68%`, so this ten-smoke block is retained as diagnostic and inconclusive rather than formal performance evidence. No commit or push. |
+| 2026-07-19 11:10 | User narrowed the public performance presentation to a separate bilingual `Overhead` page containing only the three single-core percentage values, then corrected the README explanation of why the kernel module remains. | Removed workflow-style benchmark prose from the public presentation and rewrote the README around the super-producer problem, same-TID threadlet handoff, per-thread buffer ownership, and the division of responsibility between eBPF, typed kfunc, module, and monitor. No commit or push. |
+| 2026-07-19 11:35 | User requested a practical user Quick Start covering environment setup, loading the module, installing userspace binaries under `/usr/bin`, and common NoDrop commands. | Read-only audit bound the documented paths to the actual CMake install target: wrapper, control binary, collector, monitor, module, and Lua policies. The wrapper supports `load`, `start`, `stop`, `status`, and `doctor`; it has no `unload` command, so successful stop and explicit `rmmod` must remain separate. Planned changes are limited to bilingual README/user documentation and documentation-only checks. |
+| 2026-07-19 11:47 | Reworked the bilingual Quick Start and README, added exact manual `install` commands and common target/Lua examples, corrected root-only status/doctor usage, and documented the `stop`/pending-drain/`rmmod` lifecycle. | `git diff --check`, `make check`, and `make agent-check` passed before the final optional-bpftool wording refinement; no build, VM, module, BPF, or benchmark runtime was started. |
+| 2026-07-19 11:49 | Re-ran the documentation gates after the optional-system-`bpftool` clarification, exact Lua install list, and pending-drain wording. | `git diff --check`, `make check`, and `make agent-check` passed again. No VM, module, BPF, or benchmark runtime started; no commit or push. |
+| 2026-07-19 11:50 | Ran `make workflow-heartbeat` after the documentation correction pass. | PASS: 362 correction IDs checked; no runtime state changed. |
+| 2026-07-19 11:52 | Ran the final `make dev-check` and `make agent-check` after updating the record with the documentation corrections and heartbeat result. | Both passed; bilingual structure, Markdown links, record schema, and workflow checks are clean. No runtime state changed. |
+| 2026-07-19 11:53 | Re-ran `make workflow-heartbeat` after adding the two transient documentation-tool correction IDs. | PASS: 364 correction IDs checked; no runtime state changed. |
+| 2026-07-19 11:57 | User pointed out that the user-facing Quick Start still omitted the web interface. A read-only audit confirmed that the web surface is the local Grafana/Prometheus Compose stack with exporter and analysis sidecar endpoints. | Added a bounded plan to document Docker Compose prerequisites, `showcase.lua`, `make demo-up`/`make demo-check`, dashboard URLs, local credentials, and stop order. No web stack or capture runtime was started. |
+| 2026-07-19 11:59 | Added the bilingual web-dashboard section to the README, Getting Started, and user-guide landing pages. | The docs now cover Docker/Compose v2, showcase-policy startup, `make demo-up`, `make demo-check`, Overview/Analysis dashboard URLs, Prometheus/API endpoints, local credentials, and independent `demo-down`/capture stop order. No container, VM, module, or benchmark runtime was started. |
+| 2026-07-19 12:00 | Ran `git diff --check`, `make check`, and `make agent-check` after the web Quick Start update. | All passed. No container, VM, module, BPF, or benchmark runtime was started. |
+| 2026-07-19 12:01 | Ran `make workflow-heartbeat` after recording the web omission and leading-dash search correction. | PASS: 366 correction IDs checked; no runtime state changed. |
+| 2026-07-19 12:02 | Ran final `make dev-check`, `make agent-check`, and `git diff --check` after the web documentation and record updates. | All passed; no runtime state changed. |
+| 2026-07-19 12:20 | User explicitly authorized Git commit and push. | Treat the latest unqualified authorization as superseding the earlier test-only/no-push constraint for the current accumulated worktree, including the bounded module-unload settle and Sysdig post-workload drain fixes, their test, and the public documentation. Commit with the active-record trailer and push the `observability` branch through the repository's configured Gitee and GitHub push URLs. The record remains `in_progress`; this checkpoint does not make the inconclusive benchmark accepted. |
+| 2026-07-19 12:21 | Ran `make dev-check` and `make workflow-heartbeat` before staging. | Active record passed; heartbeat checked 367 correction IDs. No runtime state changed. |
 
 # Change summary
 
 The existing controlled-targeted v3 implementation retains the burst and
 sealed `normal-1k` paths. The current focused change adds a separate
 `normal-5k` path and v4 evidence contract without changing the kernel/eBPF data
-path, ABI, generated tables, README, or public result. The new profile keeps
-the same paired CPU, oracle, loss, cleanup, zero-retry, and 20% CV semantics;
-only the fixed paced rate and profile identity change.
+path, ABI, or generated tables. The later user-authorized documentation work
+rewrites the bilingual README around the threadlet mechanism, adds a minimal
+bilingual Overhead page with only the requested single-core percentages, and
+turns the bilingual Getting Started page into a runnable Ubuntu build/install/
+load/capture guide. It documents the exact CMake install mapping, including the
+three `/usr/bin` executables, and keeps `stop` separate from explicit `rmmod`.
 
 # Validation matrix
 
@@ -217,6 +253,15 @@ only the fixed paced rate and profile identity change.
 | `python3 -m py_compile ...`; `bash -n scripts/lab/run-vm.sh`; `git diff --check` | pass | Final focused syntax/shell/diff checks. |
 | `make check` | pass | Full deterministic checks and documentation/link validation. |
 | `make agent-check` | pass | Agent workflow checks. |
+| `git diff --check` (Quick Start/README update) | pass | No whitespace errors; no runtime state changed. |
+| `make check` (Quick Start/README update) | pass | Documentation links, bilingual structure, and deterministic repository checks passed; no runtime state changed. |
+| `make agent-check` (Quick Start/README update) | pass | Agent and development-workflow checks passed; no runtime state changed. |
+| `make dev-check` (final record update) | pass | Active record remains valid and in progress. |
+| `make agent-check` (final record update) | pass | 22 records, 69 bilingual documents, Markdown links, and workflow tests passed. |
+| `git diff --check` (web Quick Start update) | pass | No whitespace errors; no runtime state changed. |
+| `make check` (web Quick Start update) | pass | Deterministic checks and Markdown/link validation passed; no runtime state changed. |
+| `make agent-check` (web Quick Start update) | pass | Bilingual structure and workflow checks passed; no runtime state changed. |
+| `make workflow-heartbeat` (pre-commit authorization update) | pass | 367 correction IDs checked; no runtime state changed. |
 | `PYTHONPATH=scripts/tests python3 -m unittest -q scripts.tests.test_controlled_targeted_comparison` (normal-5k focused) | pass | 31/31; profile v4, exact budgets/rates, validator binding, and strict oracle/CV fixtures. |
 | `PYTHONPATH=scripts/tests python3 -m unittest -q scripts.tests.test_codex_hook_guard` (normal-5k focused) | pass | 23/23; explicit target→profile and fixed repeat/scope checks. |
 | `python3 scripts/tests/test_benchmark_workload_budget.py` (normal-5k focused) | pass | 7/7; no runtime state changed. |
@@ -226,6 +271,7 @@ only the fixed paced rate and profile identity change.
 | `make vm-build VM=kmod-noble-68` (normal-5k focused candidate) | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T075833Z-ba44f45/`; VM and Host state restored. |
 | `make smoke VM=kmod-noble-68` (normal-5k focused candidate) | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T080036Z-ba44f45/`; lifecycle and restoration evidence audited. |
 | `make workflow-heartbeat` | pass | 352 correction IDs checked after the formal failure was recorded. |
+| `make workflow-heartbeat` (Quick Start/README update) | pass | 364 correction IDs checked; no runtime state changed. |
 | `make vm-build VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260718T210124Z-fe3c432/` |
 | `make smoke VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260718T210211Z-fe3c432/` |
 | `make vm-build VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054815Z-f9f771d/` |
@@ -250,6 +296,16 @@ only the fixed paced rate and profile identity change.
 | normal-profile-gate-isolation-004 | failure | Independent review found that the first implementation applied the new normal-load Sysdig threshold to burst rows and reused one classifier for runtime acceptance and paired diagnostic status. | The policy discriminant was not threaded through both consumers; copied-result validation also trusted a row's self-reported target rate instead of binding it to the manifest's 1,000 events/s contract. | Split strict paired classification from burst-compatible runtime acceptance, scope the 0.999/zero-drop rule to `normal-1k`, preserve burst `incomplete-*` diagnostics, and require manifest/raw target rate equality plus raw-count ratio recomputation. | Corrected focused runner 25/25; burst regression, forged target-rate, ratio round-trip, and exact-ten fixtures pass. | test; promoted to `scripts/tests/controlled_targeted_comparison.py` and `scripts/tests/test_controlled_targeted_comparison.py` |
 | normal-load-cv-inconclusive-005 | failure | The one authorized 60-second×10 formal batch completed but the strict overhead result gate returned `inconclusive-overhead-cv`. | The paired additional-single-core metric subtracts mode and baseline CPU-rate estimates. One paired baseline window (run 6: `631493` CPU usec versus roughly `1.4–1.6M` in neighboring runs) amplified the subtractive variance; extending the window did not make the NoDrop/kmod CVs pass. Sysdig kmod retained 29 missing filtered-output events, but every row remained above the explicit `0.999` ratio floor with zero driver drops/duplicates/unexpected, so that was not the rejecting gate. | Preserve the full block and its outlier; do not trim, replace, or rerun rows. Any future attempt requires a newly recorded measurement hypothesis and contract rather than relaxing the existing gate post hoc. | Manifest/summary/paired/raw tables and Host/Guest restoration evidence under `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T055903Z-584f46b/`; NoDrop and kmod CVs `0.790918`/`1.084238`, modern-BPF `0.069485`; kmod missing counts `7/6/12/4`. | none-with-reason; this is an inconclusive measurement result, not a code/runtime defect |
 | normal-load-5k-redo-006 | user_correction | The user requested the comparison be redone after the 20% CV gate failed. | The sealed normal-1k signal was below the VM's fixed CPU-accounting noise floor; changing the statistical gate or deleting an outlier would alter the acceptance semantics. | Add an independently labeled normal-5k profile with five times the paced event rate, preserve the 20% CV/oracle/loss/cleanup gates, bump the controlled-targeted manifest to v4, and require a fresh four-mode batch. | Focused runner 31/31, VM wiring 79/79, Hook 23/23, workload 7/7, `make check`, `make agent-check`, `make vm-build`, and lifecycle smoke pass; complete normal-5k smoke and formal evidence remain pending. | test; promoted through runner/Make/Hook tests, VM gates, and the bilingual benchmark contract |
+| quick-normal1k-cleanup-009 | failure | The second seed of the user-authorized three-sample diagnostic stopped on the first measured NoDrop row. | The collector receipt and final NoDrop counters were lossless, and dmesg recorded `nodrop_bpf: uninstalled`, but the runner's immediate post-`rmmod` `/sys/module/nodrop_bpf` check observed the module path still present and fail-closed. This is a cleanup-timing failure, not a performance result. | Add a two-second, 50ms bounded sysfs disappearance wait after successful `rmmod`; preserve the original failure and require a fresh batch. | Original failure `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T090207Z-d58101b/`; focused unit plus two fresh post-fix batches `/20260719T092213Z-d58101b/` and `/20260719T092405Z-d58101b/` passed all cleanup/restoration gates. | test; promoted to `scripts/tests/controlled_targeted_comparison.py` and `scripts/tests/test_controlled_targeted_comparison.py` |
+| quick-smoke-10-cv-inconclusive-010 | failure | Ten same-source smoke samples completed, but the requested 20% stability criterion was evaluated across the block. | Each smoke case contains only a short 100-event/approximately-100ms measured window; steady CPU deltas are below the VM accounting noise floor, producing CVs above 20% despite exact event conservation and clean lifecycle evidence. | Preserve all ten samples and report the block as diagnostic/inconclusive; do not trim rows, change the CV gate, or claim formal performance evidence without a clean longer-window candidate. | Ten retained artifacts under `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/`; aggregate CVs NoDrop `83.92%`, Sysdig kmod `136.33%`, Sysdig modern-BPF `58.68%`. | test; promoted to the retained benchmark evidence and record; no source commit authorized |
+| public-overhead-presentation-011 | user_correction | The user rejected workflow notes, absolute values, CV, and defensive explanation on the public overhead surface; only the three direct single-core percentages were requested on a separate page. | The first documentation approach exposed maintainer-facing benchmark process instead of the reader-facing result requested by the user. | Keep the README entry compact, place only the percentage values on paired bilingual Overhead pages, and leave benchmark process and uncertainty material out of the public page. | `docs/user/overhead.md`, `docs/user/overhead.zh-CN.md`, and their navigation links contain the requested presentation only. | docs; promoted to the bilingual public documentation structure |
+| readme-threadlet-reader-first-012 | user_correction | The user corrected the stated reason for retaining the kernel module and said a first-time reader could not understand threadlet from the README. | The prior wording emphasized implementation/debug responsibilities instead of explaining that the module exists to implement the threadlet mechanism and same-thread ownership transfer. | Lead with the super-producer problem, define threadlet in plain language, show one TID's event path, and state that eBPF owns schema/parameters while the module provides threadlet and per-thread buffering. | Independent read-only reviews found no blocking accuracy issue and confirmed the same-TID, separate-stack, flush, restore, and exit flow. | docs; promoted to `README.md` and `README.zh-CN.md` |
+| user-quick-start-install-lifecycle-013 | user_correction | The user requested a real user Quick Start covering environment setup, module loading, `/usr/bin` installation, and common commands. | The previous page began with review evidence and showed only `make install`; it did not expose the exact installed file mapping or distinguish stop from module unload. Several status/doctor examples also omitted required root privilege. | Reorder the guide into environment, build, install, load/capture, and common-command steps; document the exact CMake source/target mapping and eight installed Lua policies; use `sudo` for status/doctor; state that `start` auto-loads, `stop` drains only, and successful stop may be followed by explicit `rmmod`. | Static audit of `CMakeLists.txt`, `Makefile`, `scripts/nodrop_bpf`, control code, and proc permissions matches the bilingual documentation. | docs; promoted to the bilingual README and user guide pages |
+| quick-start-search-command-014 | failure | A read-only text-search command failed before inspection because a backtick in the shell pattern left the command quote unterminated. | The search pattern mixed shell quoting and Markdown backticks unnecessarily. | Reissued the search with a single-quoted pattern without embedded backticks; no repository state changed. | Follow-up `rg` completed and the relevant documentation was inspected. | none-with-reason; transient read-only command error |
+| quick-start-multifile-patch-context-015 | failure | A multi-file documentation patch stopped on a context mismatch after earlier hunks had already applied. | The patch combined unrelated exact-context hunks and did not account for an already-modified neighboring line. | Inspected the actual diff immediately and split the remaining changes into small path-scoped patches. | Final `git diff --check`, `make check`, and `make agent-check` passed. | none-with-reason; existing workflow rule already requires diff inspection after partial patches |
+| quick-start-rg-leading-dash-016 | failure | A read-only `rg` query beginning with a dash was parsed as an option and stopped before inspection. | The literal search pattern was not passed after the `--` option terminator. | Reissued the query as `rg -- 'pattern' file`; no repository state changed. | Follow-up search completed. | none-with-reason; existing command-search rule already covers leading-dash literals |
+| web-quick-start-017 | user_correction | The user asked why the web-facing path was missing from the Quick Start. | The previous update covered CLI build/load/capture but treated the Grafana/Prometheus web stack as a separate observability page instead of a user entry path. | Add an optional web section to the bilingual Quick Start and README: Docker Compose setup, `showcase.lua`, `make demo-up`, `make demo-check`, Grafana/Prometheus/API URLs, local credentials, and clean stop order. | Static audit matches `observability/docker-compose.yml`, `observability/run_showcase.sh`, and existing observability docs; runtime intentionally not started. | docs; promoted to the bilingual Quick Start and README |
+| commit-push-authorization-018 | user_correction | The user changed the earlier local-only/test-only instruction and requested Git commit plus push. | The previous constraint was deliberate and had kept the cleanup/drain source changes and documentation uncommitted. | Commit the complete current worktree with the matching `Dev-Record` trailer and push the current `observability` branch to the configured remotes, while preserving the record's `in_progress` status and inconclusive benchmark boundary. | Staged-diff review, commit Hook results, commit identity, and remote push results are recorded in the handoff. | none-with-reason; this is an explicit authorization change rather than a reusable product rule |
 For a material entry, replace the `none` row with a stable lowercase correction ID, use kind `failure`, `user_correction`, or `lesson`, and end the final cell with one of `test`, `agents`, `skill`, `hook`, `docs`, or `none-with-reason` plus the promoted path or reason.
 
 # Safety and final state
@@ -266,8 +322,11 @@ evidence before clean-snapshot restoration.
 # Tests not run
 
 - System-global NoDrop/Sysdig comparison, correction-109 impact tests,
-  `results-publish`, `results-check`, Lua formal benchmark, and README/public
-  performance updates: intentionally out of scope.
+  `results-publish`, `results-check`, Lua formal benchmark, and any new
+  performance run: intentionally out of scope.
+- No build, VM, module load, BPF attach, smoke, or benchmark was run for the
+  documentation-only Quick Start update; only documentation/workflow checks
+  are applicable.
 - No formal retry or selective row replacement was run after the strict
   normal-load batch failed.
 
@@ -298,8 +357,9 @@ evidence before clean-snapshot restoration.
 # Completion
 
 The two `normal-1k` batches remain sealed diagnostic, non-publishable evidence.
-The user authorized H3, an independent `normal-5k` redo with the original
-strict gates unchanged. The record remains in `triage` with the failure gate
-open while the v4 profile is implemented and focused evidence is gathered; no
-row replacement, public result, correction-109, or system-global work is in
-scope. All Host/Guest runtime state is currently restored.
+The user-authorized README, Overhead, Quick Start, cleanup-settle, and Sysdig
+post-workload drain changes are ready for a checkpoint commit and push. The
+record remains in progress because the formal CV gate is inconclusive; the
+checkpoint must not be treated as accepted benchmark evidence. No row
+replacement, correction-109, or system-global work is in scope. All Host/Guest
+runtime state is currently restored.

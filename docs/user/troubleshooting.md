@@ -7,8 +7,8 @@ Start with the control-plane view, then inspect the collector and kernel boundar
 ## First Checks
 
 ```bash
-nodrop_bpf doctor
-nodrop_bpf status --json
+sudo nodrop_bpf doctor
+sudo nodrop_bpf status --json
 lsmod | grep '^nodrop_bpf'
 ls -l /proc/nodrop_bpf /sys/kernel/btf/nodrop_bpf
 tail -100 /tmp/nodrop_bpf/nodrop_bpf_collector.log 2>/dev/null || true
@@ -30,7 +30,7 @@ Confirm that `/usr/lib/nodrop_bpf/monitor` exists before loading the new module.
 
 ## Loaded and Installed Modules Differ
 
-Run `nodrop_bpf doctor` and compare the loaded and installed `srcversion`. Stop capture before replacing the active module:
+Run `sudo nodrop_bpf doctor` and compare the loaded and installed `srcversion`. Stop capture before replacing the active module:
 
 ```bash
 sudo nodrop_bpf stop
@@ -106,7 +106,7 @@ curl http://localhost:9109/metrics
 make demo-check
 ```
 
-If `nodrop_bpf_up` is `0`, inspect `nodrop_bpf_status_error` and run `nodrop_bpf status --json` directly. If `nodrop_analysis_degraded` is `1`, inspect the snapshot source counters before trusting process or global charts. Confirm that Prometheus reports both exporter and analysis targets as up, that Grafana datasource UID `Prometheus` is healthy, and that Grafana loaded the Overview and Analysis dashboards in both languages.
+If `nodrop_bpf_up` is `0`, inspect `nodrop_bpf_status_error` and run `sudo nodrop_bpf status --json` directly. If `nodrop_analysis_degraded` is `1`, inspect the snapshot source counters before trusting process or global charts. Confirm that Prometheus reports both exporter and analysis targets as up, that Grafana datasource UID `Prometheus` is healthy, and that Grafana loaded the Overview and Analysis dashboards in both languages.
 
 ## Drop or Invariant Evidence Is Nonzero
 

@@ -95,6 +95,9 @@ NORMAL_OVERHEAD_CV_LIMIT = 0.20
 SYSDIG_ORACLE_MIN_SUCCESS_RATIO = 0.999
 ORACLE_TIMEOUT_FLOOR_SEC = 180
 ORACLE_TIMEOUT_MARGIN_SEC = 120
+MODULE_UNLOAD_SETTLE_TIMEOUT_SEC = 2.0
+MODULE_UNLOAD_SETTLE_POLL_SEC = 0.050
+SYSDIG_POST_WORKLOAD_DRAIN_SEC = 0.250
 SYSDIG_ORACLE_FORMAT = (
     "*%thread.tid\\t%evt.type\\t%evt.rawarg.fd\\t%evt.arg.size\\t"
     "%evt.arg.pos\\t%evt.buffer"
@@ -1594,7 +1597,13 @@ class ControlledTargetedComparison:
         result = run_command(["rmmod", module], timeout=30)
         write_text(case_dir / f"{module}.rmmod.stdout.log", result.stdout)
         write_text(case_dir / f"{module}.rmmod.stderr.log", result.stderr)
-        if Path(f"/sys/module/{module}").exists():
+        if result.returncode != 0:
+            raise RuntimeError(f"{module} unload failed (rc={result.returncode})")
+        module_path = Path(f"/sys/module/{module}")
+        deadline = time.monotonic() + MODULE_UNLOAD_SETTLE_TIMEOUT_SEC
+        while module_path.exists() and time.monotonic() < deadline:
+            time.sleep(MODULE_UNLOAD_SETTLE_POLL_SEC)
+        if module_path.exists():
             raise RuntimeError(f"{module} remained loaded after cleanup")
 
     def _execute_case(self, phase: str, mode: str, run_idx: int, position: int) -> Dict[str, object]:
@@ -1732,6 +1741,11 @@ class ControlledTargetedComparison:
                     module_started = ""
             elif mode.startswith("sysdig-"):
                 assert sysdig_proc is not None
+                if is_normal_profile(self.oracle_profile):
+                    # The steady CPU window is already sealed.  Give Sysdig's
+                    # userspace writer one short drain interval before SIGINT
+                    # so tail events are not truncated from the native file.
+                    time.sleep(SYSDIG_POST_WORKLOAD_DRAIN_SEC)
                 out, err = self._stop_process(sysdig_proc, case_dir)
                 sysdig_proc = None
                 stats = parse_sysdig_stats(out + "\n" + err)

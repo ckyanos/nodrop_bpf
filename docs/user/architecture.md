@@ -65,7 +65,7 @@ Per-thread ownership does not create a separate address space. Monitor image, se
 
 ## Trusted Output Handoff
 
-At module initialization, the kernel module opens the fixed, root-owned
+When capture starts, the kernel module opens the fixed, root-owned
 `/tmp/nodrop` store in the control namespace. For every monitor invocation it
 creates the raw file with the captured root credential and installs exact
 file references into the traced thread's descriptor table. The bootstrap

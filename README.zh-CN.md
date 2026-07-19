@@ -2,50 +2,58 @@
 
 # NoDrop BPF
 
-NoDrop BPF 是一条面向系统调用观测和在线分析的无丢失的 Linux 系统事件采集链路。eBPF 负责选择事件并构造带类型的 payload。同步 typed-kfunc 在 `current` 仍是事件生产线程时进入内核模块，模块随后使用 NoDrop 的每线程 threadlet 数据面，在同一线程中运行 monitor，并在处理完成后恢复应用上下文。
+NoDrop BPF 面向系统调用审计和在线分析，是一条无丢失的 Linux 系统事件采集链路。
 
-它与常见的 `eBPF -> ring buffer -> userspace daemon` 采集器在所有权上不同。每个被跟踪线程拥有自己的采集状态和 backlog。当缓冲达到水位、线程即将退出或采集停止时，该线程会先运行自己的 monitor，再恢复或离开系统调用路径。任何非零 drop 或 invariant failure 都是对无丢失契约的违背，不是正常运行状态。
+常见的异步 eBPF 采集器让许多应用线程把事件写入共享缓冲，再由独立 daemon 消费。如果某个线程成为超级生产者，它就可能比 daemon 更快地填满队列，使无关线程的提交也失败。
 
-## 四句话理解项目
+NoDrop 改变了积压事件的所有权。每个被采集线程都有自己的每线程缓冲；需要 flush 时，同一个 TID 运行 monitor 排空它，然后继续执行或完成 `exit`/`exit_group`。任何非零 drop 或 invariant failure 都是对无丢失契约的违背。
 
-**解决什么问题。** 在系统调用审计中，超级生产者可以比 daemon 更快地填满共享异步缓冲，使采集不稳定并影响无关 workload。
+## Threadlet 是什么？
 
-**为什么普通采集器不够。** 传统的 `eBPF -> ring buffer -> userspace daemon` 没有保留进程或线程级 backlog 所有权；独立 daemon 也无法让制造积压的生产线程排空自己的 backlog，再从保存的上下文继续执行。
+Threadlet 不是额外创建的 Linux 线程，也不是后台 daemon。它是 NoDrop 暂时借用事件生产线程本身运行用户态 monitor 的机制。
 
-**关键设计取舍。** eBPF 负责 syscall 选择、参数提取和 schema；同步 typed-kfunc 保留生产者的 `current` 身份，由 `nodrop_bpf.ko` 维护每线程 buffer/threadlet 状态，在生命周期 flush 时让同一线程运行 monitor 并恢复上下文。这样主链路不需要中心事件 ring，模块也不重复解析 syscall，代价是每线程内存以及更严格的生命周期和上下文恢复工作。
+当该线程的事件需要排空时，NoDrop 会保存应用接下来应从哪里继续，并把同一个 TID 重定向到使用独立栈的 monitor。Monitor 只消费这个线程自己的缓冲。普通 flush 完成后，NoDrop 恢复应用上下文，线程从之前停下的位置继续执行；在 `exit` 或 `exit_group` 路径中，monitor 排空缓冲后再继续原来的退出流程。
 
-**已验证边界。** 公开功能证据覆盖 Linux 6.8 x86-64 的系统调用审计链路：带类型事件构造、原始 `.buf` 输出、可选 Lua 分析、策略接纳事件的精确守恒、零 drop/invariant gate，以及一次性 Guest 中的 stop/unload 恢复。
+生产者同时拥有 backlog 和排空工作。主链路不需要中心事件 ring。
 
-## 为什么需要 NoDrop BPF
+## 一个事件如何流动
 
-仓库最初从基于 kprobe 的原型起步。其成熟的 Ubuntu 18.04 / Linux 4.15.0-171 基线主要通过 `sys_exit` tracepoint 采集普通系统调用事件，`sys_call_table` interposition 则处理 `exit`、`exit_group` 和 monitor 内存保护相关路径。Legacy 实现后来加入了 Linux 4.17 syscall wrapper、Linux 5.3+ CR0.WP 写入路径和 Linux 5.7+ 符号查找的兼容代码。
+```text
+一个执行系统调用的线程（TID 42）
+  -> eBPF 选择事件并构造带类型的 payload
+  -> typed kfunc 把事件追加到 TID 42 的每线程缓冲
+  -> [缓冲达到水位 / exit 或 exit_group / 停止采集]
+  -> TID 42 临时在独立栈上运行用户态 monitor
+  -> monitor 写出 .buf，并可选执行 Lua 分析
+  -> NoDrop 恢复应用上下文，或继续原来的退出流程
+```
 
-当前 Linux 6.8 基线将事件采集和 threadlet 数据面分离。`tp_btf/sys_enter` 与 `tp_btf/sys_exit` 程序负责事件选择、参数读取、过滤和 payload 构造。内核模块保留普通 eBPF map 和异步 consumer 无法提供的有状态部分：生产线程身份、每线程缓冲、monitor 注入、退出排空和已验收的上下文恢复。特殊的 `exit/exit_group` 控制流使用 ftrace/IPMODIFY。
-
-## 架构
+typed kfunc 负责同步交付事件；threadlet 在该 TID 的缓冲需要排空时运行。
 
 ![NoDrop BPF 架构](docs/assets/nodrop-bpf-architecture.svg)
 
-主链路没有中心化事件 ring。Lua、聚合、Prometheus、Grafana 和 Falco 都是可选输出，任何一个都不会把状态反馈到 capture gate。
+## 为什么同时使用 eBPF 和内核模块？
 
-## 关键设计取舍
+| 部分 | 职责 |
+| --- | --- |
+| eBPF | 选择 syscall、提取参数，并按事件 schema 构造 payload |
+| typed kfunc | 在生产者仍处于系统调用路径时，同步把事件交给模块 |
+| `nodrop_bpf.ko` | 提供 threadlet 机制和每线程事件缓冲 |
+| monitor | 排空该线程的事件，写入原始 `.buf` 和可选分析输出 |
 
-### 为什么不使用普通 eBPF ring buffer？
+schema/eBPF 层定义事件和参数顺序；eBPF 按该 schema 构造 payload。内核模块让 threadlet 成为可能，不是第二套 syscall parser。
 
-eBPF ring buffer 是高效的异步传输机制，但缓冲区满时可以拒绝提交。独立 daemon 也以自己的 task 身份运行，无法让原生产线程处理自己的 backlog，更无法从保存的 monitor 上下文恢复该线程。NoDrop 因此把缓冲和消费责任留在生产线程本地。
+## 已验证内容
 
-### 为什么使用 typed kfunc？
+在 Linux 6.8 x86-64 上，功能 smoke 已确认策略接纳的 syscall 事件能够到达原始 `.buf` 和可选 Lua 输出，事件守恒精确，drop 和 invariant failure 均为零；capture 也能正常 stop 和 unload。
 
-kfunc 在被跟踪的系统调用路径中同步执行。模块收到 `begin`、`append` 和 `commit` 时，`current` 仍是生产线程，因此可以找到该线程自己的状态和缓冲。kfunc 本身不保存寄存器，也不负责恢复应用；这些工作由内核模块完成。
-
-### 为什么保留内核模块？
-
-保留模块是为了 threadlet 数据面，而不是重复解析系统调用。它负责每线程状态、水位和退出 flush、monitor ELF 与栈、寄存器和 FS/GS 处理、stop/drain、上下文恢复以及 teardown。事件 schema 和参数顺序仍由 eBPF 层管理。
+- [两到五分钟功能 smoke 证据](docs/assets/nodrop-bpf-quick-start-evidence.txt)
+- [单核 Overhead](docs/user/overhead.zh-CN.md)
 
 <!-- BEGIN ACCEPTED PERFORMANCE RESULTS -->
 <!-- END ACCEPTED PERFORMANCE RESULTS -->
 
-## Demo
+## 查看运行效果
 
 可选分析路径复用同一条无丢失采集流：
 
@@ -58,8 +66,6 @@ same-thread monitor
 capture status/counters -> capture exporter (:9108)
 exporter + sidecar -> Prometheus -> Grafana
 ```
-
-如果不搭建内核实验室，可先打开或下载[脱敏功能 smoke 证据](docs/assets/nodrop-bpf-quick-start-evidence.txt)，用两到五分钟查看事件采集、Lua 分析、零丢弃/invariant gate 以及停止和清理恢复四个阶段。
 
 下面的命令是维护者复现路径；`make demo-showcase` 需要配置好的、由 libvirt 管理的一次性 Guest。
 
@@ -74,58 +80,74 @@ Sidecar 只读取 analysis JSONL。即使 sidecar 停止，采集和原始 `.buf
 
 ![一次性 Guest 中的 NoDrop BPF 分析面板](docs/assets/nodrop-bpf-analysis.zh-CN.png)
 
-_截图来自一次性 `kmod-noble-68` 中的 `SHOWCASE READY` 阶段。红色高频面板是分析策略告警；无丢失 gate、Lua 就绪、新鲜度、降级、非法行和 Lua 错误均保持显式可见。_
+_Dashboard 截图来自一次性 Guest；红色面板是高频策略告警。_
 
 ## 快速开始
 
-### 不搭建实验室查看
+在 Ubuntu 24.04 上，先安装构建和运行所需工具。eBPF 构建需要 Clang/LLVM 18 或更高版本：
 
-打开[脱敏功能 smoke 证据](docs/assets/nodrop-bpf-quick-start-evidence.txt)。这是一个只保留聚合字段的可下载短 transcript，面试官无需安装内核模块或重建私有 Guest 环境，即可依次查看采集、Lua、守恒和恢复。
+```bash
+sudo apt-get update
+sudo apt-get install -y \
+  build-essential cmake pkg-config clang llvm cargo git python3 \
+  wget tar kmod linux-headers-"$(uname -r)" \
+  libelf-dev libdw-dev zlib1g-dev libzstd-dev \
+  flex bison bc dwarves
+```
 
-### 构建与运行
+构建使用仓库内置的 `bpftool`；系统 `bpftool` 是可选的。
 
-构建环境需要 x86-64 Linux、与目标内核匹配的 headers、kernel BTF、Clang/LLVM、CMake、bpftool 和递归 Git submodule。
-
-如需查看常见 libbpf/CO-RE generated skeleton 项目结构的精简示例，可参考 [libbpf-bootstrap](https://github.com/libbpf/libbpf-bootstrap)。它仅作为参考，不是 NoDrop 的额外构建依赖。
+克隆仓库，按安装后的 monitor 路径构建并安装运行时：
 
 ```bash
 git clone --recursive https://github.com/ckyanos/nodrop_bpf.git
 cd nodrop_bpf
 
 make bootstrap
-make build
+make build MONITOR_PATH=/usr/lib/nodrop_bpf/monitor
+sudo -E make install MONITOR_PATH=/usr/lib/nodrop_bpf/monitor
 ```
 
-维护者涉及内核的验证路径使用可恢复的 libvirt Guest：
+如需查看常见 libbpf/CO-RE generated skeleton 项目结构的精简示例，可参考 [libbpf-bootstrap](https://github.com/libbpf/libbpf-bootstrap)。它仅作为参考，不是 NoDrop 的额外构建依赖。
+
+安装目标会把 `nodrop_bpf`、`nodrop_bpf_ctl` 和 `nodrop_bpf_collector` 放入 `/usr/bin`，并把 monitor、模块和 Lua 策略安装到 `/usr/lib/nodrop_bpf`。
+
+加载模块并完成首次采集：
+
+```bash
+sudo install -d -o root -g root -m 1777 /tmp/nodrop
+sudo nodrop_bpf load
+sudo nodrop_bpf start --mode global --uid all
+sudo nodrop_bpf status --json
+sudo nodrop_bpf stop
+```
+
+需要时，`start` 也会自动加载模块。`stop` 成功后，可用 `sudo rmmod nodrop_bpf` 卸载模块。[快速入门](docs/user/getting-started.zh-CN.md)包含环境检查、准确的 `/usr/bin` 手动复制命令和常用命令列表；完整生命周期见[使用 NoDrop BPF](docs/user/usage.zh-CN.md)。
+
+可选的本地网页面板需要 Docker Compose v2：使用内置分析策略启动采集，再启动 Grafana、Prometheus 和两个只读服务：
+
+```bash
+sudo nodrop_bpf start --mode global --uid all \
+  --script /usr/lib/nodrop_bpf/lua/showcase.lua
+make demo-up
+make demo-check
+```
+
+打开 [Grafana 总览](http://localhost:3000/d/nodrop-bpf-overview) 或 [Grafana 分析](http://localhost:3000/d/nodrop-bpf-analysis)；本地账号为 `admin` / `admin`。使用 `make demo-down` 停止网页服务，再单独使用 `sudo nodrop_bpf stop` 停止采集。
+
+维护者可以在可恢复的 libvirt Guest 中验证内核路径：
 
 ```bash
 make vm-build VM=kmod-noble-68
 make smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
 ```
 
-在目标系统或一次性 Guest 中完成安装后：
-
-```bash
-sudo install -d -o root -g root -m 1777 /tmp/nodrop
-sudo -E make install MONITOR_PATH=/usr/lib/nodrop_bpf/monitor
-sudo nodrop_bpf load
-sudo nodrop_bpf start --mode global --uid all
-nodrop_bpf status --json
-sudo nodrop_bpf stop
-```
-
-模块会在采集开始前打开这个 root 所有的输出目录，并向每个同线程 monitor
-传递可信文件描述符。因此，原始输出和 Lua 输出不依赖被跟踪服务的 mount
-namespace 或 `PrivateTmp`。
-
-依赖和安装说明见[快速入门](docs/user/getting-started.zh-CN.md)，运行生命周期见[使用 NoDrop BPF](docs/user/usage.zh-CN.md)。
-
 ## 运行模式
 
-- 系统级全局采集：`nodrop_bpf start --mode global --uid all`。
-- UID 范围采集：`nodrop_bpf start --mode global --uid N`。
-- PID 采集：`nodrop_bpf start --mode targeted --pid N --uid N`。
-- 进程名采集：`nodrop_bpf start --name COMM --uid all`。
+- 系统级全局采集：`sudo nodrop_bpf start --mode global --uid all`。
+- UID 范围采集：`sudo nodrop_bpf start --mode global --uid N`。
+- PID 采集：`sudo nodrop_bpf start --mode targeted --pid N --uid N`。
+- 进程名采集：`sudo nodrop_bpf start --mode targeted --name COMM --uid all`。
 
 为保持兼容，省略 `--uid` 时保留原有选择器语义：global/PID 捕获默认 UID 1000，而未显式指定 UID 的进程名选择器不做 UID 过滤。如果 "global" 必须包含所有 UID，应显式传入 `--uid all`。
 
@@ -140,35 +162,31 @@ Falco 使用独立的固定 FIFO bridge。它是可选能力，不替代原始�
 
 ## 可观测性
 
-`nodrop_bpf status --json` 暴露采集、flush、invariant 和 Lua 健康状态。可选 exporter 和聚合 sidecar 提供 Prometheus 指标、原子 snapshot 以及中英文 Grafana dashboard，但不会修改内核采集状态。
+`sudo nodrop_bpf status --json` 暴露采集、flush、invariant 和 Lua 健康状态。可选 exporter 和聚合 sidecar 提供 Prometheus 指标、原子 snapshot 以及中英文 Grafana dashboard，但不会修改内核采集状态。
 
 指标语义和标签基数限制见[可观测性](docs/user/observability.zh-CN.md)。
 
 ## 验证
 
-常规发布路径先执行确定性检查和一次性 VM smoke：
+维护者的基本路径会先执行确定性检查和构建，再在一次性 VM 中验证运行时：
 
 ```bash
 make check
-make agent-check
 make build
 make vm-build VM=kmod-noble-68
 make smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
 make lua-smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
-make xstate-smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
 ```
 
-正式验证还会固定 VM topology、CPU pinning、performance governor，并加入 cgroup accounting、文件系统 settle、平衡随机顺序、clean-snapshot 恢复和 Host attestation。
+完整验证矩阵见[测试](docs/developer/testing.zh-CN.md)和[虚拟机测试](docs/developer/vm-testing.zh-CN.md)。
 
-## 限制
+## 当前范围
 
 - 当前公开运行基线是 x86-64 Linux 6.8。内核模块、ftrace hook 和 kfunc 注册按具体内核构建验证，不假设稳定的跨内核 ABI。
-- 仓库记录了从 Linux 4.15 原型到 Linux 6.8 基线的架构演进，但不表示所有中间内核版本均受支持。
-- Monitor 外层边界保存并恢复已启用的 XCR0 用户态状态，包括当前启用的浮点/向量组件和 PKRU。Supervisor `CET_USER` 不在该边界内；CET shadow-stack 目标尚未通过上下文恢复验收，因此不属于当前已验证目标集合。
-- Monitor image、stack 和 XSTATE mappings 位于被跟踪进程的 `mm` 中。每线程所有权描述的是数据链路属性，不表示能够在进程内部隔离恶意或主动 remap 的兄弟线程。
-- 当前已验证 workloads 保持 CPUID 可用，并在 monitor 入口保持 protection key 0 可访问。禁用 CPUID 或限制默认 key 的目标必须单独通过上下文恢复验收后，才能视为受支持。
-- 同线程 Lua 分析按设计占用生产线程执行时间。
+- 同线程 monitor 和可选 Lua 分析按设计占用生产线程的执行时间。
 - 当前项目不提供分布式 tracing、跨主机聚合、长期事件存储或自动修复。
+
+详细上下文边界和执行前提见[架构](docs/user/architecture.zh-CN.md)。
 
 ## 文档
 
@@ -176,6 +194,7 @@ make xstate-smoke VM=kmod-noble-68 ALLOW_MODULE_RELOAD=1
 - [用户指南](docs/user/README.zh-CN.md)
 - [开发者指南](docs/developer/README.zh-CN.md)
 - [架构](docs/user/architecture.zh-CN.md)
+- [Overhead](docs/user/overhead.zh-CN.md)
 - [性能测试](docs/developer/benchmarking.zh-CN.md)
 - [VM 测试](docs/developer/vm-testing.zh-CN.md)
 - [故障排查](docs/user/troubleshooting.zh-CN.md)

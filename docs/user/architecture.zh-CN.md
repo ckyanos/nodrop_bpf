@@ -65,7 +65,7 @@ Monitor 也在被跟踪线程的上下文中运行。执行完成后，内核恢
 
 ## 可信输出交接
 
-模块初始化时，内核模块会在控制 namespace 中打开固定、root 所有的
+开始采集时，内核模块会在控制 namespace 中打开固定、root 所有的
 `/tmp/nodrop` 目录。每次 monitor 执行时，模块使用已捕获的 root credential 创建
 原始文件，并将精确的文件引用安装到被跟踪线程的描述符表。Bootstrap 向 monitor
 传递原始输出描述符和目录描述符；Lua 相对该目录打开有界 JSONL 结果。

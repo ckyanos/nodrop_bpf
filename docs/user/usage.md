@@ -9,7 +9,7 @@ The installed `nodrop_bpf` command coordinates the kernel module, control tool, 
 ```bash
 sudo nodrop_bpf load
 sudo nodrop_bpf start --mode global --uid all
-nodrop_bpf status --json
+sudo nodrop_bpf status --json
 sudo nodrop_bpf stop
 ```
 
@@ -62,8 +62,8 @@ sudo nodrop_bpf start --mode global --uid all \
 ## Inspect Status
 
 ```bash
-nodrop_bpf status --json
-nodrop_bpf doctor
+sudo nodrop_bpf status --json
+sudo nodrop_bpf doctor
 ```
 
 Status reports the enabled and runtime states, PID/name target, `target_uid`, human-readable `uid_scope`, collector state, gate readiness, active threads, capture outcomes, attach results, flush reasons, invariant state, last error, and optional Lua health. `uid_scope` is `all`, a numeric UID, or `unknown` when no control state exists and the unchanged kernel ABI cannot supply it. Important counters include `seen`, `emitted`, `dropped`, `skipped`, and `filtered`. A nonzero `dropped` count is a lossless-contract violation and must be investigated, not treated as an acceptable steady-state outcome.
@@ -89,7 +89,7 @@ Prepare the fixed store before loading the module:
 sudo install -d -o root -g root -m 1777 /tmp/nodrop
 ```
 
-At module initialization, NoDrop opens and validates this root-owned directory.
+Before capture starts, NoDrop opens and validates this root-owned directory.
 For each monitor invocation it creates the raw file as root with mode `0600`
 and injects that file descriptor plus a trusted store-directory descriptor into
 the traced thread. Lua result files are opened relative to the injected

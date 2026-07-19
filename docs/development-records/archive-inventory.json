@@ -1556,6 +1556,14 @@
       "record_id": "DR-20260715-001-sysdig-comparison-and-public-project-evidence"
     },
     {
+      "path": "docs/user/overhead.md",
+      "record_id": "DR-20260718-007-controlled-normal-load-nodrop-sysdig-overhead-comparison"
+    },
+    {
+      "path": "docs/user/overhead.zh-CN.md",
+      "record_id": "DR-20260718-007-controlled-normal-load-nodrop-sysdig-overhead-comparison"
+    },
+    {
       "path": "docs/user/troubleshooting.md",
       "record_id": "DR-20260715-001-sysdig-comparison-and-public-project-evidence"
     },

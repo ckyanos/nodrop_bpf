@@ -6,12 +6,13 @@ NoDrop BPF provides lossless Linux system-event capture through an eBPF-to-kerne
 
 ## Start Here
 
-- [Getting Started](getting-started.md): build, install, and run a first capture.
+- [Getting Started](getting-started.md): build, install, run a first capture, and open the local web dashboard.
 - [Usage](usage.md): choose a capture target, inspect status, and find runtime output.
 - [Architecture](architecture.md): understand the data path and ownership model.
 - [Lua Policies](lua-policies.md): run bundled policies and consume analysis JSONL.
 - [Falco Integration](falco-integration.md): send raw events to Falco through the fixed FIFO bridge.
 - [Observability](observability.md): expose capture health and aggregated Lua analysis through Prometheus and Grafana.
+- [Overhead](overhead.md)
 - [Troubleshooting](troubleshooting.md): diagnose common load, capture, Lua, and integration problems.
 
 ## Project at a Glance
@@ -38,9 +39,10 @@ The primary path does not use a centralized event buffer. Event meaning and para
 | `/tmp/nodrop/*.analysis.jsonl` | Per-thread Lua analysis results |
 | `/tmp/nodrop_bpf/analysis.snapshot.json` | Atomic optional thread/process/global analysis snapshot |
 | `/tmp/nodrop.fifo` | Fixed non-blocking raw-event bridge for Falco |
-| `nodrop_bpf status --json` | Capture and Lua health status |
+| `sudo nodrop_bpf status --json` | Capture and Lua health status |
 | `http://localhost:9108/metrics` | Optional Prometheus exporter endpoint |
 | `http://localhost:9109/api/v1/snapshot` | Optional analysis sidecar API |
+| `http://localhost:3000` | Optional Grafana web interface |
 
 For a lab-free review, open or download the [sanitized functional smoke evidence](../assets/nodrop-bpf-quick-start-evidence.txt). It shows capture movement, Lua analysis, exact zero-drop/invariant conservation, and stop/cleanup recovery using aggregate fields only.
 

@@ -9,7 +9,7 @@
 ```bash
 sudo nodrop_bpf load
 sudo nodrop_bpf start --mode global --uid all
-nodrop_bpf status --json
+sudo nodrop_bpf status --json
 sudo nodrop_bpf stop
 ```
 
@@ -62,8 +62,8 @@ sudo nodrop_bpf start --mode global --uid all \
 ## 查看状态
 
 ```bash
-nodrop_bpf status --json
-nodrop_bpf doctor
+sudo nodrop_bpf status --json
+sudo nodrop_bpf doctor
 ```
 
 状态包含 enabled 和 runtime state、PID/进程名目标、`target_uid`、便于阅读的 `uid_scope`、collector 状态、gate readiness、活动线程、采集结果、attach 结果、刷新原因、invariant 状态、最近错误和可选 Lua 健康信息。`uid_scope` 可以是 `all`、数值 UID，或在控制状态不存在且未修改的内核 ABI 无法提供 UID 时显示 `unknown`。重要计数器包括 `seen`、`emitted`、`dropped`、`skipped` 和 `filtered`。任何非零 `dropped` 都表示无丢失契约被违背，必须排查，不能视为可接受的稳定运行结果。
@@ -83,13 +83,13 @@ curl http://localhost:9109/metrics
 
 ## 可信输出目录
 
-加载模块前准备固定目录：
+开始采集前准备固定目录：
 
 ```bash
 sudo install -d -o root -g root -m 1777 /tmp/nodrop
 ```
 
-NoDrop 在模块初始化时打开并验证这个 root 所有的目录。每次 monitor 执行时，
+NoDrop 在采集开始前打开并验证这个 root 所有的目录。每次 monitor 执行时，
 模块使用 root 身份创建模式为 `0600` 的原始文件，并把文件描述符与可信的目录描述符
 注入被跟踪线程。Lua 结果文件相对该目录描述符打开。因此 monitor 不会通过被跟踪
 task 的 mount namespace 解析 `/tmp/nodrop`，包括 systemd `PrivateTmp` 环境。模块加载后再替换

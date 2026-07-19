@@ -86,7 +86,7 @@ Envelope 在已有 schema、policy、type、timestamp、TID 和 fields 基础上
 ## 健康状态
 
 ```bash
-nodrop_bpf status --json
+sudo nodrop_bpf status --json
 ```
 
 Lua 健康状态包括 `disabled`、`pending`、`ready`、`degraded` 或 `failed`。首次 same-thread monitor 调用前出现 `pending` 属于预期行为。状态包含加载、初始化、运行时、未知字段、已处理事件、已输出结果和结果错误计数器。`lua_status_available=0` 表示控制工具连接的是不支持 Lua 状态扩展的旧模块。

@@ -7,8 +7,8 @@
 ## 首轮检查
 
 ```bash
-nodrop_bpf doctor
-nodrop_bpf status --json
+sudo nodrop_bpf doctor
+sudo nodrop_bpf status --json
 lsmod | grep '^nodrop_bpf'
 ls -l /proc/nodrop_bpf /sys/kernel/btf/nodrop_bpf
 tail -100 /tmp/nodrop_bpf/nodrop_bpf_collector.log 2>/dev/null || true
@@ -30,7 +30,7 @@ sudo -E make install MONITOR_PATH=/usr/lib/nodrop_bpf/monitor
 
 ## 已加载与已安装模块不一致
 
-运行 `nodrop_bpf doctor`，比较 loaded 和 installed `srcversion`。替换活动模块前先停止采集：
+运行 `sudo nodrop_bpf doctor`，比较 loaded 和 installed `srcversion`。替换活动模块前先停止采集：
 
 ```bash
 sudo nodrop_bpf stop
@@ -105,7 +105,7 @@ curl http://localhost:9109/metrics
 make demo-check
 ```
 
-如果 `nodrop_bpf_up` 为 `0`，检查 `nodrop_bpf_status_error`，并直接运行 `nodrop_bpf status --json`。如果 `nodrop_analysis_degraded` 为 `1`，应先检查 snapshot source counters，再信任 process 或 global 图表。确认 Prometheus 将 exporter 和 analysis targets 都报告为 up、Grafana datasource UID `Prometheus` 健康，且 Grafana 已加载中英文 Overview 与 Analysis dashboards。
+如果 `nodrop_bpf_up` 为 `0`，检查 `nodrop_bpf_status_error`，并直接运行 `sudo nodrop_bpf status --json`。如果 `nodrop_analysis_degraded` 为 `1`，应先检查 snapshot source counters，再信任 process 或 global 图表。确认 Prometheus 将 exporter 和 analysis targets 都报告为 up、Grafana datasource UID `Prometheus` 健康，且 Grafana 已加载中英文 Overview 与 Analysis dashboards。
 
 ## 丢弃或架构不变量证据非零
 
