@@ -4,20 +4,20 @@ title: controlled normal-load NoDrop Sysdig overhead comparison
 status: in_progress
 type: benchmark
 created_at: 2026-07-18T20:25:02Z
-updated_at: 2026-07-19T07:50:45Z
+updated_at: 2026-07-19T08:02:07Z
 branch: observability
 base_commit: fe3c4323f7b0d5bc4a62171aa2edf56843928f9f
 completion_commit: pending
 risk_level: high
-runtime_validation: normal-5k v4 focused tests and repository checks passed at frozen source fa657177fb78fee9d3355dc59952c3fd34c25f29; VM build/lifecycle and post-fix runtime oracle remain pending
-benchmark_phase: focused
-benchmark_failure_gate: open
-benchmark_blocker: normal-load-5k-redo-006
-benchmark_focused_evidence: pending
+runtime_validation: normal-5k v4 focused tests, VM build, and kmod-noble-68 lifecycle smoke passed at frozen source; normal-5k post-fix runtime oracle remains pending
+benchmark_phase: complete-smoke
+benchmark_failure_gate: clear
+benchmark_blocker: none
+benchmark_focused_evidence: /srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T080036Z-ba44f45/
 benchmark_focused_commit: fa657177fb78fee9d3355dc59952c3fd34c25f29
 benchmark_complete_smoke_evidence: pending
 benchmark_complete_smoke_commit: pending
-benchmark_candidate_commit: pending
+benchmark_candidate_commit: SELF
 ---
 
 # Goal and success criteria
@@ -190,6 +190,10 @@ Success requires:
 | 2026-07-19 07:41 | `make dev-check`; controlled-targeted runner 31/31; Hook 23/23; workload budget 7/7; Python compilation; `bash -n scripts/lab/run-vm.sh`; `git diff --check`. | PASS. The v4 schema, exact normal-5k smoke/formal budgets and target rate, copied-result budget/rate binding, explicit target→profile Hook mapping, and shared 20% CV/oracle gates are covered. No VM, module, BPF, or Sysdig runtime started; post-fix focused runtime oracle remains pending. |
 | 2026-07-19 07:46 | `PYTHONPATH=scripts/tests python3 -m unittest -q scripts.tests.test_lua_benchmark_vm_runner`; `make check`; `make agent-check`. | PASS: VM wiring 79/79, deterministic repository checks, bilingual structure/links, and Agent workflow checks. No VM/runtime action occurred; source is ready for a focused candidate commit. |
 | 2026-07-19 07:50 | Committed the normal-5k source/wiring/docs candidate as `fa657177fb78fee9d3355dc59952c3fd34c25f29` with the required Dev-Record trailer; updated this record in a record-only transition. | Source is frozen and clean for the VM build/lifecycle boundary. The post-fix normal-5k runtime oracle and complete smoke are still pending; failure gate remains open until those evidence are audited. |
+| 2026-07-19 07:57 | Read-only VM preflight at record-only HEAD `ba44f45806dc2835da17895592ad594272851365` (source-equivalent to `fa657177...`). | Worktree clean; Host Linux `6.8.0-110-generic` x86-64, GCC `13.3.0`, CMake `3.28.3`, taint `0`, no Host NoDrop/scap modules; `kmod-noble-68` is `shut off` at `clean`. Ready for VM-backed build/lifecycle smoke. |
+| 2026-07-19 08:00 | `make vm-build VM=kmod-noble-68`. | PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T075833Z-ba44f45/`; final VM `shut off/clean`, Host taint before/after `0`, and no Host capture runtime. |
+| 2026-07-19 08:01 | `make smoke VM=kmod-noble-68`. | PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T080036Z-ba44f45/`; module/collector lifecycle and cleanup gates passed, final VM `shut off/clean`, Host taint stayed `0`. |
+| 2026-07-19 08:02 | Record-only transition: bound focused evidence to the frozen source, cleared the normal-5k preparation gate, and opened `complete-smoke` with `benchmark_candidate_commit: SELF`. | The only next runtime action is the one dedicated normal-5k four-mode smoke; formal remains forbidden until that smoke is audited. |
 
 # Change summary
 
@@ -219,6 +223,8 @@ only the fixed paced rate and profile identity change.
 | `PYTHONPATH=scripts/tests python3 -m unittest -q scripts.tests.test_lua_benchmark_vm_runner` (normal-5k focused) | pass | 79/79; new targets, exact Guest arguments, repeats, profile, and timeout wiring. |
 | `make check` (normal-5k focused) | pass | Deterministic checks, full relevant unit suites, bilingual structure, and Markdown links. |
 | `make agent-check` (normal-5k focused) | pass | Development-record, history inventory, Hook, and Agent workflow checks. |
+| `make vm-build VM=kmod-noble-68` (normal-5k focused candidate) | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T075833Z-ba44f45/`; VM and Host state restored. |
+| `make smoke VM=kmod-noble-68` (normal-5k focused candidate) | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T080036Z-ba44f45/`; lifecycle and restoration evidence audited. |
 | `make workflow-heartbeat` | pass | 352 correction IDs checked after the formal failure was recorded. |
 | `make vm-build VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260718T210124Z-fe3c432/` |
 | `make smoke VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260718T210211Z-fe3c432/` |
@@ -243,7 +249,7 @@ only the fixed paced rate and profile identity change.
 | normal-make-dry-run-recipe-boundary-003 | failure | Two VM-runner tests failed while checking the new 100/60,000 oracle budgets. | A top-level `make -n` of the VM-backed target prints the Host `run-vm.sh` invocation but does not recurse into and expand the Guest-only `guest-sysdig-bench-smoke` recipe. | Keep `make -n` assertions for VM, snapshot, profile, repeats, and timeout; verify the Guest oracle arguments from the tracked Makefile recipe instead. | First focused VM-runner run failed 2/79 with the absent-argv assertion; the corrected rerun is pending. | test; promoted to `scripts/tests/test_lua_benchmark_vm_runner.py` |
 | normal-profile-gate-isolation-004 | failure | Independent review found that the first implementation applied the new normal-load Sysdig threshold to burst rows and reused one classifier for runtime acceptance and paired diagnostic status. | The policy discriminant was not threaded through both consumers; copied-result validation also trusted a row's self-reported target rate instead of binding it to the manifest's 1,000 events/s contract. | Split strict paired classification from burst-compatible runtime acceptance, scope the 0.999/zero-drop rule to `normal-1k`, preserve burst `incomplete-*` diagnostics, and require manifest/raw target rate equality plus raw-count ratio recomputation. | Corrected focused runner 25/25; burst regression, forged target-rate, ratio round-trip, and exact-ten fixtures pass. | test; promoted to `scripts/tests/controlled_targeted_comparison.py` and `scripts/tests/test_controlled_targeted_comparison.py` |
 | normal-load-cv-inconclusive-005 | failure | The one authorized 60-second×10 formal batch completed but the strict overhead result gate returned `inconclusive-overhead-cv`. | The paired additional-single-core metric subtracts mode and baseline CPU-rate estimates. One paired baseline window (run 6: `631493` CPU usec versus roughly `1.4–1.6M` in neighboring runs) amplified the subtractive variance; extending the window did not make the NoDrop/kmod CVs pass. Sysdig kmod retained 29 missing filtered-output events, but every row remained above the explicit `0.999` ratio floor with zero driver drops/duplicates/unexpected, so that was not the rejecting gate. | Preserve the full block and its outlier; do not trim, replace, or rerun rows. Any future attempt requires a newly recorded measurement hypothesis and contract rather than relaxing the existing gate post hoc. | Manifest/summary/paired/raw tables and Host/Guest restoration evidence under `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T055903Z-584f46b/`; NoDrop and kmod CVs `0.790918`/`1.084238`, modern-BPF `0.069485`; kmod missing counts `7/6/12/4`. | none-with-reason; this is an inconclusive measurement result, not a code/runtime defect |
-| normal-load-5k-redo-006 | user_correction | The user requested the comparison be redone after the 20% CV gate failed. | The sealed normal-1k signal was below the VM's fixed CPU-accounting noise floor; changing the statistical gate or deleting an outlier would alter the acceptance semantics. | Add an independently labeled normal-5k profile with five times the paced event rate, preserve the 20% CV/oracle/loss/cleanup gates, bump the controlled-targeted manifest to v4, and require a fresh four-mode batch. | Focused runner 31/31, VM wiring 79/79, Hook 23/23, workload 7/7, `make check`, and `make agent-check` pass; post-fix VM/runtime evidence remains pending. | test; promoted through runner/Make/Hook tests and the bilingual benchmark contract |
+| normal-load-5k-redo-006 | user_correction | The user requested the comparison be redone after the 20% CV gate failed. | The sealed normal-1k signal was below the VM's fixed CPU-accounting noise floor; changing the statistical gate or deleting an outlier would alter the acceptance semantics. | Add an independently labeled normal-5k profile with five times the paced event rate, preserve the 20% CV/oracle/loss/cleanup gates, bump the controlled-targeted manifest to v4, and require a fresh four-mode batch. | Focused runner 31/31, VM wiring 79/79, Hook 23/23, workload 7/7, `make check`, `make agent-check`, `make vm-build`, and lifecycle smoke pass; complete normal-5k smoke and formal evidence remain pending. | test; promoted through runner/Make/Hook tests, VM gates, and the bilingual benchmark contract |
 For a material entry, replace the `none` row with a stable lowercase correction ID, use kind `failure`, `user_correction`, or `lesson`, and end the final cell with one of `test`, `agents`, `skill`, `hook`, `docs`, or `none-with-reason` plus the promoted path or reason.
 
 # Safety and final state
