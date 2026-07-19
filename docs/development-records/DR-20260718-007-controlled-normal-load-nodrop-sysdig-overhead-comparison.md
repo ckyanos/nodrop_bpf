@@ -4,20 +4,20 @@ title: controlled normal-load NoDrop Sysdig overhead comparison
 status: in_progress
 type: benchmark
 created_at: 2026-07-18T20:25:02Z
-updated_at: 2026-07-19T05:51:08Z
+updated_at: 2026-07-19T05:56:16Z
 branch: observability
 base_commit: fe3c4323f7b0d5bc4a62171aa2edf56843928f9f
 completion_commit: pending
 risk_level: high
-runtime_validation: focused checks, kmod-noble-68 build, and lifecycle smoke passed; normal-load comparison smoke pending
-benchmark_phase: complete-smoke
+runtime_validation: focused checks, kmod-noble-68 build/lifecycle smoke, and normal-load complete smoke passed; formal batch pending
+benchmark_phase: formal
 benchmark_failure_gate: clear
 benchmark_blocker: none
 benchmark_focused_evidence: /srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054937Z-f9f771d/
 benchmark_focused_commit: 895cae9449521a7af381e86a725c5f80c1280cdd
-benchmark_complete_smoke_evidence: pending
-benchmark_complete_smoke_commit: pending
-benchmark_candidate_commit: SELF
+benchmark_complete_smoke_evidence: /srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T055353Z-e809c72/guest-results/bench/
+benchmark_complete_smoke_commit: e809c720ee9ac2455b8ae10ceeb2333ea030d615
+benchmark_candidate_commit: e809c720ee9ac2455b8ae10ceeb2333ea030d615
 ---
 
 # Goal and success criteria
@@ -164,6 +164,7 @@ Success requires:
 | 2026-07-19 05:39 | Re-ran the corrected focused block, then `make check` and `make agent-check`. | Controlled runner 25/25, Hook 23/23, VM-runner 79/79, workload budget 7/7, Python/shell/diff checks, `make check`, and `make agent-check` all passed. The burst classifier/runtime split, exact normal target-rate binding, raw-count Sysdig threshold, and single-metric CV gate are now covered. No VM/module/BPF/Sysdig/benchmark runtime started. Failure gate cleared; VM build/smoke remain the next boundary. |
 | 2026-07-19 05:44 | Bound `benchmark_focused_commit` to clean source commit `895cae9449521a7af381e86a725c5f80c1280cdd`; read-only Host/Guest preflight confirmed Host taint `0` and `kmod-noble-68` `shut off` at `clean`. | Record-only transition is ready for the required VM build and lifecycle smoke. |
 | 2026-07-19 05:51 | `make vm-build VM=kmod-noble-68`; `make smoke VM=kmod-noble-68`; audited runner, Guest module/BPF, dmesg, and restoration artifacts. | Build PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054815Z-f9f771d/`; smoke PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054937Z-f9f771d/`. Guest ended `shut off/clean`, Host taint stayed `0`, final Guest module inventory was empty, and no crash/STOP_PENDING/unexpected dmesg gate occurred. Opened the complete-smoke phase in this record-only transition; candidate is `SELF`. |
+| 2026-07-19 05:56 | `make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68`; audited v3 manifest, raw/paired/overhead tables, all eight rows, case cleanup, dmesg, module/BPF state, and Host/Guest restoration. | PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T055353Z-e809c72/guest-results/bench/`. Profile `normal-1k`, one warm-up plus one measured row per mode, target rate 1,000/s, all NoDrop and Sysdig measured oracle ratios 1.0, zero NoDrop loss/invariant and Sysdig driver drops, `overhead_comparison=complete/conclusive`, and final module/VM/Host state clean. Formal transition is authorized on the same frozen candidate. |
 
 # Change summary
 
@@ -194,6 +195,7 @@ public result changed.
 | `make smoke VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260718T210211Z-fe3c432/` |
 | `make vm-build VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054815Z-f9f771d/` |
 | `make smoke VM=kmod-noble-68` (focused candidate) | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054937Z-f9f771d/`; Guest/Host state restored. |
+| `make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68` (complete smoke) | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T055353Z-e809c72/guest-results/bench/`; v3 normal-1k contract and restoration audited. |
 | `make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T213057Z-d71d0ac/` |
 | `make sysdig-targeted-normal-bench VM=nodrop-compare-68 BENCH_REPEATS=10 BENCH_SEED=20260713` | fail/inconclusive | Complete batch retained at `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T213453Z-29ea392/`; strict gate rejected incomplete Sysdig kmod oracle and CV. |
 
@@ -249,8 +251,9 @@ evidence before clean-snapshot restoration.
 
 # Completion
 
-The first ten-repeat normal-load batch remains diagnostic evidence. The record
-is `in_progress` in `complete-smoke` after the redesigned candidate passed the
-required build/lifecycle smoke. One fresh four-mode normal-load smoke must pass
-before the formal transition; no public result will be written, old rows will
-not be replaced, and all Host/Guest runtime state remains restored.
+The first ten-repeat normal-load batch remains diagnostic evidence. The frozen
+candidate passed the required build/lifecycle smoke and one complete four-mode
+normal-load smoke, so the record is now `in_progress` in `formal`. Exactly one
+fresh 60-second×10 measured batch is authorized; no public result will be
+written, old rows will not be replaced, and all Host/Guest runtime state remains
+restored.
