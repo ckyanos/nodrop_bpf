@@ -4,7 +4,7 @@ title: controlled normal-load NoDrop Sysdig overhead comparison
 status: in_progress
 type: benchmark
 created_at: 2026-07-18T20:25:02Z
-updated_at: 2026-07-19T05:39:59Z
+updated_at: 2026-07-19T05:44:18Z
 branch: observability
 base_commit: fe3c4323f7b0d5bc4a62171aa2edf56843928f9f
 completion_commit: pending
@@ -14,7 +14,7 @@ benchmark_phase: focused
 benchmark_failure_gate: clear
 benchmark_blocker: none
 benchmark_focused_evidence: pending
-benchmark_focused_commit: pending
+benchmark_focused_commit: 895cae9449521a7af381e86a725c5f80c1280cdd
 benchmark_complete_smoke_evidence: pending
 benchmark_complete_smoke_commit: pending
 benchmark_candidate_commit: pending
@@ -162,6 +162,7 @@ Success requires:
 | 2026-07-19 05:25 | First focused command block: `make dev-check`; controlled runner tests; Hook tests; VM-runner tests; workload-budget tests; diff, shell, and Python syntax checks. | `make dev-check`, controlled runner 21/21, and Hook 23/23 passed. The VM-runner suite failed 2 of 79 tests because the new assertions incorrectly expected top-level `make -n` to expand the Guest-only oracle recipe; no VM/runtime command ran, and the remaining command block stopped at that first suite failure. Correction `normal-make-dry-run-recipe-boundary-003` opened and the fixture was narrowed to validate Host environment in dry-run plus static Guest recipe text. |
 | 2026-07-19 05:27 | Independent read-only diff review of the redesign. | Found that the draft Sysdig threshold helper applied the `normal-1k` policy to the unchanged burst profile and that copied-result validation did not yet bind the target rate to exactly 1,000 events/s. Both are contract defects caught before runtime; the fix is in progress with burst regression and forged-target fixtures. No VM/runtime state changed. |
 | 2026-07-19 05:39 | Re-ran the corrected focused block, then `make check` and `make agent-check`. | Controlled runner 25/25, Hook 23/23, VM-runner 79/79, workload budget 7/7, Python/shell/diff checks, `make check`, and `make agent-check` all passed. The burst classifier/runtime split, exact normal target-rate binding, raw-count Sysdig threshold, and single-metric CV gate are now covered. No VM/module/BPF/Sysdig/benchmark runtime started. Failure gate cleared; VM build/smoke remain the next boundary. |
+| 2026-07-19 05:44 | Bound `benchmark_focused_commit` to clean source commit `895cae9449521a7af381e86a725c5f80c1280cdd`; read-only Host/Guest preflight confirmed Host taint `0` and `kmod-noble-68` `shut off` at `clean`. | Record-only transition is ready for the required VM build and lifecycle smoke. |
 
 # Change summary
 
