@@ -4,17 +4,17 @@ title: controlled normal-load NoDrop Sysdig overhead comparison
 status: in_progress
 type: benchmark
 created_at: 2026-07-18T20:25:02Z
-updated_at: 2026-07-19T07:46:29Z
+updated_at: 2026-07-19T07:50:45Z
 branch: observability
 base_commit: fe3c4323f7b0d5bc4a62171aa2edf56843928f9f
 completion_commit: pending
 risk_level: high
-runtime_validation: normal-5k v4 focused tests and repository checks passed; VM build/lifecycle and post-fix runtime oracle remain pending
+runtime_validation: normal-5k v4 focused tests and repository checks passed at frozen source fa657177fb78fee9d3355dc59952c3fd34c25f29; VM build/lifecycle and post-fix runtime oracle remain pending
 benchmark_phase: focused
 benchmark_failure_gate: open
 benchmark_blocker: normal-load-5k-redo-006
 benchmark_focused_evidence: pending
-benchmark_focused_commit: pending
+benchmark_focused_commit: fa657177fb78fee9d3355dc59952c3fd34c25f29
 benchmark_complete_smoke_evidence: pending
 benchmark_complete_smoke_commit: pending
 benchmark_candidate_commit: pending
@@ -189,6 +189,7 @@ Success requires:
 | 2026-07-19 07:14 | User authorized a new bounded redo after the normal-1k CV gate remained inconclusive; a read-only artifact audit confirmed the 44-row matrix, the shared run-6 low baseline, and that Sysdig kmod's 29 missing events stayed above the explicit `0.999` ratio floor with zero driver drops. | Defined H3 and opened focused preparation for an independent `normal-5k` profile: 300,000 events at 200µs, v4 manifest, unchanged four-mode/ten-repeat/zero-retry/CV and oracle gates. The sealed normal-1k block remains untouched; no VM/runtime command was launched for this transition. |
 | 2026-07-19 07:41 | `make dev-check`; controlled-targeted runner 31/31; Hook 23/23; workload budget 7/7; Python compilation; `bash -n scripts/lab/run-vm.sh`; `git diff --check`. | PASS. The v4 schema, exact normal-5k smoke/formal budgets and target rate, copied-result budget/rate binding, explicit target→profile Hook mapping, and shared 20% CV/oracle gates are covered. No VM, module, BPF, or Sysdig runtime started; post-fix focused runtime oracle remains pending. |
 | 2026-07-19 07:46 | `PYTHONPATH=scripts/tests python3 -m unittest -q scripts.tests.test_lua_benchmark_vm_runner`; `make check`; `make agent-check`. | PASS: VM wiring 79/79, deterministic repository checks, bilingual structure/links, and Agent workflow checks. No VM/runtime action occurred; source is ready for a focused candidate commit. |
+| 2026-07-19 07:50 | Committed the normal-5k source/wiring/docs candidate as `fa657177fb78fee9d3355dc59952c3fd34c25f29` with the required Dev-Record trailer; updated this record in a record-only transition. | Source is frozen and clean for the VM build/lifecycle boundary. The post-fix normal-5k runtime oracle and complete smoke are still pending; failure gate remains open until those evidence are audited. |
 
 # Change summary
 
