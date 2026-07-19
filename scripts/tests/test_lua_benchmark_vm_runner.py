@@ -5800,6 +5800,10 @@ check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 4
         self.assertIn(
             "override CONTROLLED_TARGETED_PROFILE := normal-1k", makefile
         )
+        self.assertIn(
+            "--oracle-events-per-thread 60000 --oracle-interval-us 1000",
+            makefile,
+        )
         self.assertEqual(
             source.count("CONTROLLED_TARGETED='${CONTROLLED_TARGETED}'"), 2
         )
@@ -5816,6 +5820,12 @@ check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 4
         self.assertIn("performance_control=1", source)
         self.assertIn("controlled-targeted-result-validation.log", source)
         self.assertIn('"${controlled_targeted_measurement}" == "1"', source)
+        timeout_guard = source.index('if [[ ( "${ACTION}" == "lua-bench"')
+        timeout_guard_end = source.index("\nfi", timeout_guard)
+        self.assertIn(
+            '"${controlled_targeted_measurement}" == "1"',
+            source[timeout_guard:timeout_guard_end],
+        )
         validation_at = source.index(
             'validate_controlled_targeted_selection "${ACTION}"'
         )
@@ -5827,6 +5837,15 @@ check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 4
             ("sysdig-targeted-bench", "10", "0", "14400", "burst"),
             ("sysdig-targeted-normal-bench-smoke", "1", "1", "900", "normal-1k"),
             ("sysdig-targeted-normal-bench", "10", "0", "14400", "normal-1k"),
+        )
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+        self.assertIn(
+            "suite_args+=(--oracle-threads 1 --oracle-events-per-thread 100 --oracle-interval-us 1000)",
+            makefile,
+        )
+        self.assertIn(
+            "suite_args+=(--oracle-threads 1 --oracle-events-per-thread 60000 --oracle-interval-us 1000)",
+            makefile,
         )
         for target, repeats, smoke, timeout, profile in cases:
             with self.subTest(target=target):

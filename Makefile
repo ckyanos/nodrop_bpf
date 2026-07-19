@@ -83,6 +83,7 @@ endif
 	dev-finalize workflow-heartbeat hooks-install hooks-test history-audit smoke lua-smoke falco-smoke demo-up demo-down \
 	demo-check demo-runtime monitor-mt-smoke watermark-smoke raw-output-failure-smoke armed-stop-smoke xstate-smoke bench-smoke bench sysdig-bench-provision sysdig-bench-smoke sysdig-bench sysdig-bench-formal guest-build guest-smoke \
 	sysdig-targeted-bench-smoke sysdig-targeted-bench \
+	sysdig-targeted-normal-bench-smoke sysdig-targeted-normal-bench \
 	results-publish results-check \
 	demo-showcase lua-bench-smoke lua-bench lua-bench-noise-smoke guest-lua-smoke guest-falco-smoke guest-demo-runtime \
 	guest-demo-showcase guest-monitor-mt-smoke guest-watermark-smoke guest-raw-output-failure-smoke guest-armed-stop-smoke guest-xstate-smoke guest-bench-smoke guest-bench guest-sysdig-bench-provision guest-sysdig-bench-smoke guest-sysdig-bench-formal guest-lua-bench-smoke guest-lua-bench guest-lua-bench-noise-smoke install uninstall clean \
@@ -494,7 +495,7 @@ guest-sysdig-bench-smoke: guest-build
 			if [[ "$(CONTROLLED_TARGETED_SMOKE)" == "1" ]]; then \
 				suite_args+=(--oracle-threads 1 --oracle-events-per-thread 100 --oracle-interval-us 1000); \
 			else \
-				suite_args+=(--oracle-threads 1 --oracle-events-per-thread 10000 --oracle-interval-us 1000); \
+				suite_args+=(--oracle-threads 1 --oracle-events-per-thread 60000 --oracle-interval-us 1000); \
 			fi; \
 		elif [[ "$(CONTROLLED_TARGETED_SMOKE)" == "1" ]]; then \
 			suite_args+=(--oracle-threads 2 --oracle-events-per-thread 100); \

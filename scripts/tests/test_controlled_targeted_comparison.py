@@ -16,7 +16,37 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import controlled_targeted_comparison as suite
 
 
+def oracle_evidence(
+    *, expected: int = 1000, missing: int = 0,
+    duplicates: int = 0, unexpected: int = 0,
+) -> dict[str, object]:
+    matched = expected - missing
+    return {
+        "oracle_expected": expected,
+        "oracle_observed": matched + duplicates + unexpected,
+        "oracle_matched": matched,
+        "oracle_duplicates": duplicates,
+        "oracle_missing": missing,
+        "oracle_unexpected": unexpected,
+        "oracle_success_ratio": matched / expected,
+    }
+
+
 class ControlledTargetedContractTests(unittest.TestCase):
+    def test_manifest_schema_and_normal_budget_are_v3_contract(self) -> None:
+        self.assertEqual(suite.SCHEMA, "nodrop.benchmark.controlled-targeted/v3")
+        profile = suite.oracle_profile_contract("normal-1k", smoke=False)
+        self.assertEqual(profile["threads"], 1)
+        self.assertEqual(profile["events_per_thread"], 60000)
+        self.assertEqual(profile["interval_us"], 1000)
+
+    def test_paced_oracle_timeout_has_headroom_for_sixty_second_case(self) -> None:
+        self.assertEqual(
+            suite.oracle_workload_timeout_sec(60000, 1000),
+            240,
+        )
+        self.assertEqual(suite.oracle_workload_timeout_sec(100, 1000), 180)
+
     def test_target_comm_is_linux_comm_width_limited(self) -> None:
         self.assertEqual(
             suite.derive_target_comm("/tmp/nodrop_common_event_oracle"),
@@ -87,7 +117,7 @@ class ControlledTargetedContractTests(unittest.TestCase):
             workloads="common_event_oracle",
             oracle_profile="normal-1k",
             oracle_threads=1,
-            oracle_events_per_thread=10_000,
+            oracle_events_per_thread=60_000,
             oracle_interval_us=1_000,
         )
         suite.validate_contract(
@@ -112,7 +142,7 @@ class ControlledTargetedContractTests(unittest.TestCase):
             ("sysdig-kmod-filtered", 300, 2_000_000),
             ("sysdig-modern-bpf-filtered", 300, 2_000_000),
         ):
-            rows.append({
+            row = {
                 "phase": "measured",
                 "status": "ok",
                 "run_idx": 1,
@@ -125,7 +155,10 @@ class ControlledTargetedContractTests(unittest.TestCase):
                 "workload_elapsed_ns": elapsed_ns,
                 "oracle_success_ratio": 1.0,
                 "driver_drops": 0,
-            })
+                "nodrop_loss_conservation": 1,
+                **oracle_evidence(),
+            }
+            rows.append(row)
         paired = suite.build_paired_overhead(rows)
         self.assertEqual(len(paired), 3)
         self.assertAlmostEqual(float(paired[0]["relative_overhead_pct"]), 200.0)
@@ -134,7 +167,7 @@ class ControlledTargetedContractTests(unittest.TestCase):
     def test_paired_overhead_rejects_incomplete_oracle_or_driver(self) -> None:
         rows = []
         for mode in suite.MODES:
-            rows.append({
+            row = {
                 "phase": "measured",
                 "status": "ok",
                 "run_idx": 1,
@@ -150,12 +183,244 @@ class ControlledTargetedContractTests(unittest.TestCase):
                 "oracle_duplicates": 0,
                 "oracle_unexpected": 0,
                 "driver_drops": 0,
-            })
+                "nodrop_loss_conservation": 1,
+                **oracle_evidence(),
+            }
+            rows.append(row)
         rows[1]["oracle_missing"] = 1
+        rows[1]["oracle_matched"] = 999
+        rows[1]["oracle_observed"] = 999
+        rows[1]["oracle_success_ratio"] = 0.999
         rows[2]["driver_drops"] = 1
         paired = suite.build_paired_overhead(rows)
         self.assertEqual(len(paired), 3)
         self.assertFalse(suite.overhead_comparison_complete(paired, repeats=1))
+
+    def test_sysdig_threshold_allows_missing_but_uses_raw_counts(self) -> None:
+        accepted = {
+            "oracle_profile": "normal-1k",
+            "driver_drops": 0,
+            **oracle_evidence(expected=60000, missing=60),
+        }
+        result, _ = suite.controlled_oracle_acceptance(
+            "sysdig-kmod-filtered", accepted
+        )
+        self.assertEqual(result, "conclusive")
+        near_complete = {
+            "oracle_profile": "normal-1k",
+            "driver_drops": 0,
+            **oracle_evidence(expected=60000, missing=1),
+        }
+        result, _ = suite.controlled_oracle_acceptance(
+            "sysdig-kmod-filtered", near_complete
+        )
+        self.assertEqual(result, "conclusive")
+        rejected = {
+            "oracle_profile": "normal-1k",
+            "driver_drops": 0,
+            **oracle_evidence(expected=60000, missing=61),
+        }
+        result, reason = suite.controlled_oracle_acceptance(
+            "sysdig-kmod-filtered", rejected
+        )
+        self.assertEqual(result, "incomplete-oracle")
+        self.assertIn("0.999", reason)
+        forged = {
+            "oracle_profile": "normal-1k",
+            "driver_drops": 0,
+            **oracle_evidence(expected=60000, missing=61),
+            "oracle_success_ratio": 0.999,
+        }
+        result, reason = suite.controlled_oracle_acceptance(
+            "sysdig-kmod-filtered", forged
+        )
+        self.assertEqual(result, "incomplete-oracle")
+        self.assertIn("ratio", reason)
+
+    def test_burst_sysdig_missing_and_driver_drop_remain_diagnostic(self) -> None:
+        row = {
+            "oracle_profile": "burst",
+            "driver_drops": 7,
+            **oracle_evidence(expected=100, missing=10, duplicates=1, unexpected=2),
+        }
+        result, reason = suite.controlled_oracle_acceptance(
+            "sysdig-kmod-filtered", row
+        )
+        self.assertEqual(result, "incomplete-driver-drops")
+        self.assertIn("diagnostic", reason)
+        runtime_result, _ = suite.controlled_oracle_runtime_acceptance(
+            "sysdig-kmod-filtered", row
+        )
+        self.assertEqual(runtime_result, "diagnostic")
+        paired_rows = []
+        for mode in suite.MODES:
+            paired_row = {
+                "phase": "measured",
+                "status": "ok",
+                "run_idx": 1,
+                "workload": "common_event_oracle",
+                "mode": mode,
+                "oracle_profile": "burst",
+                "workload_window_cpu_usec": 10,
+                "collector_window_cpu_usec": 0,
+                "total_window_cpu_usec": 10,
+                "workload_elapsed_ns": 1_000_000,
+                **oracle_evidence(expected=100),
+            }
+            if mode == "nodrop-targeted":
+                paired_row["nodrop_loss_conservation"] = 1
+            elif mode == "sysdig-kmod-filtered":
+                paired_row.update(row)
+            elif mode.startswith("sysdig-"):
+                paired_row["driver_drops"] = 0
+            paired_rows.append(paired_row)
+        paired = suite.build_paired_overhead(paired_rows)
+        self.assertEqual(
+            next(item for item in paired if item["mode"] == "sysdig-kmod-filtered")["result"],
+            "incomplete-driver-drops",
+        )
+
+    def test_paired_sysdig_ratio_round_trips_without_six_digit_truncation(self) -> None:
+        rows = []
+        for mode in suite.MODES:
+            row = {
+                "phase": "measured",
+                "status": "ok",
+                "run_idx": 1,
+                "workload": "common_event_oracle",
+                "mode": mode,
+                "oracle_profile": "normal-1k",
+                "workload_window_cpu_usec": 100,
+                "collector_window_cpu_usec": 0,
+                "total_window_cpu_usec": 100,
+                "workload_elapsed_ns": 1_000_000,
+                **oracle_evidence(expected=60000, missing=1 if mode.startswith("sysdig-") else 0),
+            }
+            if mode == "nodrop-targeted":
+                row["nodrop_loss_conservation"] = 1
+            elif mode.startswith("sysdig-"):
+                row["driver_drops"] = 0
+            rows.append(row)
+        paired = suite.build_paired_overhead(rows)
+        sysdig_row = next(row for row in paired if row["mode"] == "sysdig-kmod-filtered")
+        self.assertAlmostEqual(
+            float(sysdig_row["oracle_success_ratio"]), 59999 / 60000
+        )
+        self.assertEqual(sysdig_row["oracle_missing"], "1")
+
+    def test_normal_copied_result_requires_exact_ten_repeats(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            with self.assertRaisesRegex(RuntimeError, "exactly 10 repeats"):
+                suite.validate_completed_result(
+                    Path(temporary), repeats=11, smoke=False,
+                    oracle_profile="normal-1k",
+                )
+
+    def test_normal_validator_binds_each_row_to_manifest_target_rate(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            rows = []
+            for phase, run_idx in (("warmup", 0), ("measured", 1)):
+                for position, mode in enumerate(suite.MODES):
+                    row = {column: "" for column in suite.RAW_COLUMNS}
+                    row.update({
+                        "phase": phase,
+                        "workload": "common_event_oracle",
+                        "mode": mode,
+                        "status": "ok",
+                        "target_comm": "oracle",
+                        "throughput_metric": "events_per_sec",
+                        "throughput_value": 1000,
+                        "oracle_profile": "normal-1k",
+                        "oracle_interval_us": 1000,
+                        "oracle_target_events_per_sec": 1000,
+                        "oracle_elapsed_ns": 100_000_000,
+                        "workload_elapsed_ns": 100_000_000,
+                        "workload_window_cpu_usec": 10,
+                        "collector_window_cpu_usec": 4,
+                        "total_window_cpu_usec": 14,
+                        "workload_cpu_usec": 10,
+                        "collector_cpu_usec": 4,
+                        "capture_bytes": 0,
+                        "capture_drops": 0,
+                        "run_idx": run_idx,
+                        "order_position": position,
+                    })
+                    row.update(oracle_evidence(expected=100))
+                    if mode == "nodrop-targeted":
+                        row["nodrop_loss_conservation"] = 1
+                    elif mode.startswith("sysdig-"):
+                        row["driver_drops"] = 0
+                    rows.append(row)
+            summary = suite.build_summary(rows, repeats=1, smoke=True)
+            paired = suite.build_paired_overhead(rows)
+            overhead = suite.build_overhead_summary(paired, repeats=1)
+            suite.write_tsv(root / "raw_runs.tsv", suite.RAW_COLUMNS, rows)
+            suite.write_tsv(root / "summary.tsv", suite.SUMMARY_COLUMNS, summary)
+            suite.write_tsv(root / "paired_overhead.tsv", suite.PAIRED_OVERHEAD_COLUMNS, paired)
+            suite.write_tsv(root / "overhead_summary.tsv", suite.OVERHEAD_SUMMARY_COLUMNS, overhead)
+            suite.write_tsv(root / "invariant_violations.tsv", suite.VIOLATION_COLUMNS, [])
+            (root / "manifest.json").write_text(json.dumps({
+                "schema": suite.SCHEMA,
+                "status": "complete",
+                "conclusion": "smoke",
+                "repeats": 1,
+                "modes": list(suite.MODES),
+                "oracle_profile": "normal-1k",
+                "oracle": {
+                    "threads": 1,
+                    "events_per_thread": 100,
+                    "interval_us": 1000,
+                    "target_events_per_sec": 1000.0,
+                },
+                "oracle_acceptance": suite.oracle_acceptance_contract("normal-1k"),
+                "overhead_comparison": {
+                    "status": "complete",
+                    "stability": "conclusive",
+                    "cv_gate_metric": "extra_single_core_pct",
+                    "diagnostic_cv_metrics": [
+                        "delta_total_cpu_usec", "relative_overhead_pct"
+                    ],
+                },
+                "final_module_loaded": False,
+                "sysdig_filter": {
+                    "placement": "userspace-output-filter",
+                    "driver_ingestion_scope": "global",
+                },
+            }), encoding="utf-8")
+            suite.validate_completed_result(root, repeats=1, smoke=True, oracle_profile="normal-1k")
+            raw_lines = (root / "raw_runs.tsv").read_text(encoding="utf-8").splitlines()
+            header = raw_lines[0].split("\t")
+            values = [line.split("\t") for line in raw_lines[1:]]
+            target_index = header.index("oracle_target_events_per_sec")
+            values[1][target_index] = "500"
+            (root / "raw_runs.tsv").write_text(
+                "\n".join([raw_lines[0], *["\t".join(value) for value in values]]) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "pacing rate evidence"):
+                suite.validate_completed_result(
+                    root, repeats=1, smoke=True, oracle_profile="normal-1k"
+                )
+
+    def test_normal_overhead_cv_only_gates_extra_single_core_metric(self) -> None:
+        paired = []
+        for mode in suite.MODES[1:]:
+            for run_idx in range(1, 11):
+                paired.append({
+                    "oracle_profile": "normal-1k",
+                    "workload": "common_event_oracle",
+                    "mode": mode,
+                    "result": "conclusive",
+                    "delta_total_cpu_usec": 1.0 if run_idx % 2 else 100.0,
+                    "relative_overhead_pct": 1.0 if run_idx % 2 else 100.0,
+                    "extra_single_core_pct": 5.0,
+                })
+        summary = suite.build_overhead_summary(paired, repeats=10)
+        self.assertTrue(all(row["result"] == "conclusive" for row in summary))
+        self.assertTrue(
+            all(float(row["extra_single_core_pct_cv"]) == 0.0 for row in summary)
+        )
 
     def test_overhead_summary_stability_helper_tracks_cv_result(self) -> None:
         summary = [
@@ -263,6 +528,36 @@ class ControlledTargetedContractTests(unittest.TestCase):
             all(row["result"] == "inconclusive" for row in suite.build_comparisons(summary))
         )
 
+    def test_normal_summary_uses_pacing_gate_instead_of_throughput_cv_gate(self) -> None:
+        rows = []
+        for run_idx, throughput in enumerate((800.0, 1200.0) * 5, start=1):
+            for mode in suite.MODES:
+                row = {
+                    "phase": "measured",
+                    "workload": "common_event_oracle",
+                    "mode": mode,
+                    "status": "ok",
+                    "oracle_profile": "normal-1k",
+                    "throughput_metric": "events_per_sec",
+                    "throughput_value": throughput,
+                    "oracle_target_events_per_sec": 1000,
+                    "workload_cpu_usec": 10,
+                    "collector_cpu_usec": 4,
+                    "workload_window_cpu_usec": 10,
+                    "collector_window_cpu_usec": 4,
+                    "total_window_cpu_usec": 14,
+                    "workload_elapsed_ns": 1_000_000,
+                    "capture_bytes": 1000,
+                    **oracle_evidence(expected=1000),
+                }
+                if mode == "nodrop-targeted":
+                    row["nodrop_loss_conservation"] = 1
+                else:
+                    row["driver_drops"] = 0
+                rows.append(row)
+        summary = suite.build_summary(rows, repeats=10, smoke=False)
+        self.assertTrue(all(row["conclusion"] == "conclusive" for row in summary))
+
     def test_nodrop_completion_requires_every_zero_category(self) -> None:
         receipt = {key: 0 for key in suite.NODROP_RECEIPT_ZERO_FIELDS}
         receipt.update({
@@ -306,11 +601,15 @@ class ControlledTargetedContractTests(unittest.TestCase):
                         "collector_window_cpu_usec": 4,
                         "total_window_cpu_usec": 14,
                         "capture_bytes": 0,
-                        "oracle_success_ratio": 1.0,
                         "capture_drops": 0,
                         "run_idx": run_idx,
                         "order_position": position,
                     })
+                    row.update(oracle_evidence(expected=100))
+                    if mode == "nodrop-targeted":
+                        row["nodrop_loss_conservation"] = 1
+                    elif mode.startswith("sysdig-"):
+                        row["driver_drops"] = 0
                     rows.append(row)
             summary = suite.build_summary(rows, repeats=1, smoke=True)
             suite.write_tsv(root / "raw_runs.tsv", suite.RAW_COLUMNS, rows)
@@ -334,12 +633,14 @@ class ControlledTargetedContractTests(unittest.TestCase):
                     "threads": suite.SMOKE_ORACLE_THREADS,
                     "events_per_thread": suite.SMOKE_ORACLE_EVENTS_PER_THREAD,
                     "interval_us": 0,
+                    "target_events_per_sec": 0.0,
                 },
                 "final_module_loaded": False,
                 "sysdig_filter": {
                     "placement": "userspace-output-filter",
                     "driver_ingestion_scope": "global",
                 },
+                "oracle_acceptance": suite.oracle_acceptance_contract("burst"),
             }), encoding="utf-8")
             suite.validate_completed_result(root, repeats=1, smoke=True)
             summary[0]["conclusion"] = "inconclusive"

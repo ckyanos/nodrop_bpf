@@ -398,6 +398,10 @@ class CodexHookGuardTests(unittest.TestCase):
                 "BENCH_REPEATS=10",
             ),
             (
+                "make sysdig-targeted-normal-bench BENCH_REPEATS=9",
+                "BENCH_REPEATS=10",
+            ),
+            (
                 "make sysdig-targeted-bench "
                 "CONTROLLED_TARGETED_PROFILE=normal-1k",
                 "CONTROLLED_TARGETED_PROFILE=burst",

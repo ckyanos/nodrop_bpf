@@ -910,7 +910,8 @@ fi
 
 if [[ ( "${ACTION}" == "lua-bench" || \
         "${ACTION}" == "sysdig-bench-formal" || \
-        "${ACTION}" == "sysdig-bench-provision" ) && \
+        "${ACTION}" == "sysdig-bench-provision" || \
+        "${controlled_targeted_measurement}" == "1" ) && \
       "${VM_TIMEOUT}" -lt "${BENCH_VM_TIMEOUT}" ]]; then
 	VM_TIMEOUT="${BENCH_VM_TIMEOUT}"
 fi
