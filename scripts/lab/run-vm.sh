@@ -717,8 +717,9 @@ validate_controlled_targeted_selection()
 				echo "controlled targeted benchmark workload is fixed: ${expected_workloads}" >&2
 				return 2
 			}
-			[[ "${profile}" == "burst" || "${profile}" == "normal-1k" ]] || {
-				echo "controlled targeted profile must be burst or normal-1k" >&2
+			[[ "${profile}" == "burst" || "${profile}" == "normal-1k" || \
+			   "${profile}" == "normal-5k" ]] || {
+				echo "controlled targeted profile must be burst, normal-1k, or normal-5k" >&2
 				return 2
 			}
 			[[ -z "${SYSDIG_BENCH_SMOKE_MODES}" && -z "${SYSDIG_BENCH_SMOKE_WORKLOADS}" ]] || {
@@ -739,7 +740,7 @@ validate_controlled_targeted_selection()
 					return 2
 				}
 			else
-				if [[ "${profile}" == "normal-1k" ]]; then
+				if [[ "${profile}" == "normal-1k" || "${profile}" == "normal-5k" ]]; then
 					[[ "${repeats}" == "10" ]] || {
 						echo "normal-load controlled targeted benchmark requires BENCH_REPEATS=10" >&2
 						return 2

@@ -10,10 +10,12 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import controlled_targeted_comparison as suite
+import unified_capture_bench as unified
 
 
 def oracle_evidence(
@@ -32,20 +34,133 @@ def oracle_evidence(
     }
 
 
+def write_completed_normal_smoke_result(root: Path, profile: str) -> None:
+    contract = suite.oracle_profile_contract(profile, smoke=True)
+    expected = int(contract["total_events"])
+    target_rate = float(contract["target_events_per_sec"])
+    interval_us = int(contract["interval_us"])
+    elapsed_ns = int(contract["events_per_thread"]) * interval_us * 1000
+    rows = []
+    for phase, run_idx in (("warmup", 0), ("measured", 1)):
+        for position, mode in enumerate(suite.MODES):
+            row = {column: "" for column in suite.RAW_COLUMNS}
+            row.update({
+                "phase": phase,
+                "workload": "common_event_oracle",
+                "mode": mode,
+                "status": "ok",
+                "target_comm": "oracle",
+                "throughput_metric": "events_per_sec",
+                "throughput_value": target_rate,
+                "oracle_profile": profile,
+                "oracle_interval_us": interval_us,
+                "oracle_target_events_per_sec": target_rate,
+                "oracle_elapsed_ns": elapsed_ns,
+                "workload_elapsed_ns": elapsed_ns,
+                "workload_window_cpu_usec": 10,
+                "collector_window_cpu_usec": 4,
+                "total_window_cpu_usec": 14,
+                "workload_cpu_usec": 10,
+                "collector_cpu_usec": 4,
+                "capture_bytes": 0,
+                "capture_drops": 0,
+                "run_idx": run_idx,
+                "order_position": position,
+            })
+            row.update(oracle_evidence(expected=expected))
+            if mode == "nodrop-targeted":
+                row["nodrop_loss_conservation"] = 1
+            elif mode.startswith("sysdig-"):
+                row["driver_drops"] = 0
+            rows.append(row)
+    summary = suite.build_summary(rows, repeats=1, smoke=True)
+    paired = suite.build_paired_overhead(rows)
+    overhead = suite.build_overhead_summary(paired, repeats=1)
+    suite.write_tsv(root / "raw_runs.tsv", suite.RAW_COLUMNS, rows)
+    suite.write_tsv(root / "summary.tsv", suite.SUMMARY_COLUMNS, summary)
+    suite.write_tsv(
+        root / "paired_overhead.tsv", suite.PAIRED_OVERHEAD_COLUMNS, paired
+    )
+    suite.write_tsv(
+        root / "overhead_summary.tsv", suite.OVERHEAD_SUMMARY_COLUMNS, overhead
+    )
+    suite.write_tsv(
+        root / "invariant_violations.tsv", suite.VIOLATION_COLUMNS, []
+    )
+    (root / "manifest.json").write_text(json.dumps({
+        "schema": suite.SCHEMA,
+        "status": "complete",
+        "conclusion": "smoke",
+        "repeats": 1,
+        "modes": list(suite.MODES),
+        "oracle_profile": profile,
+        "oracle": {
+            "threads": contract["threads"],
+            "events_per_thread": contract["events_per_thread"],
+            "interval_us": interval_us,
+            "total_events": expected,
+            "target_events_per_sec": target_rate,
+        },
+        "oracle_acceptance": suite.oracle_acceptance_contract(profile),
+        "overhead_comparison": {
+            "status": "complete",
+            "stability": "conclusive",
+            "cv_gate_metric": "extra_single_core_pct",
+            "diagnostic_cv_metrics": [
+                "delta_total_cpu_usec", "relative_overhead_pct"
+            ],
+        },
+        "final_module_loaded": False,
+        "sysdig_filter": {
+            "placement": "userspace-output-filter",
+            "driver_ingestion_scope": "global",
+        },
+    }), encoding="utf-8")
+
+
 class ControlledTargetedContractTests(unittest.TestCase):
-    def test_manifest_schema_and_normal_budget_are_v3_contract(self) -> None:
-        self.assertEqual(suite.SCHEMA, "nodrop.benchmark.controlled-targeted/v3")
-        profile = suite.oracle_profile_contract("normal-1k", smoke=False)
-        self.assertEqual(profile["threads"], 1)
-        self.assertEqual(profile["events_per_thread"], 60000)
-        self.assertEqual(profile["interval_us"], 1000)
+    def test_manifest_schema_and_normal_budgets_are_v4_contract(self) -> None:
+        self.assertEqual(suite.SCHEMA, "nodrop.benchmark.controlled-targeted/v4")
+        normal_1k = suite.oracle_profile_contract("normal-1k", smoke=False)
+        self.assertEqual(normal_1k["threads"], 1)
+        self.assertEqual(normal_1k["events_per_thread"], 60000)
+        self.assertEqual(normal_1k["interval_us"], 1000)
+        self.assertEqual(normal_1k["total_events"], 60000)
+        self.assertEqual(normal_1k["target_events_per_sec"], 1000.0)
+        normal_5k_smoke = suite.oracle_profile_contract("normal-5k", smoke=True)
+        self.assertEqual(normal_5k_smoke["threads"], 1)
+        self.assertEqual(normal_5k_smoke["events_per_thread"], 300)
+        self.assertEqual(normal_5k_smoke["interval_us"], 200)
+        self.assertEqual(normal_5k_smoke["total_events"], 300)
+        self.assertEqual(normal_5k_smoke["target_events_per_sec"], 5000.0)
+        normal_5k = suite.oracle_profile_contract("normal-5k", smoke=False)
+        self.assertEqual(normal_5k["threads"], 1)
+        self.assertEqual(normal_5k["events_per_thread"], 300000)
+        self.assertEqual(normal_5k["interval_us"], 200)
+        self.assertEqual(normal_5k["total_events"], 300000)
+        self.assertEqual(normal_5k["target_events_per_sec"], 5000.0)
 
     def test_paced_oracle_timeout_has_headroom_for_sixty_second_case(self) -> None:
         self.assertEqual(
             suite.oracle_workload_timeout_sec(60000, 1000),
             240,
         )
+        self.assertEqual(
+            suite.oracle_workload_timeout_sec(300000, 200),
+            240,
+        )
         self.assertEqual(suite.oracle_workload_timeout_sec(100, 1000), 180)
+
+    def test_unified_cli_accepts_normal_5k_profile(self) -> None:
+        with mock.patch.object(sys, "argv", [
+            "unified_capture_bench.py",
+            "--suite", "controlled-targeted",
+            "--smoke",
+            "--oracle-profile", "normal-5k",
+        ]):
+            args = unified.parse_args()
+        self.assertEqual(args.oracle_profile, "normal-5k")
+        self.assertEqual(args.repeats, 1)
 
     def test_target_comm_is_linux_comm_width_limited(self) -> None:
         self.assertEqual(
@@ -130,6 +245,36 @@ class ControlledTargetedContractTests(unittest.TestCase):
             )
         common["oracle_threads"] = 1
         with self.assertRaises(RuntimeError):
+            suite.validate_contract(
+                types.SimpleNamespace(smoke=False, repeats=11, **common)
+            )
+
+    def test_normal_5k_profile_fixes_five_khz_pacing_contract(self) -> None:
+        common = dict(
+            case_retries=0,
+            modes=",".join(suite.MODES),
+            workloads="common_event_oracle",
+            oracle_profile="normal-5k",
+            oracle_threads=1,
+            oracle_events_per_thread=300_000,
+            oracle_interval_us=200,
+        )
+        suite.validate_contract(
+            types.SimpleNamespace(smoke=False, repeats=10, **common)
+        )
+        common["oracle_events_per_thread"] = 60_000
+        with self.assertRaisesRegex(RuntimeError, "events_per_thread=300000"):
+            suite.validate_contract(
+                types.SimpleNamespace(smoke=False, repeats=10, **common)
+            )
+        common["oracle_events_per_thread"] = 300_000
+        common["oracle_interval_us"] = 1_000
+        with self.assertRaisesRegex(RuntimeError, "interval_us=200"):
+            suite.validate_contract(
+                types.SimpleNamespace(smoke=False, repeats=10, **common)
+            )
+        common["oracle_interval_us"] = 200
+        with self.assertRaisesRegex(RuntimeError, "exactly 10 repeats"):
             suite.validate_contract(
                 types.SimpleNamespace(smoke=False, repeats=11, **common)
             )
@@ -237,6 +382,24 @@ class ControlledTargetedContractTests(unittest.TestCase):
         self.assertEqual(result, "incomplete-oracle")
         self.assertIn("ratio", reason)
 
+    def test_normal_5k_shares_strict_sysdig_oracle_policy(self) -> None:
+        accepted = {
+            "oracle_profile": "normal-5k",
+            "driver_drops": 0,
+            **oracle_evidence(expected=300000, missing=300),
+        }
+        result, _ = suite.controlled_oracle_acceptance(
+            "sysdig-modern-bpf-filtered", accepted
+        )
+        self.assertEqual(result, "conclusive")
+        accepted["oracle_duplicates"] = 1
+        accepted["oracle_observed"] = int(accepted["oracle_observed"]) + 1
+        result, reason = suite.controlled_oracle_acceptance(
+            "sysdig-modern-bpf-filtered", accepted
+        )
+        self.assertEqual(result, "incomplete-oracle")
+        self.assertIn("duplicates", reason)
+
     def test_burst_sysdig_missing_and_driver_drop_remain_diagnostic(self) -> None:
         row = {
             "oracle_profile": "burst",
@@ -309,85 +472,19 @@ class ControlledTargetedContractTests(unittest.TestCase):
         self.assertEqual(sysdig_row["oracle_missing"], "1")
 
     def test_normal_copied_result_requires_exact_ten_repeats(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            with self.assertRaisesRegex(RuntimeError, "exactly 10 repeats"):
-                suite.validate_completed_result(
-                    Path(temporary), repeats=11, smoke=False,
-                    oracle_profile="normal-1k",
-                )
+        for profile in suite.NORMAL_PROFILES:
+            with self.subTest(profile=profile):
+                with tempfile.TemporaryDirectory() as temporary:
+                    with self.assertRaisesRegex(RuntimeError, "exactly 10 repeats"):
+                        suite.validate_completed_result(
+                            Path(temporary), repeats=11, smoke=False,
+                            oracle_profile=profile,
+                        )
 
     def test_normal_validator_binds_each_row_to_manifest_target_rate(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            rows = []
-            for phase, run_idx in (("warmup", 0), ("measured", 1)):
-                for position, mode in enumerate(suite.MODES):
-                    row = {column: "" for column in suite.RAW_COLUMNS}
-                    row.update({
-                        "phase": phase,
-                        "workload": "common_event_oracle",
-                        "mode": mode,
-                        "status": "ok",
-                        "target_comm": "oracle",
-                        "throughput_metric": "events_per_sec",
-                        "throughput_value": 1000,
-                        "oracle_profile": "normal-1k",
-                        "oracle_interval_us": 1000,
-                        "oracle_target_events_per_sec": 1000,
-                        "oracle_elapsed_ns": 100_000_000,
-                        "workload_elapsed_ns": 100_000_000,
-                        "workload_window_cpu_usec": 10,
-                        "collector_window_cpu_usec": 4,
-                        "total_window_cpu_usec": 14,
-                        "workload_cpu_usec": 10,
-                        "collector_cpu_usec": 4,
-                        "capture_bytes": 0,
-                        "capture_drops": 0,
-                        "run_idx": run_idx,
-                        "order_position": position,
-                    })
-                    row.update(oracle_evidence(expected=100))
-                    if mode == "nodrop-targeted":
-                        row["nodrop_loss_conservation"] = 1
-                    elif mode.startswith("sysdig-"):
-                        row["driver_drops"] = 0
-                    rows.append(row)
-            summary = suite.build_summary(rows, repeats=1, smoke=True)
-            paired = suite.build_paired_overhead(rows)
-            overhead = suite.build_overhead_summary(paired, repeats=1)
-            suite.write_tsv(root / "raw_runs.tsv", suite.RAW_COLUMNS, rows)
-            suite.write_tsv(root / "summary.tsv", suite.SUMMARY_COLUMNS, summary)
-            suite.write_tsv(root / "paired_overhead.tsv", suite.PAIRED_OVERHEAD_COLUMNS, paired)
-            suite.write_tsv(root / "overhead_summary.tsv", suite.OVERHEAD_SUMMARY_COLUMNS, overhead)
-            suite.write_tsv(root / "invariant_violations.tsv", suite.VIOLATION_COLUMNS, [])
-            (root / "manifest.json").write_text(json.dumps({
-                "schema": suite.SCHEMA,
-                "status": "complete",
-                "conclusion": "smoke",
-                "repeats": 1,
-                "modes": list(suite.MODES),
-                "oracle_profile": "normal-1k",
-                "oracle": {
-                    "threads": 1,
-                    "events_per_thread": 100,
-                    "interval_us": 1000,
-                    "target_events_per_sec": 1000.0,
-                },
-                "oracle_acceptance": suite.oracle_acceptance_contract("normal-1k"),
-                "overhead_comparison": {
-                    "status": "complete",
-                    "stability": "conclusive",
-                    "cv_gate_metric": "extra_single_core_pct",
-                    "diagnostic_cv_metrics": [
-                        "delta_total_cpu_usec", "relative_overhead_pct"
-                    ],
-                },
-                "final_module_loaded": False,
-                "sysdig_filter": {
-                    "placement": "userspace-output-filter",
-                    "driver_ingestion_scope": "global",
-                },
-            }), encoding="utf-8")
+            write_completed_normal_smoke_result(root, "normal-1k")
             suite.validate_completed_result(root, repeats=1, smoke=True, oracle_profile="normal-1k")
             raw_lines = (root / "raw_runs.tsv").read_text(encoding="utf-8").splitlines()
             header = raw_lines[0].split("\t")
@@ -398,10 +495,78 @@ class ControlledTargetedContractTests(unittest.TestCase):
                 "\n".join([raw_lines[0], *["\t".join(value) for value in values]]) + "\n",
                 encoding="utf-8",
             )
-            with self.assertRaisesRegex(RuntimeError, "pacing rate evidence"):
+            with self.assertRaisesRegex(RuntimeError, "profile target rate"):
                 suite.validate_completed_result(
                     root, repeats=1, smoke=True, oracle_profile="normal-1k"
                 )
+
+    def test_normal_5k_validator_binds_exact_event_budget(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            write_completed_normal_smoke_result(root, "normal-5k")
+            suite.validate_completed_result(
+                root, repeats=1, smoke=True, oracle_profile="normal-5k"
+            )
+            raw_lines = (root / "raw_runs.tsv").read_text(
+                encoding="utf-8"
+            ).splitlines()
+            header = raw_lines[0].split("\t")
+            values = [line.split("\t") for line in raw_lines[1:]]
+            expected_index = header.index("oracle_expected")
+            values[1][expected_index] = "100"
+            (root / "raw_runs.tsv").write_text(
+                "\n".join(
+                    [raw_lines[0], *["\t".join(value) for value in values]]
+                ) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(RuntimeError, "profile event budget"):
+                suite.validate_completed_result(
+                    root, repeats=1, smoke=True, oracle_profile="normal-5k"
+                )
+
+    def test_normal_5k_validator_binds_manifest_rate_and_budget(self) -> None:
+        for field, value, message in (
+            ("target_events_per_sec", 1000.0, "oracle target rate"),
+            ("total_events", 60000, "total event budget"),
+        ):
+            with self.subTest(field=field):
+                with tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    write_completed_normal_smoke_result(root, "normal-5k")
+                    manifest_path = root / "manifest.json"
+                    manifest = json.loads(
+                        manifest_path.read_text(encoding="utf-8")
+                    )
+                    manifest["oracle"][field] = value
+                    manifest_path.write_text(
+                        json.dumps(manifest), encoding="utf-8"
+                    )
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        suite.validate_completed_result(
+                            root,
+                            repeats=1,
+                            smoke=True,
+                            oracle_profile="normal-5k",
+                        )
+
+    def test_normal_5k_overhead_cv_uses_shared_twenty_percent_gate(self) -> None:
+        paired = []
+        for mode in suite.MODES[1:]:
+            for run_idx, value in enumerate((1.0, 10.0) * 5, start=1):
+                paired.append({
+                    "oracle_profile": "normal-5k",
+                    "workload": "common_event_oracle",
+                    "mode": mode,
+                    "result": "conclusive",
+                    "delta_total_cpu_usec": value,
+                    "relative_overhead_pct": value,
+                    "extra_single_core_pct": value,
+                })
+        summary = suite.build_overhead_summary(paired, repeats=10)
+        self.assertTrue(
+            all(row["result"] == "inconclusive-cv" for row in summary)
+        )
 
     def test_normal_overhead_cv_only_gates_extra_single_core_metric(self) -> None:
         paired = []
@@ -605,7 +770,12 @@ class ControlledTargetedContractTests(unittest.TestCase):
                         "run_idx": run_idx,
                         "order_position": position,
                     })
-                    row.update(oracle_evidence(expected=100))
+                    row.update(oracle_evidence(
+                        expected=(
+                            suite.SMOKE_ORACLE_THREADS
+                            * suite.SMOKE_ORACLE_EVENTS_PER_THREAD
+                        )
+                    ))
                     if mode == "nodrop-targeted":
                         row["nodrop_loss_conservation"] = 1
                     elif mode.startswith("sysdig-"):
@@ -633,6 +803,10 @@ class ControlledTargetedContractTests(unittest.TestCase):
                     "threads": suite.SMOKE_ORACLE_THREADS,
                     "events_per_thread": suite.SMOKE_ORACLE_EVENTS_PER_THREAD,
                     "interval_us": 0,
+                    "total_events": (
+                        suite.SMOKE_ORACLE_THREADS
+                        * suite.SMOKE_ORACLE_EVENTS_PER_THREAD
+                    ),
                     "target_events_per_sec": 0.0,
                 },
                 "final_module_loaded": False,

@@ -59,7 +59,7 @@ from sysdig_comparison_suite import (
 
 
 SUITE = "controlled-targeted"
-SCHEMA = "nodrop.benchmark.controlled-targeted/v3"
+SCHEMA = "nodrop.benchmark.controlled-targeted/v4"
 COMPARABILITY = "targeted-workload"
 MODES = (
     "baseline",
@@ -78,11 +78,19 @@ SMOKE_ORACLE_EVENTS_PER_THREAD = 100
 FORMAL_ORACLE_THREADS = 4
 FORMAL_ORACLE_EVENTS_PER_THREAD = 10000
 NORMAL_PROFILE = "normal-1k"
+NORMAL_5K_PROFILE = "normal-5k"
+NORMAL_PROFILES = (NORMAL_PROFILE, NORMAL_5K_PROFILE)
+ORACLE_PROFILES = ("burst", *NORMAL_PROFILES)
 NORMAL_INTERVAL_US = 1000
 NORMAL_SMOKE_ORACLE_THREADS = 1
 NORMAL_SMOKE_ORACLE_EVENTS_PER_THREAD = 100
 NORMAL_FORMAL_ORACLE_THREADS = 1
 NORMAL_FORMAL_ORACLE_EVENTS_PER_THREAD = 60000
+NORMAL_5K_INTERVAL_US = 200
+NORMAL_5K_SMOKE_ORACLE_THREADS = 1
+NORMAL_5K_SMOKE_ORACLE_EVENTS_PER_THREAD = 300
+NORMAL_5K_FORMAL_ORACLE_THREADS = 1
+NORMAL_5K_FORMAL_ORACLE_EVENTS_PER_THREAD = 300000
 NORMAL_OVERHEAD_CV_LIMIT = 0.20
 SYSDIG_ORACLE_MIN_SUCCESS_RATIO = 0.999
 ORACLE_TIMEOUT_FLOOR_SEC = 180
@@ -218,10 +226,10 @@ def _number(value: object) -> Optional[float]:
     return number if math.isfinite(number) else None
 
 
-def oracle_profile_contract(profile: str, smoke: bool) -> Dict[str, int | str]:
+def oracle_profile_contract(profile: str, smoke: bool) -> Dict[str, int | float | str]:
     """Return the fixed event budget and pacing for one controlled profile."""
     if profile == "burst":
-        return {
+        contract: Dict[str, int | float | str] = {
             "profile": profile,
             "threads": SMOKE_ORACLE_THREADS if smoke else FORMAL_ORACLE_THREADS,
             "events_per_thread": (
@@ -231,8 +239,8 @@ def oracle_profile_contract(profile: str, smoke: bool) -> Dict[str, int | str]:
             ),
             "interval_us": 0,
         }
-    if profile == NORMAL_PROFILE:
-        return {
+    elif profile == NORMAL_PROFILE:
+        contract = {
             "profile": profile,
             "threads": (
                 NORMAL_SMOKE_ORACLE_THREADS
@@ -246,12 +254,43 @@ def oracle_profile_contract(profile: str, smoke: bool) -> Dict[str, int | str]:
             ),
             "interval_us": NORMAL_INTERVAL_US,
         }
-    raise RuntimeError(f"unsupported controlled-targeted oracle profile: {profile}")
+    elif profile == NORMAL_5K_PROFILE:
+        contract = {
+            "profile": profile,
+            "threads": (
+                NORMAL_5K_SMOKE_ORACLE_THREADS
+                if smoke
+                else NORMAL_5K_FORMAL_ORACLE_THREADS
+            ),
+            "events_per_thread": (
+                NORMAL_5K_SMOKE_ORACLE_EVENTS_PER_THREAD
+                if smoke
+                else NORMAL_5K_FORMAL_ORACLE_EVENTS_PER_THREAD
+            ),
+            "interval_us": NORMAL_5K_INTERVAL_US,
+        }
+    else:
+        raise RuntimeError(
+            f"unsupported controlled-targeted oracle profile: {profile}"
+        )
+    threads = int(contract["threads"])
+    events_per_thread = int(contract["events_per_thread"])
+    interval_us = int(contract["interval_us"])
+    contract["total_events"] = threads * events_per_thread
+    contract["target_events_per_sec"] = (
+        0.0 if interval_us == 0 else threads * 1_000_000.0 / interval_us
+    )
+    return contract
+
+
+def is_normal_profile(profile: str) -> bool:
+    """Return whether the profile uses the shared paced normal-load policy."""
+    return profile in NORMAL_PROFILES
 
 
 def oracle_acceptance_contract(profile: str) -> Dict[str, object]:
     """Return the profile-specific capture acceptance policy for the manifest."""
-    if profile == NORMAL_PROFILE:
+    if is_normal_profile(profile):
         return {
             "nodrop-targeted": {
                 "minimum_success_ratio": 1.0,
@@ -365,7 +404,7 @@ def controlled_oracle_acceptance(
             return "incomplete-nodrop-loss", "NoDrop loss conservation is not exact"
         return "conclusive", "NoDrop exact oracle and loss conservation passed"
 
-    if oracle_profile != NORMAL_PROFILE:
+    if not is_normal_profile(oracle_profile):
         if _number(row.get("driver_drops")) != 0.0:
             return (
                 "incomplete-driver-drops",
@@ -396,11 +435,11 @@ def controlled_oracle_acceptance(
 def controlled_oracle_runtime_acceptance(
     mode: str, row: Mapping[str, object]
 ) -> Tuple[str, str]:
-    """Allow legacy burst Sysdig diagnostics without weakening normal-1k."""
+    """Allow burst Sysdig diagnostics without weakening paced profiles."""
     result, reason = controlled_oracle_acceptance(mode, row)
     profile = str(row.get("oracle_profile", "burst") or "burst")
     if (
-        profile != NORMAL_PROFILE
+        not is_normal_profile(profile)
         and mode.startswith("sysdig-")
         and result in {"incomplete-oracle", "incomplete-driver-drops"}
     ):
@@ -508,8 +547,8 @@ def validate_contract(args: object) -> None:
                 f"controlled-targeted profile {profile} fixes oracle {key}="
                 f"{expected[key]}"
             )
-    if profile == NORMAL_PROFILE and not getattr(args, "smoke", False) and repeats != FORMAL_MIN_REPEATS:
-        raise RuntimeError("normal-1k formal runs require exactly 10 repeats")
+    if is_normal_profile(profile) and not getattr(args, "smoke", False) and repeats != FORMAL_MIN_REPEATS:
+        raise RuntimeError(f"{profile} formal runs require exactly 10 repeats")
 
 
 def _read_json_status(ctl: Path, state_file: Path) -> Tuple[Dict[str, object], str]:
@@ -722,7 +761,7 @@ def build_summary(rows: Sequence[Mapping[str, object]], repeats: int, smoke: boo
                 metric == "throughput_value"
                 and numbers
                 and not smoke
-                and oracle_profile != NORMAL_PROFILE
+                and not is_normal_profile(oracle_profile)
                 and coefficient_of_variation(numbers) > 0.05
             ):
                 summary["conclusion"] = "inconclusive"
@@ -734,8 +773,10 @@ def validate_completed_result(
     out_dir: Path | str, *, repeats: int, smoke: bool, oracle_profile: str = "burst"
 ) -> None:
     """Validate the copied controlled-targeted result before reporting it."""
-    if oracle_profile == NORMAL_PROFILE and not smoke and repeats != FORMAL_MIN_REPEATS:
-        raise RuntimeError("normal-1k copied result requires exactly 10 repeats")
+    if is_normal_profile(oracle_profile) and not smoke and repeats != FORMAL_MIN_REPEATS:
+        raise RuntimeError(
+            f"{oracle_profile} copied result requires exactly 10 repeats"
+        )
     root = Path(out_dir)
     manifest_path = root / "manifest.json"
     summary_path = root / "summary.tsv"
@@ -772,25 +813,32 @@ def validate_completed_result(
     if manifest.get("oracle_profile") != oracle_profile:
         raise RuntimeError("controlled-targeted oracle profile does not match")
     overhead_contract = manifest.get("overhead_comparison", {})
-    if oracle_profile == NORMAL_PROFILE:
+    if is_normal_profile(oracle_profile):
         if overhead_contract.get("status") != "complete":
-            raise RuntimeError("normal-1k overhead comparison is incomplete")
+            raise RuntimeError(
+                f"{oracle_profile} overhead comparison is incomplete"
+            )
         if overhead_contract.get("stability") != "conclusive":
-            raise RuntimeError("normal-1k overhead stability is inconclusive")
+            raise RuntimeError(
+                f"{oracle_profile} overhead stability is inconclusive"
+            )
         if (
             overhead_contract.get("cv_gate_metric")
             != "extra_single_core_pct"
             or overhead_contract.get("diagnostic_cv_metrics")
             != ["delta_total_cpu_usec", "relative_overhead_pct"]
         ):
-            raise RuntimeError("normal-1k overhead CV policy is invalid")
+            raise RuntimeError(
+                f"{oracle_profile} overhead CV policy is invalid"
+            )
     oracle_contract = manifest.get("oracle", {})
     for key in ("threads", "events_per_thread", "interval_us"):
         if int(oracle_contract.get(key, -1)) != int(expected_oracle[key]):
             raise RuntimeError(f"controlled-targeted oracle {key} does not match")
-    expected_target_rate = (
-        1000.0 if oracle_profile == NORMAL_PROFILE else 0.0
-    )
+    expected_total_events = int(expected_oracle["total_events"])
+    if int(oracle_contract.get("total_events", -1)) != expected_total_events:
+        raise RuntimeError("controlled-targeted oracle total event budget does not match")
+    expected_target_rate = float(expected_oracle["target_events_per_sec"])
     manifest_target_rate = _number(oracle_contract.get("target_events_per_sec"))
     if manifest_target_rate != expected_target_rate:
         raise RuntimeError("controlled-targeted oracle target rate does not match")
@@ -813,14 +861,23 @@ def validate_completed_result(
     ):
         raise RuntimeError("controlled-targeted raw rows mix pacing intervals")
     for row in raw_values:
+        if _oracle_count(row, "oracle_expected") != expected_total_events:
+            raise RuntimeError(
+                "controlled-targeted raw row does not match the profile event budget"
+            )
+        row_target_rate = _number(row.get("oracle_target_events_per_sec"))
+        if row_target_rate != expected_target_rate:
+            raise RuntimeError(
+                "controlled-targeted raw row does not match the profile target rate"
+            )
         mode = str(row.get("mode", ""))
         oracle_result, oracle_reason = controlled_oracle_runtime_acceptance(mode, row)
         if mode != "baseline" and oracle_result not in {"conclusive", "diagnostic"}:
             raise RuntimeError(
                 f"controlled-targeted raw oracle policy failed for {mode}: {oracle_reason}"
             )
-        if oracle_profile == NORMAL_PROFILE:
-            target_rate = _number(row.get("oracle_target_events_per_sec"))
+        if is_normal_profile(oracle_profile):
+            target_rate = row_target_rate
             achieved_rate = _number(row.get("throughput_value"))
             if (
                 target_rate is None
@@ -828,13 +885,17 @@ def validate_completed_result(
                 or target_rate <= 0
                 or achieved_rate is None
             ):
-                raise RuntimeError("normal-1k raw row is missing pacing rate evidence")
+                raise RuntimeError(
+                    f"{oracle_profile} raw row is missing pacing rate evidence"
+                )
             ratio = achieved_rate / target_rate
             lower = 0.50 if smoke else 0.80
             upper = 1.50 if smoke else 1.20
             if not lower <= ratio <= upper:
-                raise RuntimeError("normal-1k raw row is outside the pacing rate gate")
-    if oracle_profile == NORMAL_PROFILE:
+                raise RuntimeError(
+                    f"{oracle_profile} raw row is outside the pacing rate gate"
+                )
+    if is_normal_profile(oracle_profile):
         for row in raw_values:
             for field in (
                 "oracle_elapsed_ns",
@@ -864,7 +925,7 @@ def validate_completed_result(
             )
         if (
             not smoke
-            and oracle_profile != NORMAL_PROFILE
+            and not is_normal_profile(oracle_profile)
             and float(row.get("throughput_value_cv", "inf")) > 0.05
         ):
             raise RuntimeError(f"controlled-targeted throughput CV exceeds 5%: {row.get('mode')}")
@@ -872,7 +933,7 @@ def validate_completed_result(
         raise RuntimeError("controlled-targeted invariant violations are non-empty")
     paired_lines = paired_path.read_text(encoding="utf-8").splitlines()
     if (
-        oracle_profile == NORMAL_PROFILE
+        is_normal_profile(oracle_profile)
         and len(paired_lines) != (len(MODES) - 1) * repeats + 1
     ):
         raise RuntimeError("controlled-targeted paired overhead row count is invalid")
@@ -914,11 +975,11 @@ def validate_completed_result(
                 raise RuntimeError(
                     f"controlled-targeted paired overhead does not preserve {field}"
                 )
-    if oracle_profile == NORMAL_PROFILE and not overhead_comparison_complete(
+    if is_normal_profile(oracle_profile) and not overhead_comparison_complete(
         paired_rows, repeats
     ):
         raise RuntimeError(
-            "normal-1k controlled-targeted overhead evidence is incomplete"
+            f"{oracle_profile} controlled-targeted overhead evidence is incomplete"
         )
     overhead_lines = overhead_summary_path.read_text(encoding="utf-8").splitlines()
     if len(overhead_lines) != len(MODES):
@@ -930,7 +991,7 @@ def validate_completed_result(
     ]
     if {row.get("mode") for row in overhead_rows} != set(MODES[1:]):
         raise RuntimeError("controlled-targeted overhead summary modes are invalid")
-    if oracle_profile == NORMAL_PROFILE:
+    if is_normal_profile(oracle_profile):
         for row in overhead_rows:
             if row.get("samples") != str(repeats):
                 raise RuntimeError("controlled-targeted overhead summary is incomplete")
@@ -1143,7 +1204,7 @@ def build_overhead_summary(
             )
         extra_cv = _number(summary.get("extra_single_core_pct_cv"))
         if (
-            summary["oracle_profile"] == NORMAL_PROFILE
+            is_normal_profile(str(summary["oracle_profile"]))
             and summary["result"] == "conclusive"
             and (extra_cv is None or extra_cv > NORMAL_OVERHEAD_CV_LIMIT)
         ):
@@ -1349,14 +1410,15 @@ class ControlledTargetedComparison:
         )
         if int(values.get("oracle_elapsed_ns", "0")) < int(minimum_elapsed_ns * 0.95):
             raise RuntimeError("common_event_oracle did not honor the pacing interval")
-        if self.oracle_profile == NORMAL_PROFILE:
+        if is_normal_profile(self.oracle_profile):
             target_rate = self.oracle_threads * 1_000_000.0 / self.oracle_interval_us
             lower = 0.50 if self.args.smoke else 0.80
             upper = 1.50 if self.args.smoke else 1.20
             achieved_ratio = throughput / target_rate
             if not lower <= achieved_ratio <= upper:
                 raise RuntimeError(
-                    "common_event_oracle achieved rate is outside the normal-1k pacing gate"
+                    "common_event_oracle achieved rate is outside the "
+                    f"{self.oracle_profile} pacing gate"
                 )
         return values, result
 
@@ -1560,7 +1622,7 @@ class ControlledTargetedComparison:
                 before_dmesg = before_result.stdout.splitlines()
             cgroups = CaseCgroups(
                 case_name,
-                required=not self.args.smoke or self.oracle_profile == NORMAL_PROFILE,
+                required=not self.args.smoke or is_normal_profile(self.oracle_profile),
             )
             row["capture_scope"] = COMPARABILITY
             if mode == "nodrop-targeted":
@@ -1578,13 +1640,13 @@ class ControlledTargetedComparison:
             for role in ("workload", "collector"):
                 window_before[role] = cgroups.metrics(
                     role,
-                    strict=not self.args.smoke or self.oracle_profile == NORMAL_PROFILE,
+                    strict=not self.args.smoke or is_normal_profile(self.oracle_profile),
                 )
             values, _ = self._run_oracle(case_dir, cgroups)
             for role in ("workload", "collector"):
                 window_after[role] = cgroups.metrics(
                     role,
-                    strict=not self.args.smoke or self.oracle_profile == NORMAL_PROFILE,
+                    strict=not self.args.smoke or is_normal_profile(self.oracle_profile),
                 )
                 before_cpu = int(window_before[role].get("cpu_usec", 0))
                 after_cpu = int(window_after[role].get("cpu_usec", 0))
@@ -1767,7 +1829,7 @@ class ControlledTargetedComparison:
             if cgroups is not None:
                 try:
                     strict_cgroup = (
-                        not self.args.smoke or self.oracle_profile == NORMAL_PROFILE
+                        not self.args.smoke or is_normal_profile(self.oracle_profile)
                     )
                     metrics = cgroups.metrics("workload", strict=strict_cgroup)
                     row.update(_metric_prefix("workload", metrics))
@@ -1860,7 +1922,7 @@ class ControlledTargetedComparison:
             len(summary) != len(MODES)
             or "failed" in summary_conclusions
             or (
-                self.oracle_profile == NORMAL_PROFILE
+                is_normal_profile(self.oracle_profile)
                 and len(paired_overhead) != (len(MODES) - 1) * self.repeats
             )
         ):
@@ -1900,16 +1962,16 @@ class ControlledTargetedComparison:
                 "rule": (
                     "NoDrop exact oracle and zero loss; Sysdig ratio >= 0.999, "
                     "missing retained, duplicates/unexpected/driver_drops zero"
-                    if self.oracle_profile == NORMAL_PROFILE
+                    if is_normal_profile(self.oracle_profile)
                     else "NoDrop exact oracle and zero loss; Sysdig oracle and driver "
                     "counters retained as diagnostic results"
                 ),
             },
         })
-        if self.oracle_profile == NORMAL_PROFILE and not strict_overhead_complete:
+        if is_normal_profile(self.oracle_profile) and not strict_overhead_complete:
             self.manifest["status"] = "failed"
             self.manifest["conclusion"] = "incomplete-overhead"
-        elif self.oracle_profile == NORMAL_PROFILE and not overhead_stable:
+        elif is_normal_profile(self.oracle_profile) and not overhead_stable:
             self.manifest["status"] = "failed"
             self.manifest["conclusion"] = "inconclusive-overhead-cv"
         write_json_atomic(self.out_dir / "manifest.json", self.manifest)
@@ -1932,6 +1994,7 @@ class ControlledTargetedComparison:
                 "threads": self.oracle_threads,
                 "events_per_thread": self.oracle_events,
                 "interval_us": self.oracle_interval_us,
+                "total_events": self.oracle_threads * self.oracle_events,
                 "target_events_per_sec": (
                     0.0
                     if self.oracle_interval_us == 0
@@ -1940,9 +2003,9 @@ class ControlledTargetedComparison:
                 "pacing": "absolute-monotonic-no-catch-up",
                 "achieved_rate_ratio_gate": (
                     {"minimum": 0.50, "maximum": 1.50}
-                    if self.args.smoke and self.oracle_profile == NORMAL_PROFILE
+                    if self.args.smoke and is_normal_profile(self.oracle_profile)
                     else {"minimum": 0.80, "maximum": 1.20}
-                    if self.oracle_profile == NORMAL_PROFILE
+                    if is_normal_profile(self.oracle_profile)
                     else None
                 ),
             },
@@ -2045,7 +2108,8 @@ def run_controlled_targeted_comparison(args) -> None:
 
 __all__ = [
     "SUITE", "SCHEMA", "COMPARABILITY", "MODES", "WORKLOADS", "SNAPLEN",
-    "NORMAL_PROFILE", "oracle_profile_contract", "oracle_acceptance_contract",
+    "NORMAL_PROFILE", "NORMAL_5K_PROFILE", "NORMAL_PROFILES", "ORACLE_PROFILES",
+    "is_normal_profile", "oracle_profile_contract", "oracle_acceptance_contract",
     "oracle_workload_timeout_sec",
     "controlled_oracle_acceptance", "controlled_oracle_runtime_acceptance",
     "TARGETED_STATE_MODE", "derive_target_comm", "nodrop_start_argv",
@@ -2068,7 +2132,7 @@ def _cli() -> int:
     validate.add_argument("--repeats", type=int, required=True)
     validate.add_argument("--smoke", action="store_true")
     validate.add_argument(
-        "--oracle-profile", choices=("burst", NORMAL_PROFILE), default="burst"
+        "--oracle-profile", choices=ORACLE_PROFILES, default="burst"
     )
     args = parser.parse_args()
     if args.command == "validate-result":

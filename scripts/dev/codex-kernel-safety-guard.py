@@ -35,12 +35,15 @@ COMPLETE_SMOKE_TARGETS = {
     "guest-sysdig-bench-smoke",
     "sysdig-bench-smoke",
 }
-CONTROLLED_TARGETED_TARGETS = {
-    "sysdig-targeted-bench-smoke",
-    "sysdig-targeted-bench",
-    "sysdig-targeted-normal-bench-smoke",
-    "sysdig-targeted-normal-bench",
+CONTROLLED_TARGETED_TARGET_PROFILES = {
+    "sysdig-targeted-bench-smoke": "burst",
+    "sysdig-targeted-bench": "burst",
+    "sysdig-targeted-normal-bench-smoke": "normal-1k",
+    "sysdig-targeted-normal-bench": "normal-1k",
+    "sysdig-targeted-normal-5k-bench-smoke": "normal-5k",
+    "sysdig-targeted-normal-5k-bench": "normal-5k",
 }
+CONTROLLED_TARGETED_TARGETS = set(CONTROLLED_TARGETED_TARGET_PROFILES)
 SYSDIG_MODES = {
     "baseline",
     "nodrop-global",
@@ -274,7 +277,7 @@ def controlled_targeted_assignments(
     if smoke not in (None, expected_smoke):
         return False, f"{target} fixes CONTROLLED_TARGETED_SMOKE={expected_smoke}"
     profile = one("CONTROLLED_TARGETED_PROFILE")
-    expected_profile = "normal-1k" if "-normal-" in target else "burst"
+    expected_profile = CONTROLLED_TARGETED_TARGET_PROFILES[target]
     if profile not in (None, expected_profile):
         return False, f"{target} fixes CONTROLLED_TARGETED_PROFILE={expected_profile}"
     modes = one("CONTROLLED_TARGETED_MODES")
@@ -299,7 +302,11 @@ def controlled_targeted_assignments(
     if repeats is not None:
         if target.endswith("-smoke") and repeats != "1":
             return False, "controlled targeted smoke requires BENCH_REPEATS=1"
-        if "-normal-" in target and not target.endswith("-smoke") and repeats != "10":
+        if (
+            expected_profile in {"normal-1k", "normal-5k"}
+            and not target.endswith("-smoke")
+            and repeats != "10"
+        ):
             return False, "normal-load controlled targeted benchmark requires BENCH_REPEATS=10"
         if not target.endswith("-smoke") and int(repeats) < 10:
             return False, "controlled targeted benchmark requires BENCH_REPEATS>=10"

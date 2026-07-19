@@ -357,6 +357,11 @@ class CodexHookGuardTests(unittest.TestCase):
             "make sysdig-targeted-normal-bench VM=nodrop-compare-68 "
             "BENCH_REPEATS=10 BENCH_SEED=42"
         )
+        self.assert_allowed("make sysdig-targeted-normal-5k-bench-smoke")
+        self.assert_allowed(
+            "make sysdig-targeted-normal-5k-bench VM=nodrop-compare-68 "
+            "BENCH_REPEATS=10 BENCH_SEED=42"
+        )
 
     def test_controlled_targeted_target_rejects_scope_overrides(self) -> None:
         commands = (
@@ -399,6 +404,20 @@ class CodexHookGuardTests(unittest.TestCase):
             ),
             (
                 "make sysdig-targeted-normal-bench BENCH_REPEATS=9",
+                "BENCH_REPEATS=10",
+            ),
+            (
+                "make sysdig-targeted-normal-bench "
+                "CONTROLLED_TARGETED_PROFILE=normal-5k",
+                "CONTROLLED_TARGETED_PROFILE=normal-1k",
+            ),
+            (
+                "make sysdig-targeted-normal-5k-bench "
+                "CONTROLLED_TARGETED_PROFILE=normal-1k",
+                "CONTROLLED_TARGETED_PROFILE=normal-5k",
+            ),
+            (
+                "make sysdig-targeted-normal-5k-bench BENCH_REPEATS=12",
                 "BENCH_REPEATS=10",
             ),
             (

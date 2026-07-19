@@ -12,7 +12,10 @@ from pathlib import Path
 
 from lua_overhead_suite import run_lua_overhead_suite
 from sysdig_comparison_suite import run_sysdig_comparison_suite
-from controlled_targeted_comparison import run_controlled_targeted_comparison
+from controlled_targeted_comparison import (
+    ORACLE_PROFILES as CONTROLLED_ORACLE_PROFILES,
+    run_controlled_targeted_comparison,
+)
 
 
 def parse_args() -> argparse.Namespace:
@@ -104,7 +107,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--oracle-events-per-thread", type=int, default=0)
     parser.add_argument(
         "--oracle-profile",
-        choices=("burst", "normal-1k"),
+        choices=CONTROLLED_ORACLE_PROFILES,
         default="burst",
         help="controlled-targeted oracle pacing contract",
     )

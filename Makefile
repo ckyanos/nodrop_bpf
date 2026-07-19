@@ -84,6 +84,7 @@ endif
 	demo-check demo-runtime monitor-mt-smoke watermark-smoke raw-output-failure-smoke armed-stop-smoke xstate-smoke bench-smoke bench sysdig-bench-provision sysdig-bench-smoke sysdig-bench sysdig-bench-formal guest-build guest-smoke \
 	sysdig-targeted-bench-smoke sysdig-targeted-bench \
 	sysdig-targeted-normal-bench-smoke sysdig-targeted-normal-bench \
+	sysdig-targeted-normal-5k-bench-smoke sysdig-targeted-normal-5k-bench \
 	results-publish results-check \
 	demo-showcase lua-bench-smoke lua-bench lua-bench-noise-smoke guest-lua-smoke guest-falco-smoke guest-demo-runtime \
 	guest-demo-showcase guest-monitor-mt-smoke guest-watermark-smoke guest-raw-output-failure-smoke guest-armed-stop-smoke guest-xstate-smoke guest-bench-smoke guest-bench guest-sysdig-bench-provision guest-sysdig-bench-smoke guest-sysdig-bench-formal guest-lua-bench-smoke guest-lua-bench guest-lua-bench-noise-smoke install uninstall clean \
@@ -130,6 +131,8 @@ help:
 		'  make sysdig-targeted-bench - run the controlled workload-filtered comparison' \
 		'  make sysdig-targeted-normal-bench-smoke - run the paced normal-load comparison smoke' \
 		'  make sysdig-targeted-normal-bench - run the paced normal-load comparison' \
+		'  make sysdig-targeted-normal-5k-bench-smoke - run the paced 5k normal-load comparison smoke' \
+		'  make sysdig-targeted-normal-5k-bench - run the paced 5k normal-load comparison' \
 		'  make bench-smoke     - compatibility alias for sysdig-bench-smoke' \
 		'  make bench           - compatibility alias for sysdig-bench' \
 		'  make results-publish - publish two clean accepted benchmark series' \
@@ -331,6 +334,23 @@ sysdig-targeted-normal-bench-smoke:
 sysdig-targeted-normal-bench:
 	@$(call run_vm,sysdig-bench-smoke)
 
+# Higher-rate normal-load comparison.  Keep this as a distinct profile and
+# entry point so its 5,000-event/s pacing contract cannot be relabeled as 1k.
+sysdig-targeted-normal-5k-bench-smoke sysdig-targeted-normal-5k-bench: VM = nodrop-compare-68
+sysdig-targeted-normal-5k-bench-smoke sysdig-targeted-normal-5k-bench: override CONTROLLED_TARGETED := 1
+sysdig-targeted-normal-5k-bench-smoke sysdig-targeted-normal-5k-bench: override CONTROLLED_TARGETED_PROFILE := normal-5k
+sysdig-targeted-normal-5k-bench-smoke: override CONTROLLED_TARGETED_SMOKE := 1
+sysdig-targeted-normal-5k-bench-smoke: override BENCH_REPEATS := 1
+sysdig-targeted-normal-5k-bench: override CONTROLLED_TARGETED_SMOKE := 0
+sysdig-targeted-normal-5k-bench: override BENCH_REPEATS := 10
+sysdig-targeted-normal-5k-bench: VM_TIMEOUT = $(SYSDIG_BENCH_VM_TIMEOUT)
+
+sysdig-targeted-normal-5k-bench-smoke:
+	@$(call run_vm,sysdig-bench-smoke)
+
+sysdig-targeted-normal-5k-bench:
+	@$(call run_vm,sysdig-bench-smoke)
+
 sysdig-bench:
 	@$(call run_vm,sysdig-bench-formal)
 
@@ -496,6 +516,12 @@ guest-sysdig-bench-smoke: guest-build
 				suite_args+=(--oracle-threads 1 --oracle-events-per-thread 100 --oracle-interval-us 1000); \
 			else \
 				suite_args+=(--oracle-threads 1 --oracle-events-per-thread 60000 --oracle-interval-us 1000); \
+			fi; \
+		elif [[ "$(CONTROLLED_TARGETED_PROFILE)" == "normal-5k" ]]; then \
+			if [[ "$(CONTROLLED_TARGETED_SMOKE)" == "1" ]]; then \
+				suite_args+=(--oracle-threads 1 --oracle-events-per-thread 300 --oracle-interval-us 200); \
+			else \
+				suite_args+=(--oracle-threads 1 --oracle-events-per-thread 300000 --oracle-interval-us 200); \
 			fi; \
 		elif [[ "$(CONTROLLED_TARGETED_SMOKE)" == "1" ]]; then \
 			suite_args+=(--oracle-threads 2 --oracle-events-per-thread 100); \

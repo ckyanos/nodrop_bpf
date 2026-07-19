@@ -5742,6 +5742,10 @@ CONTROLLED_TARGETED_PROFILE=normal-1k
 check_selection sysdig-bench-smoke 1 1 "${fixed_modes}" common_event_oracle 1 42 0
 check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 42 0
 check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 11 42 2
+CONTROLLED_TARGETED_PROFILE=normal-5k
+check_selection sysdig-bench-smoke 1 1 "${fixed_modes}" common_event_oracle 1 42 0
+check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 42 0
+check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 11 42 2
 CONTROLLED_TARGETED_PROFILE=invalid
 check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 42 2
 CONTROLLED_TARGETED_PROFILE=burst
@@ -5781,6 +5785,8 @@ check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 4
             "sysdig-targeted-bench:",
             "sysdig-targeted-normal-bench-smoke:",
             "sysdig-targeted-normal-bench:",
+            "sysdig-targeted-normal-5k-bench-smoke:",
+            "sysdig-targeted-normal-5k-bench:",
             "override CONTROLLED_TARGETED := 1",
             "override CONTROLLED_TARGETED_SMOKE := 1",
             "override CONTROLLED_TARGETED_SMOKE := 0",
@@ -5801,7 +5807,18 @@ check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 4
             "override CONTROLLED_TARGETED_PROFILE := normal-1k", makefile
         )
         self.assertIn(
+            "override CONTROLLED_TARGETED_PROFILE := normal-5k", makefile
+        )
+        self.assertIn(
             "--oracle-events-per-thread 60000 --oracle-interval-us 1000",
+            makefile,
+        )
+        self.assertIn(
+            "--oracle-events-per-thread 300 --oracle-interval-us 200",
+            makefile,
+        )
+        self.assertIn(
+            "--oracle-events-per-thread 300000 --oracle-interval-us 200",
             makefile,
         )
         self.assertEqual(
@@ -5837,6 +5854,8 @@ check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 4
             ("sysdig-targeted-bench", "10", "0", "14400", "burst"),
             ("sysdig-targeted-normal-bench-smoke", "1", "1", "900", "normal-1k"),
             ("sysdig-targeted-normal-bench", "10", "0", "14400", "normal-1k"),
+            ("sysdig-targeted-normal-5k-bench-smoke", "1", "1", "900", "normal-5k"),
+            ("sysdig-targeted-normal-5k-bench", "10", "0", "14400", "normal-5k"),
         )
         makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
         self.assertIn(
@@ -5845,6 +5864,14 @@ check_selection sysdig-bench-smoke 1 0 "${fixed_modes}" common_event_oracle 10 4
         )
         self.assertIn(
             "suite_args+=(--oracle-threads 1 --oracle-events-per-thread 60000 --oracle-interval-us 1000)",
+            makefile,
+        )
+        self.assertIn(
+            "suite_args+=(--oracle-threads 1 --oracle-events-per-thread 300 --oracle-interval-us 200)",
+            makefile,
+        )
+        self.assertIn(
+            "suite_args+=(--oracle-threads 1 --oracle-events-per-thread 300000 --oracle-interval-us 200)",
             makefile,
         )
         for target, repeats, smoke, timeout, profile in cases:
