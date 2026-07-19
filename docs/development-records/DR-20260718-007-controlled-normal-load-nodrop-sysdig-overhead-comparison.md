@@ -4,20 +4,20 @@ title: controlled normal-load NoDrop Sysdig overhead comparison
 status: in_progress
 type: benchmark
 created_at: 2026-07-18T20:25:02Z
-updated_at: 2026-07-19T05:56:16Z
+updated_at: 2026-07-19T06:49:24Z
 branch: observability
 base_commit: fe3c4323f7b0d5bc4a62171aa2edf56843928f9f
 completion_commit: pending
 risk_level: high
-runtime_validation: focused checks, kmod-noble-68 build/lifecycle smoke, and normal-load complete smoke passed; formal batch pending
-benchmark_phase: formal
-benchmark_failure_gate: clear
-benchmark_blocker: none
-benchmark_focused_evidence: /srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054937Z-f9f771d/
-benchmark_focused_commit: 895cae9449521a7af381e86a725c5f80c1280cdd
-benchmark_complete_smoke_evidence: /srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T055353Z-e809c72/guest-results/bench/
-benchmark_complete_smoke_commit: e809c720ee9ac2455b8ae10ceeb2333ea030d615
-benchmark_candidate_commit: e809c720ee9ac2455b8ae10ceeb2333ea030d615
+runtime_validation: formal batch completed; all 44 rows passed lifecycle/oracle/restore gates, but the predeclared extra-single-core CV gate rejected NoDrop and Sysdig kmod
+benchmark_phase: triage
+benchmark_failure_gate: open
+benchmark_blocker: normal-load-cv-inconclusive-005
+benchmark_focused_evidence: pending
+benchmark_focused_commit: pending
+benchmark_complete_smoke_evidence: pending
+benchmark_complete_smoke_commit: pending
+benchmark_candidate_commit: pending
 ---
 
 # Goal and success criteria
@@ -124,10 +124,15 @@ Success requires:
   scheduling noise enough for every mode's `extra_single_core_pct` block to
   satisfy the predeclared 0.20 CV limit. A fresh complete block above that limit
   falsifies H1; it is retained as inconclusive and is not retried selectively.
+  The formal batch falsified H1 for NoDrop (`CV=0.790918`) and Sysdig kmod
+  (`CV=1.084238`), while modern-BPF passed (`CV=0.069485`).
 - Hypothesis H2: the first Sysdig kmod deficit (36 of 100,000 marked events)
   represents bounded filtered-output incompleteness rather than driver loss.
   A Sysdig row with ratio below 0.999, any duplicate/unexpected event, or any
   driver drop falsifies H2 and fails the fresh batch.
+  The formal batch supports H2: four kmod rows had 4/7/6/12 missing events,
+  all ratios remained at least `0.9998`, and driver drops/duplicates/unexpected
+  were zero.
 - Wall-clock bound: at most 2.5 hours for implementation and focused checks,
   1 hour for smoke/audit, 4 hours for the single complete formal batch, and
   1 hour for final audit/recording. No correction-109 or system-global branch
@@ -165,6 +170,7 @@ Success requires:
 | 2026-07-19 05:44 | Bound `benchmark_focused_commit` to clean source commit `895cae9449521a7af381e86a725c5f80c1280cdd`; read-only Host/Guest preflight confirmed Host taint `0` and `kmod-noble-68` `shut off` at `clean`. | Record-only transition is ready for the required VM build and lifecycle smoke. |
 | 2026-07-19 05:51 | `make vm-build VM=kmod-noble-68`; `make smoke VM=kmod-noble-68`; audited runner, Guest module/BPF, dmesg, and restoration artifacts. | Build PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054815Z-f9f771d/`; smoke PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054937Z-f9f771d/`. Guest ended `shut off/clean`, Host taint stayed `0`, final Guest module inventory was empty, and no crash/STOP_PENDING/unexpected dmesg gate occurred. Opened the complete-smoke phase in this record-only transition; candidate is `SELF`. |
 | 2026-07-19 05:56 | `make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68`; audited v3 manifest, raw/paired/overhead tables, all eight rows, case cleanup, dmesg, module/BPF state, and Host/Guest restoration. | PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T055353Z-e809c72/guest-results/bench/`. Profile `normal-1k`, one warm-up plus one measured row per mode, target rate 1,000/s, all NoDrop and Sysdig measured oracle ratios 1.0, zero NoDrop loss/invariant and Sysdig driver drops, `overhead_comparison=complete/conclusive`, and final module/VM/Host state clean. Formal transition is authorized on the same frozen candidate. |
+| 2026-07-19 06:49 | `make sysdig-targeted-normal-bench VM=nodrop-compare-68 BENCH_REPEATS=10 BENCH_SEED=20260713`; audited the complete retained result and restoration evidence. | The single authorized 44-row batch completed with `cleanup_status=ok`, `module_loaded_after=0`, `dmesg_bad_count=0`, exact NoDrop oracle/loss gates, and Sysdig ratios at least `0.9998` with zero driver drops/duplicates/unexpected. The result is rejected only as `inconclusive-overhead-cv`: NoDrop `extra_single_core_pct_cv=0.790918`, Sysdig kmod `1.084238`, modern-BPF `0.069485`. Run is sealed; no retry or row replacement is allowed. Evidence: `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T055903Z-584f46b/guest-results/bench/`. Failure gate reopened under `normal-load-cv-inconclusive-005`; candidate/evidence fields reset to pending. |
 
 # Change summary
 
@@ -196,6 +202,7 @@ public result changed.
 | `make vm-build VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054815Z-f9f771d/` |
 | `make smoke VM=kmod-noble-68` (focused candidate) | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054937Z-f9f771d/`; Guest/Host state restored. |
 | `make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68` (complete smoke) | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T055353Z-e809c72/guest-results/bench/`; v3 normal-1k contract and restoration audited. |
+| `make sysdig-targeted-normal-bench VM=nodrop-compare-68 BENCH_REPEATS=10 BENCH_SEED=20260713` (single formal batch) | fail/inconclusive | `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T055903Z-584f46b/guest-results/bench/`; only extra-single-core CV gate failed; no lifecycle/oracle/restore failure. |
 | `make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T213057Z-d71d0ac/` |
 | `make sysdig-targeted-normal-bench VM=nodrop-compare-68 BENCH_REPEATS=10 BENCH_SEED=20260713` | fail/inconclusive | Complete batch retained at `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T213453Z-29ea392/`; strict gate rejected incomplete Sysdig kmod oracle and CV. |
 
@@ -212,6 +219,7 @@ public result changed.
 | normal-load-redo-contract-002 | user_correction | The user rejected stopping at the first inconclusive ten-second batch and required the comparison to be redone. | The old contract used a short window for an approximately one-percent-of-one-core signal and incorrectly allowed the unstable relative-to-small-baseline ratio to participate in the 20% stability gate; it also treated any Sysdig filtered-output miss as equivalent to an invalid overhead measurement despite zero driver drops. | Extend formal cases to 60,000 paced calls, gate only `extra_single_core_pct`, retain relative overhead as diagnostic, require exact NoDrop capture, and define a transparent Sysdig-only 0.999 oracle floor with zero duplicate/unexpected/driver-drop counts. Separate the evidence with a new manifest schema and run one fresh all-row batch. | Focused tests, smoke, and the fresh formal artifact are pending. | test; promote the contract into runner/VM/Hook tests, with aligned benchmark Skill and bilingual developer documentation |
 | normal-make-dry-run-recipe-boundary-003 | failure | Two VM-runner tests failed while checking the new 100/60,000 oracle budgets. | A top-level `make -n` of the VM-backed target prints the Host `run-vm.sh` invocation but does not recurse into and expand the Guest-only `guest-sysdig-bench-smoke` recipe. | Keep `make -n` assertions for VM, snapshot, profile, repeats, and timeout; verify the Guest oracle arguments from the tracked Makefile recipe instead. | First focused VM-runner run failed 2/79 with the absent-argv assertion; the corrected rerun is pending. | test; promoted to `scripts/tests/test_lua_benchmark_vm_runner.py` |
 | normal-profile-gate-isolation-004 | failure | Independent review found that the first implementation applied the new normal-load Sysdig threshold to burst rows and reused one classifier for runtime acceptance and paired diagnostic status. | The policy discriminant was not threaded through both consumers; copied-result validation also trusted a row's self-reported target rate instead of binding it to the manifest's 1,000 events/s contract. | Split strict paired classification from burst-compatible runtime acceptance, scope the 0.999/zero-drop rule to `normal-1k`, preserve burst `incomplete-*` diagnostics, and require manifest/raw target rate equality plus raw-count ratio recomputation. | Corrected focused runner 25/25; burst regression, forged target-rate, ratio round-trip, and exact-ten fixtures pass. | test; promoted to `scripts/tests/controlled_targeted_comparison.py` and `scripts/tests/test_controlled_targeted_comparison.py` |
+| normal-load-cv-inconclusive-005 | failure | The one authorized 60-second×10 formal batch completed but the strict overhead result gate returned `inconclusive-overhead-cv`. | The paired additional-single-core metric subtracts mode and baseline CPU-rate estimates. One paired baseline window (run 6: `631493` CPU usec versus roughly `1.4–1.6M` in neighboring runs) amplified the subtractive variance; extending the window did not make the NoDrop/kmod CVs pass. No oracle, capture-loss, parser, kernel, cleanup, or restoration failure occurred. | Preserve the full block and its outlier; do not trim, replace, or rerun rows. Any future attempt requires a newly recorded measurement hypothesis and contract (for example, a predeclared robust estimator or stronger baseline-control design) rather than relaxing the existing gate post hoc. | Manifest/summary/paired/raw tables and Host/Guest restoration evidence under `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260719T055903Z-584f46b/`; NoDrop and kmod CVs `0.790918`/`1.084238`, modern-BPF `0.069485`. | none-with-reason; this is an inconclusive measurement result, not evidence to publish or a code/runtime defect |
 
 For a material entry, replace the `none` row with a stable lowercase correction ID, use kind `failure`, `user_correction`, or `lesson`, and end the final cell with one of `test`, `agents`, `skill`, `hook`, `docs`, or `none-with-reason` plus the promoted path or reason.
 
@@ -239,6 +247,10 @@ evidence before clean-snapshot restoration.
 - At 1,000 events/s the absolute CPU delta remains small relative to VM noise;
   sixty-second pairing reduces but cannot guarantee elimination of that noise.
   Raw values, negative deltas, and the primary-metric CV remain mandatory.
+- The formal batch demonstrates that a single low baseline CPU window can still
+  dominate the paired rate-difference CV after sixty seconds. The current
+  contract intentionally does not trim that row; a new run needs a separately
+  justified estimator/control hypothesis.
 - Sysdig driver ingestion remains global despite the userspace output filter;
   the experiment isolates the reported workload stream, not kernel-side scope.
 - This experiment does not test or close correction 109 or system-global
@@ -251,9 +263,10 @@ evidence before clean-snapshot restoration.
 
 # Completion
 
-The first ten-repeat normal-load batch remains diagnostic evidence. The frozen
-candidate passed the required build/lifecycle smoke and one complete four-mode
-normal-load smoke, so the record is now `in_progress` in `formal`. Exactly one
-fresh 60-second×10 measured batch is authorized; no public result will be
-written, old rows will not be replaced, and all Host/Guest runtime state remains
-restored.
+The first and redesigned ten-repeat normal-load batches remain diagnostic,
+non-publishable evidence. The redesigned candidate passed build/lifecycle and
+complete smoke, but the single authorized formal batch was rejected solely by
+the predeclared CV gate. The record is back in `triage` with the failure gate
+open; no retry, row replacement, public result, or correction-109/system-global
+work is authorized without a new bounded hypothesis and transition. All
+Host/Guest runtime state is restored.
