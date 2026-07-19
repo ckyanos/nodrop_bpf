@@ -4,20 +4,20 @@ title: controlled normal-load NoDrop Sysdig overhead comparison
 status: in_progress
 type: benchmark
 created_at: 2026-07-18T20:25:02Z
-updated_at: 2026-07-19T05:44:18Z
+updated_at: 2026-07-19T05:51:08Z
 branch: observability
 base_commit: fe3c4323f7b0d5bc4a62171aa2edf56843928f9f
 completion_commit: pending
 risk_level: high
-runtime_validation: focused redesign checks passed; clean VM build/lifecycle smoke and fresh normal-load comparison pending
-benchmark_phase: focused
+runtime_validation: focused checks, kmod-noble-68 build, and lifecycle smoke passed; normal-load comparison smoke pending
+benchmark_phase: complete-smoke
 benchmark_failure_gate: clear
 benchmark_blocker: none
-benchmark_focused_evidence: pending
+benchmark_focused_evidence: /srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054937Z-f9f771d/
 benchmark_focused_commit: 895cae9449521a7af381e86a725c5f80c1280cdd
 benchmark_complete_smoke_evidence: pending
 benchmark_complete_smoke_commit: pending
-benchmark_candidate_commit: pending
+benchmark_candidate_commit: SELF
 ---
 
 # Goal and success criteria
@@ -163,6 +163,7 @@ Success requires:
 | 2026-07-19 05:27 | Independent read-only diff review of the redesign. | Found that the draft Sysdig threshold helper applied the `normal-1k` policy to the unchanged burst profile and that copied-result validation did not yet bind the target rate to exactly 1,000 events/s. Both are contract defects caught before runtime; the fix is in progress with burst regression and forged-target fixtures. No VM/runtime state changed. |
 | 2026-07-19 05:39 | Re-ran the corrected focused block, then `make check` and `make agent-check`. | Controlled runner 25/25, Hook 23/23, VM-runner 79/79, workload budget 7/7, Python/shell/diff checks, `make check`, and `make agent-check` all passed. The burst classifier/runtime split, exact normal target-rate binding, raw-count Sysdig threshold, and single-metric CV gate are now covered. No VM/module/BPF/Sysdig/benchmark runtime started. Failure gate cleared; VM build/smoke remain the next boundary. |
 | 2026-07-19 05:44 | Bound `benchmark_focused_commit` to clean source commit `895cae9449521a7af381e86a725c5f80c1280cdd`; read-only Host/Guest preflight confirmed Host taint `0` and `kmod-noble-68` `shut off` at `clean`. | Record-only transition is ready for the required VM build and lifecycle smoke. |
+| 2026-07-19 05:51 | `make vm-build VM=kmod-noble-68`; `make smoke VM=kmod-noble-68`; audited runner, Guest module/BPF, dmesg, and restoration artifacts. | Build PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054815Z-f9f771d/`; smoke PASS at `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054937Z-f9f771d/`. Guest ended `shut off/clean`, Host taint stayed `0`, final Guest module inventory was empty, and no crash/STOP_PENDING/unexpected dmesg gate occurred. Opened the complete-smoke phase in this record-only transition; candidate is `SELF`. |
 
 # Change summary
 
@@ -191,6 +192,8 @@ public result changed.
 | `make workflow-heartbeat` | pass | 352 correction IDs checked after the formal failure was recorded. |
 | `make vm-build VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260718T210124Z-fe3c432/` |
 | `make smoke VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260718T210211Z-fe3c432/` |
+| `make vm-build VM=kmod-noble-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054815Z-f9f771d/` |
+| `make smoke VM=kmod-noble-68` (focused candidate) | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/kmod-noble-68/20260719T054937Z-f9f771d/`; Guest/Host state restored. |
 | `make sysdig-targeted-normal-bench-smoke VM=nodrop-compare-68` | pass | `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T213057Z-d71d0ac/` |
 | `make sysdig-targeted-normal-bench VM=nodrop-compare-68 BENCH_REPEATS=10 BENCH_SEED=20260713` | fail/inconclusive | Complete batch retained at `/srv/kernel-module-lab/logs/nodrop_bpf/nodrop-compare-68/20260718T213453Z-29ea392/`; strict gate rejected incomplete Sysdig kmod oracle and CV. |
 
@@ -247,7 +250,7 @@ evidence before clean-snapshot restoration.
 # Completion
 
 The first ten-repeat normal-load batch remains diagnostic evidence. The record
-is `in_progress` in `triage` while the redesigned sixty-second contract is
-implemented and falsified by one fresh smoke/formal sequence. No public result
-will be written, the old rows will not be replaced, and all Host/Guest runtime
-state from the first batch remains restored.
+is `in_progress` in `complete-smoke` after the redesigned candidate passed the
+required build/lifecycle smoke. One fresh four-mode normal-load smoke must pass
+before the formal transition; no public result will be written, old rows will
+not be replaced, and all Host/Guest runtime state remains restored.
